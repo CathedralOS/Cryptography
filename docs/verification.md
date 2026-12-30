@@ -2,7 +2,7 @@
 
 Run `make verify` from the repository root with the toolchain in the
 [README](../README.md). A failed comparison traps and fails the target.
-The interpreter runs only the service-free vector suite. All seven programs
+The interpreter runs only the service-free vector suite. All eight programs
 are also checked with `omega --check --verify`, built and run natively.
 
 ## What Omega checks
@@ -97,6 +97,16 @@ Expected SHA-256 is `06ce7419405a88a66ba5c9795579cb05130c85101924d187552a0f7f57d
 
 ## Targets and measurement
 
+Run `make qualify` for the complete automated check. It includes `make verify`,
+the benchmark and cross-builds. It repeats the Linux x86-64 native, AEAD and
+differential consumer builds and the ARM64 native consumer build in separate
+output directories with `--every-validator`. The pinned compiler reports
+TargetOperationCorrespondence, FixedFrameCorrespondence and
+FactTransportAccounting. Each repeat must match the ordinary executable
+byte for byte. These checks cover the selected consumers under the same
+toolchain, absolute source paths and host. They establish neither reproducibility across toolchains
+nor a proof of the compiler or foreign libraries.
+
 CI checks the two pure programs for Linux ARM64, then executes the
 cross-built binaries on a separate ARM64 runner. That job receives just
 the two executables and has no repository write permissions. OpenSSL
@@ -111,6 +121,17 @@ checksum. Inputs and keys are public test data. Divide ticks by clock
 frequency for elapsed seconds, then divide total bytes by elapsed seconds
 for throughput. Timing is informational. CI makes no absolute performance
 claim on shared runners.
+
+## Source paths
+
+With Omega 91593256d64 and the sources in 1298458, moving an otherwise
+unchanged tree between two equal-length paths changed the native vector
+executable. A fresh checkout at the second path produced the same bytes
+as the moved tree built there. Two clean source roots also differed on the
+x86-64 differential and ARM64 native vector binaries. All functional checks
+passed. Treat the absolute source and library paths as build inputs until
+the compiler can provide path-independent output. Record them with the
+checksums. Investigate any mismatch before accepting a reproduced build.
 
 ## Local measurement
 
