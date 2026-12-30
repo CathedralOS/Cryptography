@@ -36,6 +36,10 @@ this candidate. Review [security boundaries](../SECURITY.md) and
    Use the recorded absolute source and library roots to reproduce these
    files. The [path sensitivity experiment](verification.md#source-paths)
    explains why the paths matter.
+   CI also publishes the uncompressed `consumer-sha256.txt` separately.
+   Compare its artifact digest across runs to detect changes to any of
+   the five recorded executables without comparing ZIP metadata. ARM64
+   checks both test executables against the manifest in the evidence ZIP.
 4. Reproduce the provider configuration on the intended host. Confirm
    the loaded library, version, entropy source and configuration.
    Exercise null-provider refusal. Review changes to the compiler, its
