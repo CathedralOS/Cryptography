@@ -36,7 +36,7 @@ protocol version and context as appropriate. Reject malformed tag lengths
 before entering the fixed-size verification APIs.
 
 Treat input lengths and verification outcomes as observable. Tag comparisons
-read every word and combine differences before deciding. There is no general
+read every byte and combine differences before deciding. There is no general
 constant-time guarantee across machines, compilers or the interpreter.
 The native implementation may leave key material and intermediate state in
 stack frames, registers or compiler-generated copies. Omega supplies no
