@@ -58,10 +58,16 @@ failed the end-offset proof. Both mutations were reverted.
   with empty customization against OpenSSL. It flips each possible bit of
   the full HMAC and KMAC tags across the corpus and checks rejection.
   All generated data is deterministic and public.
+* [Hash domains](../native/hash/domains.omg) give SHA-3 and SHAKE input
+  states a cursor strictly below the rate. A SHAKE reader requires a
+  finalized sponge and permits a cursor exactly at the rate between
+  reads. Wide digest records carry a 28, 32, 48 or 64 byte length.
+  The SHA-256 stream carries the FIPS byte bound between calls.
 * [Negative compilation tests](../tests/compile_fail/) use the regular
   consumer plans and match a specific diagnostic for each rejected
   program. These check sender issuance, secret reads, counter writes
-  and reuse of a consumed SHA-256 stream. A compiler diagnostic change
+  reuse of a consumed SHA-256 stream, construction of a reader from an
+  unfinalized sponge and construction of a 31-byte wide digest. A compiler diagnostic change
   requires reviewing the rejection and updating the expected wording.
 * [Streaming vectors](../tests/native/stream.omg) include SHA-512/t and
   multi-block SHAKE. The SHAKE fixtures hash 512 bytes of OpenSSL output

@@ -1,0 +1,8 @@
+use {crypto_native}/hash/shake.omg;
+use {omega}/language/core/cryptography/sha3.omg as core;
+
+// An unfinalized sponge must never be usable as a SHAKE output reader.
+machine main() {
+    let reader: |shake|::Reader = |shake|::Reader { sponge: |core|::init_shake128() };
+    |shake|::close(move reader);
+}

@@ -1,0 +1,10 @@
+use {omega}/language/core/cryptography/sha3.omg as core;
+
+// Byte widths of the fixed-output SHA-2 and SHA-3 families in this package.
+public domain u64::DigestLength requires self == 28 || self == 32 || self == 48 || self == 64;
+
+// A full input block is absorbed immediately. An output reader can
+// remain at the end of a block until its next read.
+public domain |core|::Sponge::Absorbing requires self.rate > 0 && self.rate <= 200 && self.position < self.rate && !self.squeezing;
+
+public domain |core|::Sponge::Squeezing requires self.rate > 0 && self.rate <= 200 && self.position <= self.rate && self.squeezing;

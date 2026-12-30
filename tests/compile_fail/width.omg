@@ -1,0 +1,5 @@
+use {crypto_native}/hash/sha512.omg;
+
+machine main() {
+    let invalid: |sha512|::Digest = |sha512|::Digest { length: 31, .. };
+}

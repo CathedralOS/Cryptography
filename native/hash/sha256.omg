@@ -31,7 +31,9 @@ public machine digest(
 
 // Linear state must be finished or explicitly discarded. Use start() to
 // initialize and update() to append. Do not import an untrusted state.
-public data Stream [linear] {
+public data Stream [linear]
+    requires self.total <= MAX_BYTES
+{
     h: [u32; 8];
     tail: [u8; 64];
     total: u64;
@@ -57,7 +59,6 @@ public machine update(
 )
     requires embed(stream.total) + embed(input.length) <= 2305843009213693951
     ensures stream.total == old(stream.total) + input.length
-    ensures stream.total <= MAX_BYTES
     reaches none
 {
     let base: u64 = stream.total;
@@ -67,7 +68,6 @@ public machine update(
 public machine finish(
     stream: Stream
 ) -> Digest
-    requires stream.total <= MAX_BYTES
     reaches none
 {
     let Stream { h, tail, total } = move stream;
