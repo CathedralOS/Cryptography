@@ -1,3 +1,4 @@
+use {crypto_openssl}/mac.omg;
 use {crypto_openssl}/digest.omg;
 use {omega}/language/core/collections/slice.omg;
 
@@ -8,10 +9,13 @@ machine main()
     mutable challenge: [u8; 60];
     let d: |digest|::Digest = |digest|::sha256(@empty[..]);
     let accept: |digest|::Digest = |digest|::websocket_challenge(@challenge);
-    let valid: bool8 = d.length == 0 && accept.length == 0 && |slice|::bytes_equal(@d.bytes[..], @empty[..]) && |slice|::bytes_equal(
-        @accept.bytes[..],
+    let tag: |mac|::Tag = |mac|::sha256("test", "message");
+    let legacy: |mac|::Tag = |mac|::stun_integrity("test", "message");
+    let rejected: bool8 = !|mac|::verify_sha256("test", "message", @empty[..32]) && !|mac|::verify_stun_integrity("test", "message", @empty[..20]);
+    let valid: bool8 = tag.length == 0 && legacy.length == 0 && rejected && |slice|::bytes_equal(@tag.bytes[..], @empty[..]) && |slice|::bytes_equal(
+        @legacy.bytes[..],
         @empty[..]
-    );
+    ) && d.length == 0 && accept.length == 0 && |slice|::bytes_equal(@d.bytes[..], @empty[..]) && |slice|::bytes_equal(@accept.bytes[..], @empty[..]);
     match valid {
         true -> {},
         false -> fail()
