@@ -41,6 +41,9 @@ Register the [native package with no delegated services](examples/native_mac/bui
 The APIs take borrowed byte slices and use fixed local storage. They require
 no foreign libraries, entropy source, allocator or process configuration.
 The caller must establish the input bounds in each machine's `requires` clause.
+Use the exported length domains in caller contracts to keep them in sync
+with the implementation. For example, `message.length in |hmac|::MessageLength`
+reserves space for the HMAC inner pad. Existing numeric bounds still work.
 
 | Module under `{crypto_native}` | Calls | Result |
 | --- | --- | --- |
@@ -64,7 +67,7 @@ The raw byte APIs `authenticate` and `verify` remain available for protocol comp
 use {crypto_native}/mac/hmac_sha256.omg as hmac;
 
 machine authentic(secret: @[u8; 32], message: @[u8], tag: @|hmac|::Tag) -> bool8
-    requires message.length <= |hmac|::MAX_MESSAGE
+    requires message.length in |hmac|::MessageLength
     reaches none
 {
     let key: |hmac|::Key<'_> = |hmac|::Key { bytes: secret };
@@ -90,6 +93,9 @@ machine authentic(secret: @[u8; 32], message: @[u8], tag: @|hmac|::Tag) -> bool8
 Create a linear `Stream` with `start()`. Append slices with `update` and
 consume the stream exactly once using `finish` or `discard`. Empty updates
 are valid. The sum of all slice lengths must be at most 2⁶¹ − 1 bytes.
+The `sha256` module's `can_append(prior_bytes, additional_bytes)` proof
+predicate expresses this limit for either algorithm. It can appear in
+contracts that forward a slice to an existing stream.
 Use the state as issued. Never load chaining words or counters from untrusted
 storage. Discard consumes the handle without promising memory erasure.
 See [the streaming consumer](tests/native/stream.omg).
@@ -101,6 +107,7 @@ the same update, finish and discard sequence. The exposed digest is
 `bytes[..length]` with a zero tail. SHA-512/224 and SHA-512/256 use distinct
 initial values, so taking a prefix of SHA-512 gives a different result.
 The wide SHA-2 stream counts up to 2⁶⁴ − 1 bytes and writes a 128-bit bit count.
+Its `sha512` module has a separate `can_append` predicate for that limit.
 
 For SHAKE use `start` and `update` on an `Absorber`. Consume it with
 `finish` to obtain a `Reader`. Repeated `read` calls continue the output
@@ -188,7 +195,8 @@ protocol framing and replay checks belong to the caller.
 
 `make verify` includes RFC 4231 and RFC 2202 cases 1 and 2, full and
 truncated comparisons, wrong tags, buffer boundaries and null-provider
-refusal. The tests use published sample keys only.
+refusal. The suites use published fixtures, synthetic inputs and disposable
+session keys.
 
 ## STUN and TURN long-term credentials
 

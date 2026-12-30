@@ -13,6 +13,9 @@ together to compare results.
   previous block, context and counter separately to
   [HMAC](../native/mac/hmac_sha256.omg). HMAC feeds these slices through
   [SHA-256](../native/hash/sha256.omg) without building a combined buffer.
+  The input domains follow this same chain. SHA-256 sets the byte limit,
+  HMAC reserves 64 bytes for the inner pad and HKDF reserves another
+  33 bytes for the previous block and counter.
 * [SHA-224](../native/hash/sha224.omg) shares the SHA-256 stream and
   [32-bit block transform](../native/hash/sha2/compress32.omg).
   [SHA-512 and its variants](../native/hash/sha512.omg) share a

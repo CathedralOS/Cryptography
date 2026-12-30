@@ -18,6 +18,8 @@ public data Variant [copy] {
 public let has_width(variant: Variant, length: u64): |proof|::Strict<0> = ((variant in Variant::Sha512_224) == (length == 28)) && ((variant in Variant::Sha512_256) == (length == 32))
     && ((variant in Variant::Sha384) == (length == 48)) && ((variant in Variant::Sha512) == (length == 64));
 
+public let can_append(prior_bytes: u64, additional_bytes: u64): |proof|::Strict<0> = additional_bytes <= 0xffffffffffffffffu64 - prior_bytes;
+
 public data Stream [linear] {
     variant: Variant;
     // Preserve the original public field name for existing consumers.
@@ -72,7 +74,7 @@ public machine update(
     stream: @mutable Stream,
     input: @[u8]
 )
-    requires input.length <= 0xffffffffffffffffu64 - stream.total
+    requires can_append(stream.total, input.length)
     ensures stream.total == old(stream.total) + input.length
     ensures (stream.variant in Variant::Sha512_224) == (old(stream.variant) in Variant::Sha512_224)
     ensures (stream.variant in Variant::Sha512_256) == (old(stream.variant) in Variant::Sha512_256)
@@ -91,7 +93,7 @@ machine feed(
     input: @[u8],
     offset: u64
 ) -> u64
-    requires offset <= input.length && input.length <= 0xffffffffffffffffu64 - prior_bytes
+    requires offset <= input.length && can_append(prior_bytes, input.length)
     ensures result == prior_bytes + input.length
     terminates by input.length - offset
 {
@@ -109,7 +111,7 @@ machine feed(
         input: @[u8],
         offset: u64
     ) -> u64
-        requires offset <= input.length && input.length <= 0xffffffffffffffffu64 - prior_bytes && input.length - offset >= 128
+        requires offset <= input.length && can_append(prior_bytes, input.length) && input.length - offset >= 128
         ensures result == prior_bytes + input.length
         terminates by input.length - offset
     {
@@ -125,7 +127,7 @@ machine feed(
         input: @[u8],
         offset: u64
     ) -> u64
-        requires pending_bytes < 128 && offset < input.length && input.length <= 0xffffffffffffffffu64 - prior_bytes
+        requires pending_bytes < 128 && offset < input.length && can_append(prior_bytes, input.length)
         ensures result == prior_bytes + input.length
         terminates by input.length - offset
     {

@@ -18,7 +18,7 @@ proof search.
 | [SHA-224 and SHA-256 input](../native/hash/sha256.omg) | An update adds the exact input length to the previous total. The combined input fits the 64-bit bit count. The pending count is the absolute byte position modulo 64. Padding including the marker takes 1–64 bytes and leaves exactly eight length bytes in one or two blocks. |
 | [Wide SHA-2](../native/hash/sha512.omg) | Exact byte counts, padding with room for the 16-byte length, allowed digest widths, and the 64-bit Ch and Maj identities in [64-bit compression](../native/hash/sha2/compress64.omg). For a byte count n the high word is floor(n / 2⁶¹) ≤ 7 and the low word is 8 × (n mod 2⁶¹). |
 | [SHA-3](../native/hash/sha3.omg) and [SHAKE](../native/hash/shake.omg) | SHA-3 rate plus twice the output width is 200 bytes. Sponge operations respect phase and cursor bounds. Linear SHAKE readers are consumed on close. |
-| [MAC comparison](../native/mac/comparison.omg) | Each XOR difference recovers the first word when XORed with the second. The OR reduction is at least each unsigned operand. The final decision accepts exactly when both reduced inputs are zero. |
+| [MAC comparison](../native/mac/comparison.omg) | Each XOR difference recovers the first word when XORed with the second. The reduction equals the bitwise OR of its two inputs and is at least each unsigned operand. The final decision accepts exactly when both reduced inputs are zero. |
 | [KMAC256](../native/mac/kmac256.omg) | The encoded customization bit count fits in 64 bits and uses the minimal positive byte width. Padding ends on the sponge rate boundary, adding less than one block. |
 | [HKDF](../native/kdf/hkdf_sha256.omg) | The accepted output length is exactly 1–8160. The block index stays below 255, the one-based counter fits in a byte and the returned end offset equals the output length. Writes are bounded. |
 | [OpenSSL](../openssl/digest.omg) | Context operations require nonzero handles, updates fit the 4096-byte buffer and API results have either zero length or exactly the algorithm's width. |
@@ -33,6 +33,12 @@ words, or that imported code obeys its ABI. A test changing XOR
 to OR in Ch failed verification. Reducing the HKDF loop limit by one also
 failed the end-offset proof. Both mutations were reverted.
 
+The pinned prover left a direct postcondition relating zero XOR to equal
+operands unproved in the comparison helper. The implementation keeps
+its straight-line word comparisons. The checked word identities above
+and tests changing each tag bit cover different parts of the comparison.
+There is no verified equivalence between two complete byte slices here.
+
 ## Independent checks
 
 * [Native vectors](../tests/native/) cover SHA-256 of the empty string and
@@ -40,7 +46,9 @@ failed the end-offset proof. Both mutations were reverted.
   and [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869) A.1–A.3. They
   exercise altered keys, messages and each HMAC tag byte. HKDF lengths 0
   and 8161 must preserve the sentinel buffer. Lengths 1 and 8160 must
-  preserve the byte after the requested output.
+  preserve the byte after the requested output. The consumer for A.3
+  checks the exported HKDF success condition against the numeric interval
+  1–8160, independently of the `OutputLength` domain definition.
 * [KMAC256 vectors](../tests/native/kmac_vectors.omg) cover
   [NIST samples 4 and 5](https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/KMAC_samples.pdf),
   altered tags and customization, and sample 4 with 125 ASCII A bytes as

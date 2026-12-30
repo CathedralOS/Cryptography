@@ -31,7 +31,7 @@ public machine update(
     stream: @mutable Stream,
     input: @[u8]
 )
-    requires embed(stream.state.total) + embed(input.length) <= 2305843009213693951
+    requires |sha256|::can_append(stream.state.total, input.length)
     ensures stream.state.total == old(stream.state.total) + input.length
     reaches none
 {
@@ -65,7 +65,7 @@ public machine discard(
 public machine hash(
     input: @[u8]
 ) -> Digest
-    requires input.length <= |sha256|::MAX_BYTES
+    requires input.length in |sha256|::InputLength
     reaches none
 {
     mutable stream: Stream = start();

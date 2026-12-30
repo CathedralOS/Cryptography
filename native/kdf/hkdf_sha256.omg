@@ -2,9 +2,12 @@
 use mac/hmac_sha256.omg as hmac;
 use hash/sha256.omg;
 
-public const MAX_OUTPUT: u64 = 8160;
+public const MAX_OUTPUT: u64 = 255 * 32;
 // Reserve the 64-byte inner pad, 32-byte previous block and one counter.
-public const MAX_INFO: u64 = 2305843009213693854;
+public const MAX_INFO: u64 = |hmac|::MAX_MESSAGE - 32 - 1;
+
+public domain u64::InfoLength requires self <= MAX_INFO;
+public domain u64::OutputLength requires self > 0 && self <= MAX_OUTPUT;
 
 // Reject a zero or excessive output length before reading key material
 // or writing any output. An empty salt and 32 zero bytes yield identical
@@ -15,30 +18,20 @@ public machine derive(
     info: @[u8],
     output: @mutable [u8]
 ) -> bool8
-    requires salt.length <= |sha256|::MAX_BYTES && input_key_material.length <= |hmac|::MAX_MESSAGE && info.length <= MAX_INFO
-    ensures result == (output.length > 0 && output.length <= MAX_OUTPUT)
+    requires salt.length in |sha256|::InputLength && input_key_material.length in |hmac|::MessageLength && info.length in InfoLength
+    ensures result == (output.length in OutputLength)
     reaches none
 {
-    transition {
-        output.length > 0 && output.length <= MAX_OUTPUT -> extract(salt, input_key_material, info, output),
+    let complete: bool8 = match {
+        output.length in OutputLength -> {
+            let extracted_key: [u8; 32] = |hmac|::authenticate(salt, input_key_material);
+            mutable empty: [u8; 32];
+            let written: u64 = expand(@extracted_key, info, output, 0, empty);
+            written == output.length
+        },
         _ -> false
-    }
-}
-
-machine extract(
-    salt: @[u8],
-    input_key_material: @[u8],
-    info: @[u8],
-    output: @mutable [u8]
-) -> bool8
-    requires salt.length <= |sha256|::MAX_BYTES && input_key_material.length <= |hmac|::MAX_MESSAGE && info.length <= MAX_INFO
-    requires output.length > 0 && output.length <= MAX_OUTPUT
-    ensures result
-{
-    let extracted_key: [u8; 32] = |hmac|::authenticate(salt, input_key_material);
-    mutable empty: [u8; 32];
-    let written: u64 = expand(@extracted_key, info, output, 0, empty);
-    written == output.length
+    };
+    complete
 }
 
 machine expand(
@@ -48,7 +41,7 @@ machine expand(
     block_index: u64,
     previous: [u8; 32]
 ) -> u64
-    requires info.length <= MAX_INFO && output.length <= MAX_OUTPUT
+    requires info.length in InfoLength && output.length in OutputLength
     requires block_index < 255 && block_index * 32 < output.length
     ensures result == output.length
     terminates by 255 - block_index

@@ -2,9 +2,16 @@ use hash/sha2/compress32.omg as compression;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {omega}/language/core/collections/slice.omg;
 use {omega}/language/core/numeric/integer.omg as int_ops;
+use {omega}/language/core/proof/foundation.omg as proof;
 
 // FIPS 180-4 limits SHA-256 to messages shorter than 2^64 bits.
 public const MAX_BYTES: u64 = 2305843009213693951;
+
+public domain u64::InputLength requires self <= MAX_BYTES;
+
+// Evaluate the sum as mathematical integers, including when a caller
+// has not yet established that the machine-word addition is safe.
+public let can_append(prior_bytes: u64, additional_bytes: u64): |proof|::Strict<0> = embed(prior_bytes) + embed(additional_bytes) <= embed(MAX_BYTES);
 
 public data Digest [copy] {
     bytes: [u8; 32];
@@ -13,7 +20,7 @@ public data Digest [copy] {
 public machine hash(
     input: @[u8]
 ) -> Digest
-    requires input.length <= MAX_BYTES
+    requires input.length in InputLength
     reaches none
 {
     Digest { bytes: digest(input) }
@@ -22,7 +29,7 @@ public machine hash(
 public machine digest(
     input: @[u8]
 ) -> [u8; 32]
-    requires input.length <= MAX_BYTES
+    requires input.length in InputLength
     reaches none
 {
     let empty: [u8; 0] = [];
@@ -32,7 +39,7 @@ public machine digest(
 // Linear state must be finished or explicitly discarded. Use start() to
 // initialize and update() to append. Do not import an untrusted state.
 public data Stream [linear]
-    requires self.total <= MAX_BYTES
+    requires self.total in InputLength
 {
     // Preserve the original public field name for existing consumers.
     h: [u32; 8];
@@ -58,7 +65,7 @@ public machine update(
     stream: @mutable Stream,
     input: @[u8]
 )
-    requires embed(stream.total) + embed(input.length) <= 2305843009213693951
+    requires can_append(stream.total, input.length)
     ensures stream.total == old(stream.total) + input.length
     reaches none
 {
@@ -95,7 +102,7 @@ machine parts(
     third: @[u8],
     fourth: @[u8]
 ) -> [u8; 32]
-    requires embed(first.length) + embed(second.length) + embed(third.length) + embed(fourth.length) <= 2305843009213693951
+    requires embed(first.length) + embed(second.length) + embed(third.length) + embed(fourth.length) <= embed(MAX_BYTES)
     reaches none
 {
     mutable stream: Stream = start();
@@ -126,7 +133,7 @@ machine feed(
     input: @[u8],
     offset: u64
 ) -> u64
-    requires offset <= input.length && embed(prior_bytes) + embed(input.length) <= 2305843009213693951
+    requires offset <= input.length && can_append(prior_bytes, input.length)
     ensures result == prior_bytes + input.length
     terminates by input.length - offset
 {
@@ -144,7 +151,7 @@ machine feed(
         input: @[u8],
         offset: u64
     ) -> u64
-        requires offset <= input.length && embed(prior_bytes) + embed(input.length) <= 2305843009213693951 && input.length - offset >= 64
+        requires offset <= input.length && can_append(prior_bytes, input.length) && input.length - offset >= 64
         ensures result == prior_bytes + input.length
         terminates by input.length - offset
     {
@@ -160,7 +167,7 @@ machine feed(
         input: @[u8],
         offset: u64
     ) -> u64
-        requires pending_bytes < 64 && offset < input.length && embed(prior_bytes) + embed(input.length) <= 2305843009213693951
+        requires pending_bytes < 64 && offset < input.length && can_append(prior_bytes, input.length)
         ensures result == prior_bytes + input.length
         terminates by input.length - offset
     {
@@ -196,7 +203,7 @@ machine pad(
     pending_bytes: u64,
     total: u64
 )
-    requires pending_bytes < 64 && total <= MAX_BYTES
+    requires pending_bytes < 64 && total in InputLength
 {
     tail[pending_bytes] = 0x80;
     |slice|::fill_bytes(@mutable tail[pending_bytes + 1..], 0);
