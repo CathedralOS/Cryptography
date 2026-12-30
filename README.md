@@ -96,7 +96,8 @@ Each target checks formatting, verifies contracts and rebuilds its programs.
 | --- | --- |
 | `make verify-native` | Native and interpreted vectors, tag rejection, HKDF limits and native million-byte SHA-256 workload |
 | `make verify-openssl` | Digest, WebSocket, HMAC and credential vectors, staging boundaries and a separate null-provider process |
-| `make verify-differential` | Native results against OpenSSL over 257 input lengths and larger SHA-256 boundaries |
+| `make verify-differential` | Native results against OpenSSL for 257 short cases, 4097 seeded cases and large staging boundaries |
+| `make verify-faults` | Isolated Omega providers simulate initialization, update, finalization, return-value and size errors |
 
 See [the verification notes](docs/verification.md) for the evidence,
 performance measurement and scope of each proof.

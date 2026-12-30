@@ -4,6 +4,7 @@ use {crypto_native}/mac/hmac_sha256.omg as hmac;
 use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
 use {omega}/language/core/collections/slice.omg;
 use oracle.omg;
+use corpus.omg;
 
 machine main()
     crashes? Trap
@@ -17,6 +18,7 @@ machine main()
     hash(@data[1..4098]);
     hash(@data[1..8194]);
     hash(@data[1..]);
+    |corpus|::run();
 }
 
 machine hash(
@@ -46,7 +48,7 @@ machine sweep(
     |oracle|::check(|hmac|::verify(key, message, @tag));
     mutable derived: [u8; 64];
     |oracle|::check(|hkdf|::derive(key, message, info, @mutable derived[..]));
-    |oracle|::check_expand(@tag, info, @derived);
+    |oracle|::check_expand(@tag, info, @derived[..]);
     transition {
         n < 256 -> sweep(data, n + 1),
         _ -> {}

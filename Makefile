@@ -2,8 +2,8 @@ OMEGA ?= omega
 SOURCES := openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg tests/*/*.omg
 SUITES := digests authentication unavailable native long differential
 
-.PHONY: verify format-check verify-native verify-openssl verify-differential interpreted $(SUITES)
-verify: verify-native verify-openssl verify-differential
+.PHONY: verify format-check verify-native verify-openssl verify-differential verify-faults interpreted $(SUITES)
+verify: verify-native verify-openssl verify-differential verify-faults
 
 format-check:
 	$(OMEGA) source format --check $(SOURCES)
@@ -28,3 +28,11 @@ verify-openssl: digests authentication unavailable
 
 verify-differential: differential
 	timeout 20 build/differential/differential </dev/null
+
+verify-faults: format-check
+	mkdir -p build/fault-fixture/ffi
+	cp tests/faults/*.omg openssl/digest.omg openssl/mac.omg openssl/stun.omg build/fault-fixture/
+	cp openssl/ffi/evp.omg openssl/ffi/authentication.omg build/fault-fixture/ffi/
+	timeout 120 $(OMEGA) --check --verify build/fault-fixture/build.omg </dev/null
+	timeout 120 $(OMEGA) build --build-dir build/faults build/fault-fixture/build.omg </dev/null
+	timeout 10 build/faults/faults </dev/null

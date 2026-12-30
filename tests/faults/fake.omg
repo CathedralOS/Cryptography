@@ -1,0 +1,140 @@
+use ffi/evp.omg;
+use ffi/authentication.omg as auth;
+use {omega}/language/core/collections/slice.omg;
+
+// In this executable only, the synthetic context selects which EVP
+// operation fails. The successful control has context 1.
+Digest satisfies |evp|::Provider {
+    machine create(
+    ) -> u64 {
+        1
+    }
+
+    machine release(
+        ctx: u64
+    ) {
+    }
+
+    machine sha1(
+    ) -> u64 {
+        20
+    }
+
+    machine sha256(
+    ) -> u64 {
+        32
+    }
+
+    machine sha384(
+    ) -> u64 {
+        48
+    }
+
+    machine sha512(
+    ) -> u64 {
+        64
+    }
+
+    machine init(
+        ctx: u64,
+        algorithm: u64,
+        engine: u64
+    ) -> i32 {
+        transition ctx == 2 {
+            true -> 0,
+            false -> 1
+        }
+    }
+
+    machine update(
+        ctx: u64,
+        input: @[u8; 4096],
+        size: u64
+    ) -> i32 {
+        transition {
+            ctx == 3 -> 0,
+            ctx == 4 && size == 1 -> 0,
+            _ -> 1
+        }
+    }
+
+    machine finish(
+        ctx: u64,
+        output: @mutable [u8; 64],
+        size: @mutable u32
+    ) -> i32 {
+        |slice|::fill_bytes(@mutable output[..], 0xa5);
+        $size = match {
+            ctx == 6 -> 31,
+            ctx == 7 -> 33,
+            ctx == 8 -> 0xffffffff,
+            _ -> 32
+        };
+        transition ctx == 5 {
+            true -> 0,
+            false -> 1
+        }
+    }
+}
+
+Auth satisfies |auth|::Provider {
+    machine sign(
+        algorithm: u64,
+        key: @[u8; 512],
+        size: i32,
+        data_bytes: @[u8; 4096],
+        length: u64,
+        output: @mutable [u8; 64],
+        written: @mutable u32
+    ) -> u64 {
+        |slice|::fill_bytes(@mutable output[..], 0xa5);
+        $written = match length == 2 {
+            true -> 31,
+            false -> 32
+        };
+        transition length == 1 {
+            true -> 0,
+            false -> 1
+        }
+    }
+
+    machine compare(
+        left: @[u8; 64],
+        right: @[u8; 64],
+        size: u64
+    ) -> i32 {
+        1
+    }
+
+    machine wipe(
+        key: @mutable [u8; 512],
+        size: u64
+    ) {
+        |slice|::fill_bytes(@mutable key[..], 0);
+    }
+
+    machine wipe_message(
+        bytes: @mutable [u8; 4096],
+        size: u64
+    ) {
+        |slice|::fill_bytes(@mutable bytes[..], 0);
+    }
+
+    machine legacy(
+    ) -> u64 {
+        16
+    }
+
+    machine calculate(
+        input: @[u8; 512],
+        length: u64,
+        key: @mutable [u8; 512],
+        written: @mutable u32,
+        algorithm: u64,
+        engine: u64
+    ) -> i32 {
+        |slice|::fill_bytes(@mutable key[..], 0xa5);
+        $written = 31;
+        1
+    }
+}

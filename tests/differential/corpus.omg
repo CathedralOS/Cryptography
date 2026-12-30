@@ -1,0 +1,83 @@
+// Reproducible public test bytes only. Never use this generator for keys.
+use {crypto_openssl}/digest.omg;
+use {crypto_openssl}/mac.omg as hosted;
+use {crypto_native}/hash/sha256.omg;
+use {crypto_native}/mac/hmac_sha256.omg as hmac;
+use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
+use {omega}/language/core/collections/slice.omg;
+use oracle.omg;
+
+machine run()
+    crashes? Trap
+{
+    mutable data: [u8; 8192];
+    fill(@mutable data, 0, 0x7265706c61793031);
+    sweep(@data, 0);
+}
+
+machine fill(
+    data: @mutable [u8; 8192],
+    i: u64,
+    seed: u64
+)
+    requires i <= 8192
+    terminates by 8192 - i
+{
+    transition {
+        i < 8192 -> step(data, i, seed),
+        _ -> {}
+    }
+
+    machine step(
+        data: @mutable [u8; 8192],
+        i: u64,
+        seed: u64
+    )
+        requires i < 8192
+        terminates by 8192 - i
+    {
+        let next: u64 = seed *% 6364136223846793005u64 +% 1442695040888963407u64;
+        data[i] = (next >> 56) as u8;
+        fill(data, i + 1, next)
+    }
+}
+
+// Exercise every hosted message length and repeatedly cycle through all
+// accepted key widths. Vary the starting address separately on each call.
+machine sweep(
+    data: @[u8; 8192],
+    n: u64
+)
+    requires n <= 4096
+    crashes? Trap
+    terminates by 4096 - n
+{
+    let offset: u64 = data[n] as u64;
+    let width: u64 = (n * 313) % 512 + 1;
+    let key: @[u8] = @data[4608..4608 + width];
+    let message: @[u8] = @data[offset..offset + n];
+    let digest: |digest|::Digest = |digest|::sha256(message);
+    let hash: [u8; 32] = |sha256|::digest(message);
+    |oracle|::check(digest.length == 32 && |slice|::bytes_equal(@digest.bytes[..32], @hash[..]));
+
+    let tag: |hosted|::Tag = |hosted|::sha256(key, message);
+    let native: [u8; 32] = |hmac|::authenticate(key, message);
+    |oracle|::check(tag.length == 32 && |slice|::bytes_equal(@tag.bytes[..32], @native[..]));
+    |oracle|::check(|hosted|::verify_sha256(key, message, @native[..]));
+    mutable bad: [u8; 32] = native;
+    let octet: u64 = n % 32;
+    bad[octet] = native[octet] ^ (1u8 <<% ((n / 32) % 8));
+    |oracle|::check(!|hmac|::verify(key, message, @bad));
+    |oracle|::check(!|hosted|::verify_sha256(key, message, @bad[..]));
+    let info: @[u8] = @data[5500..5500 + offset];
+    let length: u64 = n % 64 + 1;
+    mutable derived: [u8; 65];
+    |slice|::fill_bytes(@mutable derived[..], 0xa5);
+    |oracle|::check(|hkdf|::derive(key, message, info, @mutable derived[..length]));
+    |oracle|::check(derived[length] == 0xa5);
+    |oracle|::check_expand(@native, info, @derived[..length]);
+    transition {
+        n < 4096 -> sweep(data, n + 1),
+        _ -> {}
+    }
+}

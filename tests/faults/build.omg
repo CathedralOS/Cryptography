@@ -1,0 +1,17 @@
+// This test package is assembled under build/ from the actual digest
+// module and ABI declarations. No real foreign symbol is bound here.
+use {omega}/language/core/memory/unsafe.omg as trust;
+use ffi/evp.omg;
+use ffi/authentication.omg as auth;
+use main.omg as app;
+use fake.omg;
+
+machine build(
+    plan: @mutable BuildPlan
+) {
+    plan.product = BuildProduct::Application { name: "faults" };
+    Build::enable_unsafe::<|trust|::ForeignCodeExecution>(plan);
+    Build::select_provider::<|evp|::Provider, |fake|::Digest>(plan, linux_x86_64);
+    Build::select_provider::<|auth|::Provider, |fake|::Auth>(plan, linux_x86_64);
+    Build::bind(plan, linux_x86_64::ProgramEntry, |app|::main);
+}
