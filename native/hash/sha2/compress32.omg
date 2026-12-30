@@ -1,5 +1,6 @@
 // FIPS 180-4 sections 4.1.2, 4.2.2 and 6.2.2. Only the word
 // operations wrap. All addressing and round counts use checked arithmetic.
+use hash/sha2/constants32.omg as fips;
 use {omega}/language/core/proof/foundation.omg as proof;
 
 domain u64::InitialIndex requires self < 16;
@@ -27,33 +28,26 @@ machine compress(
     // The erased arguments select one initial word and one recurrence.
     // Here they witness the first position of each range.
     prepare_schedule(@mutable message_schedule, block, 0, 16, 14, 9, 1, 0);
+    begin_rounds(state, @message_schedule, @ROUND_CONSTANTS);
+}
+
+machine begin_rounds(
+    state: @mutable [u32; 8],
+    schedule: @[u32; 64],
+    constants: @[u32; 64]
+)
+    requires |fips|::rounds_0_to_7(constants)
+    requires |fips|::rounds_8_to_15(constants)
+    requires |fips|::rounds_16_to_23(constants)
+    requires |fips|::rounds_24_to_31(constants)
+    requires |fips|::rounds_32_to_39(constants)
+    requires |fips|::rounds_40_to_47(constants)
+    requires |fips|::rounds_48_to_55(constants)
+    requires |fips|::rounds_56_to_63(constants)
+{
     // Round zero takes its working words directly from the incoming state.
     // It has no predecessor, so the eleven erased inputs are unused here.
-    rounds(
-        state,
-        @message_schedule,
-        @ROUND_CONSTANTS,
-        0,
-        state[0],
-        state[1],
-        state[2],
-        state[3],
-        state[4],
-        state[5],
-        state[6],
-        state[7],
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0
-    );
+    rounds(state, schedule, constants, 0, state[0], state[1], state[2], state[3], state[4], state[5], state[6], state[7], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 }
 
 // FIPS 180-4 section 5.2.1. The selected word is interpreted in
@@ -361,6 +355,8 @@ machine rounds(
     requires position > 0
         || (first == state[0] && second == state[1] && third == state[2] && fourth == state[3] && fifth == state[4] && sixth == state[5] && seventh == state[6] && eighth == state[7])
     requires position == 0 || position == previous + 1
+    requires position == 0 || prior_constant == constants[previous]
+    requires position == 0 || prior_word == schedule[previous]
     requires position == 0
         || first == choice_term(prior_fifth, prior_sixth, prior_seventh, prior_eighth, prior_constant, prior_word) +% majority_term(prior_first, prior_second, prior_third)
     requires position == 0 || second == prior_first
