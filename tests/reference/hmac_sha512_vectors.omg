@@ -5,6 +5,8 @@ use {omega}/language/core/collections/slice.omg;
 use checks.omg;
 
 machine run()
+    ensures 18446744073709551487u64 in |hmac|::MessageLength
+    ensures (18446744073709551488u64 in |hmac|::MessageLength) == false
     crashes? Trap
 {
     mutable key: [u8; 131];
@@ -50,8 +52,14 @@ machine run()
     |slice|::fill_bytes(@mutable storage[..], 0x42);
     let typed: |hmac|::Key<'_> = |hmac|::Key { bytes: @storage };
     let tag: |hmac|::Tag = |hmac|::sign(@typed, "message");
+    let raw: [u8; 64] = |hmac|::authenticate(@storage[..], "message");
+    |checks|::check(|slice|::bytes_equal(@tag.bytes[..], @raw[..]));
     |checks|::check(|hmac|::accept(@typed, "message", @tag));
     |checks|::check(!|hmac|::accept(@typed, "Message", @tag));
+    mutable other: [u8; 64] = storage;
+    other[63] = other[63] ^ 1;
+    let wrong_key: |hmac|::Key<'_> = |hmac|::Key { bytes: @other };
+    |checks|::check(!|hmac|::accept(@wrong_key, "message", @tag));
     reject_changed(@typed, tag, 0);
 }
 

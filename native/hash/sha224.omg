@@ -32,6 +32,7 @@ StreamAccess satisfies |layout|::AccessPolicy {
 public machine start(
 ) -> Stream
     ensures result.state.total == 0
+    ensures |sha256|::sha224_initial(result.state.h)
     reaches none
 {
     Stream { state: |sha256|::start_sha224() }

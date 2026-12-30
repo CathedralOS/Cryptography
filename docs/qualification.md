@@ -13,7 +13,7 @@ result, certification or approval for production deployment.
 | Compatibility paths | Linux x86-64, OpenSSL 3 | SHA-1 for WebSocket and STUN, MD5 for legacy credentials. Verify trusted protocol selection and refusal on provider error. |
 
 The ARM64 job executes the native vectors, reference checks, million-byte test,
-isolated tag comparisons and benchmark. The
+isolated tag comparisons, benchmark and report checker. The
 interpreter, differential tests and fault providers run on the x86-64
 host. Other targets, durable key storage, fork-safe session migration,
 hardware isolation and a general constant-time guarantee are outside
@@ -41,13 +41,15 @@ this candidate. Review [security boundaries](../SECURITY.md) and
    Compare its artifact digest across runs to detect changes to any of
    the seven recorded executables without comparing ZIP metadata. ARM64
    checks three test executables against this manifest and the comparison
-   consumer against `comparison-sha256.txt`. Inspect `native-linkage.txt`
-   and [review both comparison routines](verification.md#generated-comparisons).
+   consumer against `comparison-sha256.txt`. It also checks both the benchmark
+   and its report checker against `benchmark-sha256.txt`. Inspect
+   `native-linkage.txt` and `native-segments.txt`, then
+   [review both comparison routines](verification.md#generated-comparisons).
    Compare baseline and candidate timings on the same idle host with
    [the benchmark checker](verification.md#benchmark-comparisons).
    Archive `platform-benchmarks` alongside the evidence. It contains
    median timings for both architectures, CPU descriptions, source
-   identities and a separate checksum file for the benchmark executables.
+   identities and a separate checksum file for the benchmark and report checker executables.
 4. Reproduce the provider configuration on the intended host. Confirm
    the loaded library, version, entropy source and configuration.
    Exercise null-provider refusal. Review changes to the compiler, its

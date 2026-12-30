@@ -17,7 +17,7 @@ $(EXAMPLES): format-check
 # Use the ordinary consumer plans and require the pinned compiler diagnostic.
 HOSTED_REJECTIONS := reset read forge borrow erase_live abandon double_close limit_zero limit_high
 NATIVE_REJECTIONS := reuse phase forge_reader width wrong_variant wrong_tag reader blake3_reset blake3_state \
-	sha224_wrap sha256_reset sha512_variant sha3_mode shake_rewind shake_suffix
+	sha224_wrap sha224_unwrap sha256_reset sha512_variant sha3_mode shake_rewind shake_suffix
 REJECTIONS := $(HOSTED_REJECTIONS) $(NATIVE_REJECTIONS)
 .PHONY: verify-rejections $(REJECTIONS)
 verify-rejections: $(REJECTIONS)
@@ -45,6 +45,7 @@ $(NATIVE_REJECTIONS): PLAN = native
 reset blake3_reset sha256_reset sha512_variant sha3_mode shake_rewind shake_suffix: DIAGNOSTIC = this machine is not authorized to write this field
 read blake3_state: DIAGNOSTIC = this machine is not authorized to read this field
 forge forge_reader sha224_wrap: DIAGNOSTIC = only an authorized issuer in the data declaration's access plan may construct it
+sha224_unwrap: DIAGNOSTIC = while checking storage in \`main\`: while checking DecomposeStructuralValue: only an authorized consumer in the carrier's access plan may decompose it
 borrow erase_live: DIAGNOSTIC = storage is observed outside its live exclusive reference
 abandon: DIAGNOSTIC = normal edge cannot implicitly dispose storage without an authorized disposition
 limit_zero: DIAGNOSTIC = cannot prove requires contract for call start from main: 0 in RecordBudget
@@ -111,21 +112,26 @@ verify-comparison: format-check
 	cp tests/comparison/*.omg native/mac/comparison.omg build/comparison-source/
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/comparison build/comparison-source/build.omg </dev/null
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/arm64/comparison build/comparison-source/build.omg </dev/null
-	sha256sum --check tests/comparison/reviewed.sha256
+	sha256sum build/comparison/comparison build/arm64/comparison/comparison >build/comparison-sha256.txt
+	cmp tests/comparison/reviewed.sha256 build/comparison-sha256.txt
 	timeout 10 build/comparison/comparison </dev/null
-	cp tests/comparison/reviewed.sha256 build/comparison-sha256.txt
 	cp build/comparison/omega-symbols.tsv build/comparison-x86-64.txt
 	cp build/arm64/comparison/omega-symbols.tsv build/comparison-arm64.txt
 
 build-comparator: format-check
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/compare benchmarks/compare/build.omg </dev/null
+	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/arm64/compare benchmarks/compare/build.omg </dev/null
 
 CANDIDATE ?= build/benchmarks/results.csv
+PAIRED_REPORT := build/compare/measurements.txt
 compare-benchmarks: build-comparator
 	test -n "$(BASELINE)"
+	test -n "$(CANDIDATE)"
 	test ! "$(BASELINE)" -ef "$(CANDIDATE)"
-	paste -d, "$(BASELINE)" "$(CANDIDATE)" >build/compare/measurements.csv
-	timeout 10 build/compare/compare <build/compare/measurements.csv
+	test ! "$(BASELINE)" -ef "$(PAIRED_REPORT)"
+	test ! "$(CANDIDATE)" -ef "$(PAIRED_REPORT)"
+	paste -d'|' -- "$(BASELINE)" "$(CANDIDATE)" >"$(PAIRED_REPORT)"
+	timeout 10 build/compare/compare <"$(PAIRED_REPORT)"
 
 PURE_BINARIES := build/native/native_vectors build/reference/reference build/long/million build/examples/native_mac/native_mac build/faults/faults build/comparison/comparison \
                  build/arm64/native/native_vectors build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison
@@ -136,6 +142,8 @@ PURE_BINARIES := build/native/native_vectors build/reference/reference build/lon
 qualify: verify build-arm64 verify-comparison build-comparator
 	LC_ALL=C readelf -d $(PURE_BINARIES) >build/native-linkage.txt
 	grep -Fxc 'There is no dynamic section in this file.' build/native-linkage.txt | grep -Fx '$(words $(PURE_BINARIES))'
+	LC_ALL=C readelf -lW $(PURE_BINARIES) >build/native-segments.txt
+	grep -Ec '^[[:space:]]*(INTERP|DYNAMIC)[[:space:]]' build/native-segments.txt | grep -Fx 0
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/native tests/native/build.omg </dev/null
 	cmp build/native/native_vectors build/validated/native/native_vectors
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/reference tests/reference/build.omg </dev/null
@@ -150,8 +158,8 @@ qualify: verify build-arm64 verify-comparison build-comparator
 	$(MAKE) benchmark
 	# Exercise the comparator on a real report. Its self-tests include
 	# regressions. Use compare-benchmarks with separate reports to time changes.
-	paste -d, build/benchmarks/results.csv build/benchmarks/results.csv >build/compare/control.csv
-	timeout 10 build/compare/compare <build/compare/control.csv
-	sha256sum build/benchmarks/measure build/arm64/benchmarks/measure >build/benchmark-sha256.txt
+	paste -d'|' build/benchmarks/results.csv build/benchmarks/results.csv >build/compare/control.txt
+	timeout 10 build/compare/compare <build/compare/control.txt
+	sha256sum build/benchmarks/measure build/arm64/benchmarks/measure build/compare/compare build/arm64/compare/compare >build/benchmark-sha256.txt
 	sha256sum build/native/native_vectors build/reference/reference build/aead/records build/differential/differential build/arm64/native/native_vectors build/arm64/reference/reference build/arm64/long/million >build/consumer-sha256.txt
 	cat build/consumer-sha256.txt

@@ -72,13 +72,13 @@ StreamAccess satisfies |layout|::AccessPolicy {
 
 // The SHA-224 wrapper shares this representation, but only this module
 // constructs it. The alternate initial state stays package-private.
+let sha224_initial(words: [u32; 8]): |proof|::Strict<0> = words[0] == 0xc1059ed8 && words[1] == 0x367cd507 && words[2] == 0x3070dd17 && words[3] == 0xf70e5939
+    && words[4] == 0xffc00b31 && words[5] == 0x68581511 && words[6] == 0x64f98fa7 && words[7] == 0xbefa4fa4;
+
 machine start_sha224(
 ) -> Stream
     ensures result.total == 0
-    ensures result.h[0] == 0xc1059ed8 && result.h[1] == 0x367cd507
-    ensures result.h[2] == 0x3070dd17 && result.h[3] == 0xf70e5939
-    ensures result.h[4] == 0xffc00b31 && result.h[5] == 0x68581511
-    ensures result.h[6] == 0x64f98fa7 && result.h[7] == 0xbefa4fa4
+    ensures sha224_initial(result.h)
     reaches none
 {
     Stream {
