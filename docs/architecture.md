@@ -1,0 +1,55 @@
+# Source guide
+
+Choose the package at build time. The [native plan](../native/build.omg)
+imports no provider. The [hosted plan](../openssl/build.omg) enables foreign
+execution and registers the OpenSSL bindings. A consumer must delegate this
+authority explicitly. Neither package calls the other. The
+[differential consumer](../tests/differential/build.omg) brings them
+together to compare results.
+
+## Trace a native operation
+
+* [HKDF](../native/kdf/hkdf_sha256.omg) extracts once and passes the
+  previous block, context and counter separately to
+  [HMAC](../native/mac/hmac_sha256.omg). HMAC feeds these slices through
+  [SHA-256](../native/hash/sha256.omg) without building a combined buffer.
+* [SHA-224](../native/hash/sha224.omg) shares the SHA-256 stream and
+  [32-bit block transform](../native/hash/sha2/compress32.omg).
+  [SHA-512 and its variants](../native/hash/sha512.omg) share a
+  [64-bit transform](../native/hash/sha2/compress64.omg). Variant selection,
+  buffering and padding live in the stream modules.
+* [SHA-3](../native/hash/sha3.omg), [SHAKE](../native/hash/shake.omg) and
+  [KMAC256](../native/mac/kmac256.omg) use the pinned Omega core's
+  [Keccak sponge](https://github.com/CathedralOS/Omega/blob/91593256d64b05e3d3ddcf10c75e6e240e1c533f/source/library/core/cryptography/sha3.omg).
+  The [hash domains](../native/hash/domains.omg) describe cursor, phase and
+  width constraints. Construct streams through `start`. A valid cursor
+  alone cannot establish the history of a supplied sponge.
+* Both MACs compare full tags using [fixed-width comparison](../native/mac/comparison.omg).
+  Keep tag types separate at the protocol boundary.
+
+## Trace a hosted operation
+
+* [Session](../openssl/session.omg) owns issuance, key lifetime, nonce
+  reservations and exhaustion. [AEAD](../openssl/aead.omg) stages output
+  and checks provider results. Only successful authentication makes
+  plaintext available to the caller.
+* [Digests](../openssl/digest.omg), [MACs](../openssl/mac.omg) and
+  [STUN credentials](../openssl/stun.omg) handle their own bounds and
+  protocol-specific formatting.
+* [FFI declarations](../openssl/ffi/) specify the trusted call signatures.
+  [Bindings](../openssl/ffi/bindings.omg) select the target, library and
+  versioned symbols. The [fault fixture](../tests/faults/) compiles the
+  wrappers with the same declarations and substitutes Omega providers.
+
+## Choose a check
+
+| Change | Start here | Check |
+| --- | --- | --- |
+| Public names, imports or authority | [Runnable consumers](../examples/) | `make verify-examples` |
+| Domain, lifetime or access policy | [Rejected consumers](../tests/compile_fail/) and a valid use in the matching suite | `make verify-rejections` |
+| Native implementation | [Published vectors](../tests/native/) and [provider comparisons](../tests/differential/) | `make verify-native verify-differential` |
+| Hosted wrapper or ABI | [Real records](../tests/aead/), [null provider](../tests/unavailable/) and [synthetic failures](../tests/faults/) | `make verify-openssl verify-faults` |
+
+Finish with `make qualify`. See the [verification record](verification.md)
+for the limits of the proofs and the [qualification checklist](qualification.md)
+for release evidence.

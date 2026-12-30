@@ -1,6 +1,6 @@
 // FIPS 180-4 sections 5.3.4–5.3.6 and 6.4–6.7. Distinct initial
 // values are mandatory even for variants with matching output widths.
-use hash/compression64.omg;
+use hash/sha2/compress64.omg as compression64;
 use hash/domains.omg;
 use {omega}/language/core/proof/foundation.omg as proof;
 use {omega}/language/core/collections/byte_observation.omg as bytes;

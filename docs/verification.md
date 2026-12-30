@@ -2,8 +2,9 @@
 
 Run `make verify` from the repository root with the toolchain in the
 [README](../README.md). A failed comparison traps and fails the target.
-The interpreter runs only the service-free vector suite. All eight programs
-are also checked with `omega --check --verify`, built and run natively.
+The interpreter runs only the service-free vector suite. All eight test
+programs and both [examples](../examples/) are checked with
+`omega --check --verify`, built and run natively on x86-64.
 
 ## What Omega checks
 
@@ -13,9 +14,9 @@ proof search.
 
 | Implementation | Checked properties |
 | --- | --- |
-| [SHA-256 compression](../native/hash/compression.omg) | The reduced Ch and Maj expressions equal the FIPS 180-4 Boolean definitions for all 32-bit operands. Schedule indexing, block reads and round counters stay in bounds. Word additions and left shifts wrap explicitly. |
+| [SHA-256 compression](../native/hash/sha2/compress32.omg) | The reduced Ch and Maj expressions equal the FIPS 180-4 Boolean definitions for all 32-bit operands. Schedule indexing, block reads and round counters stay in bounds. Word additions and left shifts wrap explicitly. |
 | [SHA-224 and SHA-256 input](../native/hash/sha256.omg) | An update adds the exact input length to the previous total. The combined input fits the 64-bit bit count. The pending count is the absolute byte position modulo 64. Padding including the marker takes 1–64 bytes and leaves exactly eight length bytes in one or two blocks. |
-| [Wide SHA-2](../native/hash/sha512.omg) | Exact byte counts, padding with room for the 16-byte length, allowed digest widths, and the 64-bit Ch and Maj identities in [compression64](../native/hash/compression64.omg). For a byte count n the high word is floor(n / 2⁶¹) ≤ 7 and the low word is 8 × (n mod 2⁶¹). |
+| [Wide SHA-2](../native/hash/sha512.omg) | Exact byte counts, padding with room for the 16-byte length, allowed digest widths, and the 64-bit Ch and Maj identities in [64-bit compression](../native/hash/sha2/compress64.omg). For a byte count n the high word is floor(n / 2⁶¹) ≤ 7 and the low word is 8 × (n mod 2⁶¹). |
 | [SHA-3](../native/hash/sha3.omg) and [SHAKE](../native/hash/shake.omg) | SHA-3 rate plus twice the output width is 200 bytes. Sponge operations respect phase and cursor bounds. Linear SHAKE readers are consumed on close. |
 | [MAC comparison](../native/mac/comparison.omg) | Each XOR difference recovers the first word when XORed with the second. The OR reduction is at least each unsigned operand. The final decision accepts exactly when both reduced inputs are zero. |
 | [KMAC256](../native/mac/kmac256.omg) | The encoded customization bit count fits in 64 bits and uses the minimal positive byte width. Padding ends on the sponge rate boundary, adding less than one block. |
