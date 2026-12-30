@@ -61,17 +61,19 @@ build-arm64: format-check
 	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/native tests/native/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/long/build.omg </dev/null
 	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/long tests/long/build.omg </dev/null
+	timeout 120 $(OMEGA) --check --verify --target linux_arm64 benchmarks/build.omg </dev/null
+	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/arm64/benchmarks benchmarks/build.omg </dev/null
 
 benchmark: format-check
 	timeout 120 $(OMEGA) --check --verify benchmarks/build.omg </dev/null
-	timeout 120 $(OMEGA) build --build-dir build/benchmarks benchmarks/build.omg </dev/null
+	timeout 120 $(OMEGA) build --every-validator --build-dir build/benchmarks benchmarks/build.omg </dev/null
 	timeout 60 build/benchmarks/measure </dev/null >build/benchmarks/results.csv
 	cat build/benchmarks/results.csv
 
 # Compile representative consumers again with all stage validators enabled.
 # Compare the resulting files to the ordinary binaries under test.
 .PHONY: qualify
-qualify: verify benchmark build-arm64
+qualify: verify build-arm64
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/native tests/native/build.omg </dev/null
 	cmp build/native/native_vectors build/validated/native/native_vectors
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/aead tests/aead/build.omg </dev/null
@@ -80,5 +82,8 @@ qualify: verify benchmark build-arm64
 	cmp build/differential/differential build/validated/differential/differential
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/validated/arm64 tests/native/build.omg </dev/null
 	cmp build/arm64/native/native_vectors build/validated/arm64/native_vectors
+	# Keep timed batches separate from parallel compilation and tests.
+	$(MAKE) benchmark
+	sha256sum build/benchmarks/measure build/arm64/benchmarks/measure >build/benchmark-sha256.txt
 	sha256sum build/native/native_vectors build/aead/records build/differential/differential build/arm64/native/native_vectors build/arm64/long/million >build/consumer-sha256.txt
 	cat build/consumer-sha256.txt
