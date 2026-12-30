@@ -1,0 +1,17 @@
+use {crypto_native}/hash/sha512.omg;
+
+// A valid digest width, but not for this variant, even after two updates.
+machine wrong_width(
+) -> u64
+    ensures result == 28
+{
+    mutable stream: |sha512|::Stream = |sha512|::start(|sha512|::Variant::Sha512_256);
+    |sha512|::update(@mutable stream, "ab");
+    |sha512|::update(@mutable stream, "c");
+    let digest: |sha512|::Digest = |sha512|::finish(move stream);
+    digest.length
+}
+
+machine main() {
+    _ = wrong_width();
+}

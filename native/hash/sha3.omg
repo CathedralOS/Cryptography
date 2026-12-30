@@ -1,6 +1,7 @@
 // FIPS 202 fixed-output hashes. Share the core Keccak-f[1600] sponge.
 use {omega}/language/core/cryptography/sha3.omg as core;
 use hash/domains.omg;
+use {omega}/language/core/proof/foundation.omg as proof;
 
 public data Variant [copy] {
     case Sha3_224;
@@ -8,6 +9,10 @@ public data Variant [copy] {
     case Sha3_384;
     case Sha3_512;
 }
+
+// State the variant-to-width mapping independently of the implementation.
+public let has_width(variant: Variant, length: u64): |proof|::Strict<0> = ((variant in Variant::Sha3_224) == (length == 28)) && ((variant in Variant::Sha3_256) == (length == 32))
+    && ((variant in Variant::Sha3_384) == (length == 48)) && ((variant in Variant::Sha3_512) == (length == 64));
 
 public data Stream [linear]
     requires self.sponge in |domains|::Absorbing
@@ -27,6 +32,7 @@ machine width(
     variant: Variant
 ) -> u64
     ensures result in |domains|::DigestLength
+    ensures has_width(variant, result)
 {
     transition variant {
         Variant::Sha3_224 -> 28,
@@ -48,6 +54,10 @@ machine rate(
 public machine start(
     variant: Variant
 ) -> Stream
+    ensures (result.variant in Variant::Sha3_224) == (variant in Variant::Sha3_224)
+    ensures (result.variant in Variant::Sha3_256) == (variant in Variant::Sha3_256)
+    ensures (result.variant in Variant::Sha3_384) == (variant in Variant::Sha3_384)
+    ensures (result.variant in Variant::Sha3_512) == (variant in Variant::Sha3_512)
     ensures result.sponge.rate >= 72 && result.sponge.rate <= 144 && result.sponge.position == 0
     reaches none
 {
@@ -63,6 +73,10 @@ public machine update(
     stream: @mutable Stream,
     input: @[u8]
 )
+    ensures (stream.variant in Variant::Sha3_224) == (old(stream.variant) in Variant::Sha3_224)
+    ensures (stream.variant in Variant::Sha3_256) == (old(stream.variant) in Variant::Sha3_256)
+    ensures (stream.variant in Variant::Sha3_384) == (old(stream.variant) in Variant::Sha3_384)
+    ensures (stream.variant in Variant::Sha3_512) == (old(stream.variant) in Variant::Sha3_512)
     reaches none
 {
     |core|::absorb(@mutable stream.sponge, input);
@@ -71,6 +85,7 @@ public machine update(
 public machine finish(
     stream: Stream
 ) -> Digest
+    ensures has_width(stream.variant, result.length)
     reaches none
 {
     let Stream { sponge, variant } = move stream;
@@ -94,6 +109,7 @@ public machine hash(
     variant: Variant,
     input: @[u8]
 ) -> Digest
+    ensures has_width(variant, result.length)
     reaches none
 {
     mutable stream: Stream = start(variant);
