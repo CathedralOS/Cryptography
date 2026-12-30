@@ -1,0 +1,96 @@
+// Unkeyed, default-length BLAKE3. The portable Omega core is shared by
+// both targets. It stops accepting input at chunk counter 0xffffffff.
+// Limit messages to that many complete 1024-byte chunks, inclusive.
+use {omega}/language/core/cryptography/blake3_portable.omg as portable;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+use {omega}/language/core/proof/foundation.omg as proof;
+
+public const MAX_BYTES: u64 = 0xffffffffu64 * 1024;
+
+public domain u64::InputLength requires self <= MAX_BYTES;
+
+public let can_append(prior: u64, additional: u64): |proof|::Strict<0> = embed(prior) + embed(additional) <= embed(MAX_BYTES);
+
+public data Digest [copy] {
+    bytes: [u8; 32];
+}
+
+public data Stream [linear]
+    requires self.total in InputLength
+    access StreamAccess
+{
+    state: |portable|::Hasher;
+    total: u64;
+}
+
+// Consumers can inspect the byte count to prove the next append. Only
+// this module may issue a live state, change it, or consume it.
+StreamAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(start)] });
+        |access|::allow_readers(
+            @mutable plan,
+            |reflect|::field(Stream::state),
+            [
+                |reflect|::callable(update),
+                |reflect|::callable(finish),
+                |reflect|::callable(discard)
+            ]
+        );
+        |access|::allow_writers(@mutable plan, schema, [|reflect|::callable(update)]);
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(finish), |reflect|::callable(discard)]);
+        plan
+    }
+}
+
+public machine start(
+) -> Stream
+    ensures result.total == 0
+    reaches none
+{
+    Stream { state: |portable|::init(), total: 0 }
+}
+
+public machine update(
+    stream: @mutable Stream,
+    input: @[u8]
+)
+    requires can_append(stream.total, input.length)
+    ensures stream.total == old(stream.total) + input.length
+    reaches none
+{
+    |portable|::update_slice(@mutable stream.state, input);
+    stream.total = stream.total + input.length;
+}
+
+public machine finish(
+    stream: Stream
+) -> Digest
+    reaches none
+{
+    let Stream { state, total } = move stream;
+    Digest { bytes: |portable|::finalize(@state) }
+}
+
+public machine discard(
+    stream: Stream
+)
+    reaches none
+{
+    let Stream { state, total } = move stream;
+}
+
+public machine hash(
+    input: @[u8]
+) -> Digest
+    requires input.length in InputLength
+    reaches none
+{
+    Digest { bytes: |portable|::hash_slice(input) }
+}

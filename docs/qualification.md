@@ -8,7 +8,7 @@ result, certification or approval for production deployment.
 
 | Component | Test configuration | Boundary to review |
 | --- | --- | --- |
-| Native Omega | Linux x86-64 and Linux ARM64 | SHA-2, SHA-3, SHAKE, HMAC, HKDF, KMAC, the pinned Omega core and emitted machine code |
+| Native Omega | Linux x86-64 and Linux ARM64 | SHA-2, SHA-3, SHAKE, BLAKE3, HMAC, HKDF, KMAC, the pinned Omega core and emitted machine code |
 | OpenSSL package | Linux x86-64, versioned `libcrypto.so.3` | EVP lifetimes and lengths, provider policy, entropy, AEAD, key cleanup and error handling |
 | Compatibility paths | Linux x86-64, OpenSSL 3 | SHA-1 for WebSocket and STUN, MD5 for legacy credentials. Verify trusted protocol selection and refusal on provider error. |
 

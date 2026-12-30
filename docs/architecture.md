@@ -27,6 +27,13 @@ together to compare results.
   The [hash domains](../native/hash/domains.omg) describe cursor, phase and
   width constraints. Construct streams through `start`. A valid cursor
   alone cannot establish the history of a supplied sponge.
+* [BLAKE3](../native/hash/blake3.omg) uses the same [portable Omega core](https://github.com/CathedralOS/Omega/blob/de280aa7cf1d19f377a23f460385e5d1633b5fc1/source/library/core/cryptography/blake3_portable.omg)
+  on both targets. Its input loop stops at chunk counter `0xffffffff`.
+  The wrapper allows at most that many 1,024-byte chunks. The final full
+  block stays buffered until more input arrives, so the largest admitted
+  message finishes with counter `0xfffffffe`. Recheck this bound, the
+  fixed stack and the [official vectors](../tests/reference/blake3_vectors.omg)
+  when updating Omega.
 * Both MACs compare full tags using [fixed-width comparison](../native/mac/comparison.omg).
   The `matches` predicates describe byte equality in the original arrays.
   The `difference` machines reduce XOR differences with OR. Only the final

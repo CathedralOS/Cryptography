@@ -3,6 +3,7 @@ use {crypto_native}/hash/sha224.omg;
 use {crypto_native}/hash/sha512.omg;
 use {crypto_native}/hash/sha3.omg;
 use {crypto_native}/hash/shake.omg;
+use {crypto_native}/hash/blake3.omg;
 use {omega}/language/core/collections/slice.omg;
 
 machine run()
@@ -30,9 +31,24 @@ machine run()
     |sha256|::discard(|sha256|::start());
     wide();
     sponge();
+    chunk_boundary();
     let direct_width: u64 = sha3_width();
     let streamed_width: u64 = sha512_width();
     check(direct_width == 28 && streamed_width == 32);
+}
+
+machine chunk_boundary()
+    crashes? Trap
+{
+    mutable input: [u8; 1025];
+    input[1024] = 1;
+    mutable stream: |blake3|::Stream = |blake3|::start();
+    |blake3|::update(@mutable stream, @input[..1024]);
+    |blake3|::update(@mutable stream, "");
+    |blake3|::update(@mutable stream, @input[1024..]);
+    let split: |blake3|::Digest = |blake3|::finish(move stream);
+    let direct: |blake3|::Digest = |blake3|::hash(@input[..]);
+    check(|slice|::bytes_equal(@split.bytes[..], @direct.bytes[..]));
 }
 
 // These consumer postconditions depend on the public variant proofs.
