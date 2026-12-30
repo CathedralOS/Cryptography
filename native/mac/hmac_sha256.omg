@@ -2,7 +2,9 @@
 use hash/sha256.omg;
 use mac/comparison.omg;
 
-public const MAX_MESSAGE: u64 = 2305843009213693887;
+public const MAX_MESSAGE: u64 = |sha256|::MAX_BYTES - 64;
+
+public domain u64::MessageLength requires self <= MAX_MESSAGE;
 
 // Recommended profile for new protocols. Borrow the provisioned key
 // from its owner without making a second long-lived key buffer.
@@ -18,7 +20,7 @@ public machine sign<'s>(
     key: @Key<'s>,
     message: @[u8]
 ) -> Tag
-    requires message.length <= MAX_MESSAGE
+    requires message.length in MessageLength
     reaches none
 {
     Tag { bytes: authenticate(@key.bytes[..], message) }
@@ -29,7 +31,7 @@ public machine accept<'s>(
     message: @[u8],
     tag: @Tag
 ) -> bool8
-    requires message.length <= MAX_MESSAGE
+    requires message.length in MessageLength
     reaches none
 {
     verify(@key.bytes[..], message, @tag.bytes)
@@ -39,7 +41,7 @@ public machine authenticate(
     key: @[u8],
     message: @[u8]
 ) -> [u8; 32]
-    requires key.length <= |sha256|::MAX_BYTES && message.length <= MAX_MESSAGE
+    requires key.length in |sha256|::InputLength && message.length in MessageLength
     reaches none
 {
     let empty: [u8; 0] = [];
@@ -52,7 +54,7 @@ public machine verify(
     message: @[u8],
     tag: @[u8; 32]
 ) -> bool8
-    requires key.length <= |sha256|::MAX_BYTES && message.length <= MAX_MESSAGE
+    requires key.length in |sha256|::InputLength && message.length in MessageLength
     reaches none
 {
     let expected: [u8; 32] = authenticate(key, message);
@@ -66,8 +68,8 @@ machine parts(
     second: @[u8],
     third: @[u8]
 ) -> [u8; 32]
-    requires key.length <= |sha256|::MAX_BYTES
-    requires embed(first.length) + embed(second.length) + embed(third.length) <= 2305843009213693887
+    requires key.length in |sha256|::InputLength
+    requires embed(first.length) + embed(second.length) + embed(third.length) <= embed(MAX_MESSAGE)
     reaches none
 {
     mutable inner_pad: [u8; 64];

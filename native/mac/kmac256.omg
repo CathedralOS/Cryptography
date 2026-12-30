@@ -7,6 +7,8 @@ use mac/comparison.omg;
 
 public const MAX_CUSTOMIZATION: u64 = 2305843009213693951;
 
+public domain u64::CustomizationLength requires self <= MAX_CUSTOMIZATION;
+
 public data Key<'storage> {
     bytes: @'storage [u8; 32];
 }
@@ -20,7 +22,7 @@ public machine sign<'s>(
     message: @[u8],
     customization: @[u8]
 ) -> Tag
-    requires customization.length <= MAX_CUSTOMIZATION
+    requires customization.length in CustomizationLength
     reaches none
 {
     Tag { bytes: authenticate(key.bytes, message, customization) }
@@ -32,7 +34,7 @@ public machine accept<'s>(
     customization: @[u8],
     tag: @Tag
 ) -> bool8
-    requires customization.length <= MAX_CUSTOMIZATION
+    requires customization.length in CustomizationLength
     reaches none
 {
     verify(key.bytes, message, customization, @tag.bytes)
@@ -43,7 +45,7 @@ public machine authenticate(
     message: @[u8],
     customization: @[u8]
 ) -> [u8; 64]
-    requires customization.length <= MAX_CUSTOMIZATION
+    requires customization.length in CustomizationLength
     reaches none
 {
     mutable sponge: |sha3|::Sponge = |sha3|::init_shake256();
@@ -82,7 +84,7 @@ public machine verify(
     customization: @[u8],
     tag: @[u8; 64]
 ) -> bool8
-    requires customization.length <= MAX_CUSTOMIZATION
+    requires customization.length in CustomizationLength
     reaches none
 {
     let expected: [u8; 64] = authenticate(key, message, customization);
