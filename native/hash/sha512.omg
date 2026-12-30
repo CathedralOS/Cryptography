@@ -1,6 +1,7 @@
 // FIPS 180-4 sections 5.3.4–5.3.6 and 6.4–6.7. Distinct initial
 // values are mandatory even for variants with matching output widths.
 use hash/compression64.omg;
+use hash/domains.omg;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {omega}/language/core/collections/slice.omg;
 use {omega}/language/core/numeric/integer.omg as int_ops;
@@ -19,7 +20,9 @@ public data Stream [linear] {
     total: u64;
 }
 
-public data Digest [copy] {
+public data Digest [copy]
+    requires self.length in |domains|::DigestLength
+{
     bytes: [u8; 64];
     length: u64;
 }
@@ -161,7 +164,6 @@ machine bit_count(
 public machine finish(
     stream: Stream
 ) -> Digest
-    ensures result.length == 28 || result.length == 32 || result.length == 48 || result.length == 64
     reaches none
 {
     let Stream { variant, h, tail, total } = move stream;
@@ -182,16 +184,15 @@ public machine finish(
     |bytes|::store_u64_le(@mutable last[..], 112, |int_ops|::swap_bytes_u64(bits.high));
     |bytes|::store_u64_le(@mutable last[..], 120, |int_ops|::swap_bytes_u64(bits.low));
     |compression64|::compress(@mutable words, @last[..]);
-    mutable output: Digest;
-    encode(@words, @mutable output.bytes, 0);
     let length: u64 = match variant {
         Variant::Sha384 -> 48,
         Variant::Sha512 -> 64,
         Variant::Sha512_224 -> 28,
         Variant::Sha512_256 -> 32
     };
+    mutable output: Digest = Digest { length: length, .. };
+    encode(@words, @mutable output.bytes, 0);
     |slice|::fill_bytes(@mutable output.bytes[length..], 0);
-    output.length = length;
     output
 }
 
@@ -233,7 +234,6 @@ public machine hash(
     variant: Variant,
     input: @[u8]
 ) -> Digest
-    ensures result.length == 28 || result.length == 32 || result.length == 48 || result.length == 64
     reaches none
 {
     mutable stream: Stream = start(variant);

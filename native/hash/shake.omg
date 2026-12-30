@@ -1,23 +1,28 @@
 // FIPS 202 variable-output functions. Transition to a reader once.
 use {omega}/language/core/cryptography/sha3.omg as core;
+use hash/domains.omg;
 
 public data Variant [copy] {
     case Shake128;
     case Shake256;
 }
 
-public data Absorber [linear] {
+public data Absorber [linear]
+    requires self.sponge in |domains|::Absorbing
+{
     sponge: |core|::Sponge;
 }
 
-public data Reader [linear] {
+public data Reader [linear]
+    requires self.sponge in |domains|::Squeezing
+{
     sponge: |core|::Sponge;
 }
 
 public machine start(
     variant: Variant
 ) -> Absorber
-    ensures result.sponge.rate > 0 && result.sponge.rate <= 200 && result.sponge.position == 0 && !result.sponge.squeezing
+    ensures result.sponge.position == 0
     reaches none
 {
     let sponge: |core|::Sponge = match variant {
@@ -31,8 +36,6 @@ public machine update(
     stream: @mutable Absorber,
     input: @[u8]
 )
-    requires stream.sponge.rate > 0 && stream.sponge.rate <= 200 && stream.sponge.position < stream.sponge.rate && !stream.sponge.squeezing
-    ensures stream.sponge.rate > 0 && stream.sponge.rate <= 200 && stream.sponge.position < stream.sponge.rate && !stream.sponge.squeezing
     reaches none
 {
     |core|::absorb(@mutable stream.sponge, input);
@@ -41,8 +44,7 @@ public machine update(
 public machine finish(
     stream: Absorber
 ) -> Reader
-    requires stream.sponge.rate > 0 && stream.sponge.rate <= 200 && stream.sponge.position < stream.sponge.rate && !stream.sponge.squeezing
-    ensures result.sponge.rate > 0 && result.sponge.rate <= 200 && result.sponge.position == 0 && result.sponge.squeezing
+    ensures result.sponge.position == 0
     reaches none
 {
     let Absorber { sponge } = move stream;
@@ -55,8 +57,6 @@ public machine read(
     reader: @mutable Reader,
     output: @mutable [u8]
 )
-    requires reader.sponge.rate > 0 && reader.sponge.rate <= 200 && reader.sponge.position <= reader.sponge.rate && reader.sponge.squeezing
-    ensures reader.sponge.rate > 0 && reader.sponge.rate <= 200 && reader.sponge.position <= reader.sponge.rate && reader.sponge.squeezing
     reaches none
 {
     |core|::squeeze(@mutable reader.sponge, output);

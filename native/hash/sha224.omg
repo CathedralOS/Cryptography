@@ -33,7 +33,6 @@ public machine update(
 )
     requires embed(stream.state.total) + embed(input.length) <= 2305843009213693951
     ensures stream.state.total == old(stream.state.total) + input.length
-    ensures stream.state.total <= |sha256|::MAX_BYTES
     reaches none
 {
     |sha256|::update(@mutable stream.state, input);
@@ -42,7 +41,6 @@ public machine update(
 public machine finish(
     stream: Stream
 ) -> Digest
-    requires stream.state.total <= |sha256|::MAX_BYTES
     reaches none
 {
     let Stream { state } = move stream;

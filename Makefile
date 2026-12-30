@@ -7,20 +7,23 @@ verify: verify-native verify-openssl verify-differential verify-faults verify-re
 
 # An unrelated rejection (including a parser or build failure) is not a pass.
 # Use the ordinary consumer plans and require the pinned compiler diagnostic.
-.PHONY: verify-rejections reset read forge reuse
-verify-rejections: reset read forge reuse
-reset read forge reuse: format-check
+REJECTIONS := reset read forge reuse phase width
+.PHONY: verify-rejections $(REJECTIONS)
+verify-rejections: $(REJECTIONS)
+$(REJECTIONS): format-check
 	mkdir -p build/reject-$@
 	cp tests/compile_fail/$@.omg build/reject-$@/main.omg
 	cp tests/$(PLAN)/build.omg build/reject-$@/build.omg
 	-timeout 120 $(OMEGA) --check --verify build/reject-$@/build.omg </dev/null >build/reject-$@/diagnostic 2>&1
 	grep -F "error: $(DIAGNOSTIC)" build/reject-$@/diagnostic
+	grep -F "/build/reject-$@/main.omg:" build/reject-$@/diagnostic
 reset read forge: PLAN = aead
-reuse: PLAN = native
+reuse phase width: PLAN = native
 reset: DIAGNOSTIC = this machine is not authorized to write this field
 read: DIAGNOSTIC = this machine is not authorized to read this field
 forge: DIAGNOSTIC = only an authorized issuer in the data declaration's access plan may construct it
 reuse: DIAGNOSTIC = unestablished storage: owned storage is used after its value was transferred or consumed
+phase width: DIAGNOSTIC = cannot prove requires clause 1 of a data type
 
 format-check:
 	$(OMEGA) source format --check $(SOURCES)
