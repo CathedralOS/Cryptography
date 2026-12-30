@@ -29,10 +29,13 @@ this candidate. Review [security boundaries](../SECURITY.md) and
    Check the final main run again. Retain the workflow URL and logs,
    including every validator result and the ARM64 execution results.
 3. Download the `qualification-evidence` artifact within 30 days. It records
-   source and compiler identities, provider information, linked libraries
+   source and compiler identities, build paths, provider information, linked libraries
    of the hosted record test, consumer checksums and benchmark samples.
    Archive it with the release record. The checksums identify test
    executables. They give no independent provenance for a release.
+   Use the recorded absolute source and library roots to reproduce these
+   files. The [path sensitivity experiment](verification.md#source-paths)
+   explains why the paths matter.
 4. Reproduce the provider configuration on the intended host. Confirm
    the loaded library, version, entropy source and configuration.
    Exercise null-provider refusal. Review changes to the compiler, its

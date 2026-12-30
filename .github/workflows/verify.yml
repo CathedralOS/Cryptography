@@ -57,6 +57,9 @@ jobs:
         run: |
           git rev-parse HEAD > build/source.txt
           git -C ../Omega rev-parse HEAD > build/compiler-source.txt
+          git rev-parse --show-toplevel > build/source-root.txt
+          realpath ../Omega/source/library > build/library-root.txt
+          uname -m > build/host-architecture.txt
           sha256sum ../Omega/target/release/omega > build/compiler-sha256.txt
           openssl version -a > build/openssl.txt
           readelf -d build/aead/records > build/linked-libraries.txt
