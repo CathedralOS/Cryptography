@@ -188,11 +188,48 @@ byte for byte. These checks cover the selected consumers under the same
 toolchain, absolute source paths and host. They establish neither reproducibility across toolchains
 nor a proof of the compiler or foreign libraries.
 
-CI checks the three pure programs and the benchmark for Linux ARM64, then
+CI checks the four pure programs and the benchmark for Linux ARM64, then
 executes the cross-built binaries on a separate ARM64 runner. That job
 checks the executable hashes, receives no repository write permissions
 and compares the benchmark workloads against the x86-64 CSV. OpenSSL
 bindings remain specific to Linux x86-64.
+
+### Generated comparisons
+
+`make verify-comparison` compiles the [small consumer](../tests/comparison/)
+with an unmodified copy of the private comparison source. Both widths
+exercise equal inputs and a difference in the last byte. The target checks
+the two complete Linux executables against [reviewed hashes](../tests/comparison/reviewed.sha256).
+The x86-64 consumer runs locally. CI runs the ARM64 consumer on ARM64.
+The build also records the symbol maps for both targets. For the pinned
+toolchain the code starts at file offset 4,096. The following ranges
+include only the two comparison bodies and alignment padding.
+
+| Target | `equal32` offset and size | `equal64` offset and size |
+| --- | --- | --- |
+| x86-64 | 4,384 + 592 | 4,976 + 1,184 |
+| ARM64 | 4,288 + 584 | 4,872 + 1,160 |
+
+Inspect the current bytes with GNU binutils for the corresponding target.
+
+```console
+objdump -D -b binary -m i386:x86-64 --start-address=4384 --stop-address=6160 build/comparison/comparison
+aarch64-linux-gnu-objdump -D -b binary -m aarch64 --start-address=4288 --stop-address=6032 build/arm64/comparison/comparison
+```
+
+Both pairs use fixed byte reads, XOR and OR, a final equality result
+and one return per routine. No conditional branch or call occurs inside
+either pair. On a mismatch, locate both symbols again, review all loads,
+addresses, branches and returns, and explain the change before updating
+the hashes and offsets. This checks a specific build. Inlining in other
+consumers and timing effects on hardware require separate review.
+
+Qualification also runs `readelf -d` on every service-free executable in
+`PURE_BINARIES` and requires the absence of a dynamic section in each.
+The record is in `build/native-linkage.txt`. This catches new dynamic
+dependencies. Omega checks the declared service reach separately.
+
+### Benchmark comparisons
 
 `make benchmark` builds the Omega benchmark in the host environment.
 Each CSV row reports one measured batch whose elapsed time is the median
@@ -207,6 +244,17 @@ work finishes. Inputs and keys are public test data. Divide ticks by clock frequ
 elapsed seconds, then divide `bytes_per_call × calls` by elapsed seconds
 for throughput. Compare repeated runs on the same idle hardware and
 compiler. Shared CI runners establish no absolute performance guarantee.
+
+On a stable host, save `build/benchmarks/results.csv` before changing
+the implementation, run `make benchmark` again, then run
+`make compare-benchmarks BASELINE=before.csv`. The [Omega checker](../benchmarks/compare/main.omg)
+requires the same 12 workloads in order, clock frequencies and checksums.
+It prints the offending pair and exits unsuccessfully if a batch median
+increases by more than 25%. Treat that threshold as a signal to repeat
+the measurement and investigate. The automated qualification run exercises
+the parser on its own report and tests the threshold with synthetic rows.
+Only comparing separate reports measures a change.
+
 Both targets run the benchmark with the same algorithm names, byte counts,
 call counts and checksums. CI compares those four columns and retains the
 timings and CPU descriptions in the `platform-benchmarks` artifact.

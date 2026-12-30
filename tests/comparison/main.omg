@@ -1,0 +1,25 @@
+// Compile the exact private comparison source in isolation. This consumer
+// must exercise both acceptance and rejection for each tag width.
+use comparison.omg;
+
+machine main()
+    crashes? Trap
+    reaches none
+{
+    mutable left: [u8; 32];
+    mutable right: [u8; 32];
+    mutable first: [u8; 64];
+    mutable second: [u8; 64];
+    let same_short: bool8 = |comparison|::equal32(@left, @right);
+    let same_long: bool8 = |comparison|::equal64(@first, @second);
+    right[31] = 1;
+    second[63] = 1;
+    let changed_short: bool8 = |comparison|::equal32(@left, @right);
+    let changed_long: bool8 = |comparison|::equal64(@first, @second);
+    transition same_short && same_long && !changed_short && !changed_long {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    }
+}
