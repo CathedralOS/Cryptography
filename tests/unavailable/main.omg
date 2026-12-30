@@ -14,6 +14,10 @@ machine main()
     reject(|digest|::websocket_challenge(@challenge));
     reject(|digest|::sha256(@empty[..]));
     let tag: |mac|::Tag = |mac|::sha256("test", "message");
+    mutable storage: [u8; 32];
+    let typed: |mac|::Sha256Key<'_> = |mac|::Sha256Key { bytes: @storage };
+    let unavailable: |mac|::SignResult = |mac|::sign_sha256(@typed, "message");
+    check(unavailable in |mac|::SignResult::ProviderFailure);
     let legacy: |mac|::Tag = |mac|::stun_integrity("test", "message");
     check(tag.length == 0 && |slice|::bytes_equal(@tag.bytes[..], @empty[..]));
     check(legacy.length == 0 && |slice|::bytes_equal(@legacy.bytes[..], @empty[..]));

@@ -28,17 +28,22 @@ The caller must establish the input bounds in each machine's `requires` clause.
 | [mac/kmac256.omg](native/mac/kmac256.omg) | `authenticate(key, message, customization)`, `verify(key, message, customization, tag)` | 64-byte tag or a Boolean, with a 32-byte key |
 | [kdf/hkdf_sha256.omg](native/kdf/hkdf_sha256.omg) | `derive(salt, ikm, info, output)` | Fills a mutable slice of 1–8160 bytes. Other lengths return false and leave the destination untouched. |
 
-For example, a caller with a fixed HMAC key and a parsed full tag can verify
-a message without granting any runtime services.
+For new protocols prefer the fixed-width typed API. Each MAC module has
+its own `Key<'storage>` and `Tag`. A key borrows a 32-byte array for its
+lifetime and cannot be copied as a value. `sign` returns a tag and `accept`
+verifies it. KMAC takes the customization before the tag. Use
+`sha256.hash` (Omega spelling `|sha256|::hash`) for a distinct `Digest`.
+Raw byte APIs remain available for protocol compatibility.
 
 ```omega
 use {crypto_native}/mac/hmac_sha256.omg as hmac;
 
-machine authentic(key: @[u8; 32], message: @[u8], tag: @[u8; 32]) -> bool8
+machine authentic(secret: @[u8; 32], message: @[u8], tag: @|hmac|::Tag) -> bool8
     requires message.length <= |hmac|::MAX_MESSAGE
     reaches none
 {
-    |hmac|::verify(@key[..], message, tag)
+    let key: |hmac|::Key<'_> = |hmac|::Key { bytes: secret };
+    |hmac|::accept(@key, message, tag)
 }
 ```
 
@@ -97,6 +102,11 @@ See [the verification notes](docs/verification.md) for the evidence,
 performance measurement and scope of each proof.
 
 ## Protocol authentication
+
+For fixed 32-byte keys, `sign_sha256` borrows a `Sha256Key` and returns a
+`SignResult`. Match `Signed` to obtain a `Sha256Tag`. Reject both
+`MessageTooLong` and `ProviderFailure`. Pass a full typed tag to
+`accept_sha256`. See the [typed consumer](tests/authentication/main.omg).
 
 Use `{crypto_openssl}/mac.omg` for short messages. The same provider
 and execution requirements apply. The package calls OpenSSL 3 HMAC

@@ -13,8 +13,8 @@ machine main()
         0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4,
         0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad
     ];
-    let actual: [u8; 32] = |sha256|::digest(@abc[..]);
-    check(|slice|::bytes_equal(@actual[..], @expected[..]));
+    let actual: |sha256|::Digest = |sha256|::hash(@abc[..]);
+    check(|slice|::bytes_equal(@actual.bytes[..], @expected[..]));
     let empty: [u8; 32] = [
         0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4,
         0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55
@@ -140,6 +140,14 @@ machine hmac_vectors()
         0xe9, 0x37, 0x6c, 0x2e, 0x32, 0xcf, 0xf7
     ];
     check(|hmac|::verify(@key[..], @message[..], @tag));
+    // RFC 2104 pads both this 20-byte key and its zero extension identically.
+    mutable extended: [u8; 32];
+    |slice|::fill_bytes(@mutable extended[..20], 0x0b);
+    let borrowed: |hmac|::Key<'_> = |hmac|::Key { bytes: @extended };
+    let signed: |hmac|::Tag = |hmac|::sign(@borrowed, @message[..]);
+    check(|slice|::bytes_equal(@signed.bytes[..], @tag[..]));
+    check(|hmac|::accept(@borrowed, @message[..], @signed));
+    check(!|hmac|::accept(@borrowed, @message[..7], @signed));
     check(!|hmac|::verify(@key[..19], @message[..], @tag));
     check(!|hmac|::verify(@key[..], @message[..7], @tag));
     tamper(@key, @message, tag, 0);

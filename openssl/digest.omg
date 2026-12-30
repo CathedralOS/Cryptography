@@ -1,4 +1,5 @@
 use ffi/evp.omg;
+use ffi/authentication.omg as auth;
 use {omega}/language/core/collections/slice.omg;
 
 public data Digest [copy] {
@@ -118,6 +119,7 @@ machine feed(
         false -> input.length - at
     };
     let success: bool8 = |slice|::copy_bytes_range(input, @mutable block[..], at, 0, n) && |evp|::Provider::update(ctx, @block, n) == 1;
+    |auth|::Provider::wipe_message(@mutable block, 4096);
     transition {
         !success -> false,
         input.length - at <= 4096 -> true,

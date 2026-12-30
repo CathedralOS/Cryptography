@@ -4,6 +4,37 @@ use mac/comparison.omg;
 
 public const MAX_MESSAGE: u64 = 2305843009213693887;
 
+// Recommended profile for new protocols. Borrow the provisioned key
+// from its owner without making a second long-lived key buffer.
+public data Key<'storage> {
+    bytes: @'storage [u8; 32];
+}
+
+public data Tag [copy] {
+    bytes: [u8; 32];
+}
+
+public machine sign<'s>(
+    key: @Key<'s>,
+    message: @[u8]
+) -> Tag
+    requires message.length <= MAX_MESSAGE
+    reaches none
+{
+    Tag { bytes: authenticate(@key.bytes[..], message) }
+}
+
+public machine accept<'s>(
+    key: @Key<'s>,
+    message: @[u8],
+    tag: @Tag
+) -> bool8
+    requires message.length <= MAX_MESSAGE
+    reaches none
+{
+    verify(@key.bytes[..], message, @tag.bytes)
+}
+
 public machine authenticate(
     key: @[u8],
     message: @[u8]

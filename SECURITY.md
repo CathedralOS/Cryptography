@@ -38,6 +38,14 @@ guaranteed erasure here. If a deployment requires secure erasure, hardware
 key isolation or certified side-channel resistance, use a provider that
 meets those requirements. Do not use production secrets in test programs.
 
+The fixed-size MAC key wrappers borrow existing storage. They prevent
+accidental exchange of typed keys and tags across algorithms but permit
+explicit access to their bytes. The owner must manage the original
+storage and its lifetime. Hosted digest and HMAC calls cleanse their
+4096-byte input staging buffers on both success and failure. Hosted HMAC
+also cleanses its key staging buffer. These guarantees apply to the named
+buffers on normal return, including provider errors.
+
 ## Maintenance and reporting
 
 Keep foreign declarations package-private under `openssl/ffi`. Keep foreign
