@@ -1,5 +1,5 @@
 OMEGA ?= omega
-SOURCES := openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg native/hash/sha2/*.omg examples/*/*.omg tests/*/*.omg benchmarks/*.omg
+SOURCES := openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg native/hash/sha2/*.omg examples/*/*.omg tests/*/*.omg benchmarks/*.omg benchmarks/compare/*.omg
 SUITES := digests authentication aead unavailable native long reference differential
 EXAMPLES := native_mac hosted_records
 
@@ -103,10 +103,37 @@ benchmark: format-check
 	timeout 60 build/benchmarks/measure </dev/null >build/benchmarks/results.csv
 	cat build/benchmarks/results.csv
 
+.PHONY: verify-comparison build-comparator compare-benchmarks
+verify-comparison: format-check
+	mkdir -p build/comparison-source
+	cp tests/comparison/*.omg native/mac/comparison.omg build/comparison-source/
+	timeout 120 $(OMEGA) build --every-validator --build-dir build/comparison build/comparison-source/build.omg </dev/null
+	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/arm64/comparison build/comparison-source/build.omg </dev/null
+	sha256sum --check tests/comparison/reviewed.sha256
+	timeout 10 build/comparison/comparison </dev/null
+	cp tests/comparison/reviewed.sha256 build/comparison-sha256.txt
+	cp build/comparison/omega-symbols.tsv build/comparison-x86-64.txt
+	cp build/arm64/comparison/omega-symbols.tsv build/comparison-arm64.txt
+
+build-comparator: format-check
+	timeout 120 $(OMEGA) build --every-validator --build-dir build/compare benchmarks/compare/build.omg </dev/null
+
+CANDIDATE ?= build/benchmarks/results.csv
+compare-benchmarks: build-comparator
+	test -n "$(BASELINE)"
+	test ! "$(BASELINE)" -ef "$(CANDIDATE)"
+	paste -d, "$(BASELINE)" "$(CANDIDATE)" >build/compare/measurements.csv
+	timeout 10 build/compare/compare <build/compare/measurements.csv
+
+PURE_BINARIES := build/native/native_vectors build/reference/reference build/long/million build/examples/native_mac/native_mac build/faults/faults build/comparison/comparison \
+                 build/arm64/native/native_vectors build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison
+
 # Compile representative consumers again with all stage validators enabled.
 # Compare the resulting files to the ordinary binaries under test.
 .PHONY: qualify
-qualify: verify build-arm64
+qualify: verify build-arm64 verify-comparison build-comparator
+	LC_ALL=C readelf -d $(PURE_BINARIES) >build/native-linkage.txt
+	grep -Fxc 'There is no dynamic section in this file.' build/native-linkage.txt | grep -Fx '$(words $(PURE_BINARIES))'
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/native tests/native/build.omg </dev/null
 	cmp build/native/native_vectors build/validated/native/native_vectors
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/reference tests/reference/build.omg </dev/null
@@ -119,6 +146,10 @@ qualify: verify build-arm64
 	cmp build/arm64/native/native_vectors build/validated/arm64/native_vectors
 	# Keep timed batches separate from parallel compilation and tests.
 	$(MAKE) benchmark
+	# Exercise the comparator on a real report. Its self-tests include
+	# regressions. Use compare-benchmarks with separate reports to time changes.
+	paste -d, build/benchmarks/results.csv build/benchmarks/results.csv >build/compare/control.csv
+	timeout 10 build/compare/compare <build/compare/control.csv
 	sha256sum build/benchmarks/measure build/arm64/benchmarks/measure >build/benchmark-sha256.txt
 	sha256sum build/native/native_vectors build/reference/reference build/aead/records build/differential/differential build/arm64/native/native_vectors build/arm64/reference/reference build/arm64/long/million >build/consumer-sha256.txt
 	cat build/consumer-sha256.txt

@@ -245,7 +245,9 @@ lacks the required slice helpers. For sibling source checkouts, build
 from Cryptography.
 
 ```console
-OMEGA_LIBRARY_ROOT="$PWD/../Omega/source/library" make verify OMEGA="$PWD/../Omega/target/release/omega"
+export OMEGA_LIBRARY_ROOT="$PWD/../Omega/source/library"
+export OMEGA="$PWD/../Omega/target/release/omega"
+make verify
 ```
 
 With the matching compiler and library already configured, use `make verify`.
@@ -260,8 +262,10 @@ Each target checks formatting, verifies contracts and rebuilds its programs.
 | `make verify-differential` | Native results against OpenSSL for 257 short cases, 4097 seeded cases and large staging boundaries |
 | `make verify-rejections` | Expected compiler errors for invalid hash states and widths, forged senders, key reads, counter resets, invalid budgets and ownership violations |
 | `make verify-faults` | Isolated Omega providers simulate initialization, update, finalization, return-value and size errors |
-| `make build-arm64` | Cross-compile the native vectors, million-byte test and benchmark for the ARM64 CI runner |
+| `make build-arm64` | Cross-compile the native vectors, reference suite, million-byte test and benchmark for the ARM64 CI runner |
+| `make verify-comparison` | Check the [reviewed MAC comparison executables](docs/verification.md#generated-comparisons) for both architectures |
 | `make benchmark` | Run the [Omega benchmark](benchmarks/main.omg) and report the median of five batches per workload as CSV |
+| `make compare-benchmarks BASELINE=before.csv` | Check the latest benchmark against a saved report from the same machine. Optionally set `CANDIDATE=after.csv` |
 | `make qualify` | Run all checks, repeat builds with compiler stage validators, compare binaries and emit SHA-256 checksums |
 
 See [the verification notes](docs/verification.md) for the evidence,

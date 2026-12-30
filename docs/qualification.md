@@ -12,7 +12,8 @@ result, certification or approval for production deployment.
 | OpenSSL package | Linux x86-64, versioned `libcrypto.so.3` | EVP lifetimes and lengths, provider policy, entropy, AEAD, key cleanup and error handling |
 | Compatibility paths | Linux x86-64, OpenSSL 3 | SHA-1 for WebSocket and STUN, MD5 for legacy credentials. Verify trusted protocol selection and refusal on provider error. |
 
-The ARM64 job executes the native vectors, reference checks, million-byte test and benchmark. The
+The ARM64 job executes the native vectors, reference checks, million-byte test,
+isolated tag comparisons and benchmark. The
 interpreter, differential tests and fault providers run on the x86-64
 host. Other targets, durable key storage, fork-safe session migration,
 hardware isolation and a general constant-time guarantee are outside
@@ -39,7 +40,11 @@ this candidate. Review [security boundaries](../SECURITY.md) and
    CI also publishes the uncompressed `consumer-sha256.txt` separately.
    Compare its artifact digest across runs to detect changes to any of
    the seven recorded executables without comparing ZIP metadata. ARM64
-   checks all three test executables against the manifest in the evidence ZIP.
+   checks three test executables against this manifest and the comparison
+   consumer against `comparison-sha256.txt`. Inspect `native-linkage.txt`
+   and [review both comparison routines](verification.md#generated-comparisons).
+   Compare baseline and candidate timings on the same idle host with
+   [the benchmark checker](verification.md#benchmark-comparisons).
    Archive `platform-benchmarks` alongside the evidence. It contains
    median timings for both architectures, CPU descriptions, source
    identities and a separate checksum file for the benchmark executables.

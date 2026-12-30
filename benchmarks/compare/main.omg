@@ -1,0 +1,228 @@
+// Consume the two six-field benchmark CSVs side by side, baseline first.
+// Use this on the same machine and clock. A changing workload is an error.
+use {system}/console/console.omg;
+use {omega}/language/core/process/process_exit.omg as exit;
+use {omega}/language/core/collections/slice.omg;
+
+machine main()
+    blocks?
+    terminates?
+{
+    let valid: bool8 = sanity();
+    transition valid {
+        true -> blocks? rows(0),
+        false -> fail("comparison self-test failed")
+    }
+}
+
+machine rows(
+    completed: u64
+)
+    requires completed <= 13
+    blocks?
+    terminates?
+{
+    mutable line: [u8; 512];
+    let read: |console|::LineReadResult = blocks? |console|::Console::read_line(@mutable line[..]);
+    let accepted: bool8 = match read {
+        |console|::LineReadResult::LineComplete { count } -> validate(@line, count, completed),
+        |console|::LineReadResult::EndOfInput { count } -> count == 0 && completed == 13,
+        _ -> false
+    };
+    transition {
+        !accepted -> fail("benchmark changed, malformed, or over 25 percent slower"),
+        completed < 13 -> blocks? rows(completed + 1),
+        _ -> |console|::Console::write_line("12 workloads within 25 percent of baseline")
+    }
+}
+
+machine validate(
+    line: @[u8; 512],
+    length: u64,
+    completed: u64
+) -> bool8 {
+    let accepted: bool8 = match {
+        length == 0 || length > 512 || completed >= 13 -> false,
+        completed == 0 ->
+            |slice|::bytes_equal(
+                @line[..length - 1],
+                "algorithm,bytes_per_call,calls,ticks,ticks_per_second,checksum,algorithm,bytes_per_call,calls,ticks,ticks_per_second,checksum"
+            ),
+        _ -> workload(@line[..length - 1], completed) && compare(@line[..length - 1])
+    };
+    match !accepted && length <= 512 {
+        true -> {
+            |console|::Console::write(@line[..length]);
+        },
+        false -> {}
+    };
+    accepted
+}
+
+machine fail(
+    message: @[u8]
+)
+    terminates?
+{
+    |console|::Console::write_line(message);
+    |exit|::ProcessExit::exit_process(1)
+}
+
+// Require the complete workload in order. Two files missing the same
+// measurement or repeating another row must not pass together.
+machine workload(
+    line: @[u8],
+    position: u64
+) -> bool8 {
+    let end: u64 = comma(line, 0, 3);
+    let valid: bool8 = match end < line.length {
+        true -> known(@line[..end], position),
+        false -> false
+    };
+    valid
+}
+
+machine known(
+    prefix: @[u8],
+    position: u64
+) -> bool8 {
+    transition position {
+        1 -> |slice|::bytes_equal(prefix, "sha256,32,50000"),
+        2 -> |slice|::bytes_equal(prefix, "sha256,1024,4096"),
+        3 -> |slice|::bytes_equal(prefix, "sha256,65536,128"),
+        4 -> |slice|::bytes_equal(prefix, "sha512,32,50000"),
+        5 -> |slice|::bytes_equal(prefix, "sha512,1024,4096"),
+        6 -> |slice|::bytes_equal(prefix, "sha512,65536,128"),
+        7 -> |slice|::bytes_equal(prefix, "sha3_256,32,50000"),
+        8 -> |slice|::bytes_equal(prefix, "sha3_256,1024,4096"),
+        9 -> |slice|::bytes_equal(prefix, "sha3_256,65536,128"),
+        10 -> |slice|::bytes_equal(prefix, "hmac_sha256,32,50000"),
+        11 -> |slice|::bytes_equal(prefix, "hmac_sha256,1024,4096"),
+        12 -> |slice|::bytes_equal(prefix, "hmac_sha256,65536,128"),
+        _ -> false
+    }
+}
+
+machine sanity(
+) -> bool8 {
+    compare("sha256,32,1,100,1000,54,sha256,32,1,125,1000,54") && !compare("sha256,32,1,100,1000,54,sha256,32,1,126,1000,54") && !compare("sha256,32,1,100,1000,54,sha256,32,1,101,1000,55")
+        && !compare("sha256,32,1,100,1000,54,sha256,32,1,101,2000,54") && !compare("sha256,32,1,100,1000,54,sha512,32,1,101,1000,54") && !compare("sha256,32,1,100,1000,54,sha256,32,1,,1000,54")
+        && !compare("sha256,32,1,100,1000,54,sha256,32,1,18446744073709551616,1000,54") && !compare("truncated")
+}
+
+machine compare(
+    pair: @[u8]
+) -> bool8 {
+    let divider: u64 = comma(pair, 0, 6);
+    transition {
+        divider < pair.length -> measurements(@pair[..divider], @pair[divider + 1..]),
+        _ -> false
+    }
+}
+
+machine measurements(
+    baseline: @[u8],
+    candidate: @[u8]
+) -> bool8 {
+    let before: u64 = comma(baseline, 0, 3);
+    let after: u64 = comma(candidate, 0, 3);
+    transition {
+        before < baseline.length && after < candidate.length ->
+            compare_time(@baseline[..before], @candidate[..after], @baseline[before + 1..], @candidate[after + 1..]),
+        _ -> false
+    }
+}
+
+machine compare_time(
+    first: @[u8],
+    second: @[u8],
+    baseline: @[u8],
+    candidate: @[u8]
+) -> bool8 {
+    let before: u64 = comma(baseline, 0, 1);
+    let after: u64 = comma(candidate, 0, 1);
+    let matched: bool8 = |slice|::bytes_equal(first, second);
+    transition {
+        matched && before < baseline.length && after < candidate.length ->
+            within_limit(@baseline[..before], @candidate[..after], @baseline[before + 1..], @candidate[after + 1..]),
+        _ -> false
+    }
+}
+
+machine within_limit(
+    first: @[u8],
+    second: @[u8],
+    baseline: @[u8],
+    candidate: @[u8]
+) -> bool8 {
+    let before: u64 = number(first, 0, 0);
+    let after: u64 = number(second, 0, 0);
+    let clock: u64 = comma(baseline, 0, 1);
+    let valid: bool8 = clock < baseline.length && |slice|::bytes_equal(baseline, candidate);
+    let accepted: bool8 = match {
+        valid && clock < baseline.length && before > 0 && before <= 1000000000000000 && after > 0 && after <= 1000000000000000 ->
+            number(@baseline[..clock], 0, 0) > 0 && number(@baseline[clock + 1..], 0, 0) > 0 && after * 4 <= before * 5,
+        _ -> false
+    };
+    accepted
+}
+
+machine comma(
+    line: @[u8],
+    index: u64,
+    remaining: u64
+) -> u64
+    requires index <= line.length && remaining > 0
+    terminates by line.length - index
+{
+    transition {
+        index == line.length -> index,
+        _ -> step(line, index, remaining)
+    }
+
+    machine step(
+        line: @[u8],
+        index: u64,
+        remaining: u64
+    ) -> u64
+        requires index < line.length && remaining > 0
+        terminates by line.length - index
+    {
+        let byte: u8 = line[index];
+        transition {
+            byte != 44 -> comma(line, index + 1, remaining),
+            remaining == 1 -> index,
+            _ -> comma(line, index + 1, remaining - 1)
+        }
+    }
+}
+
+// Zero is invalid for all numeric fields checked below.
+machine number(
+    bytes: @[u8],
+    index: u64,
+    value: u64
+) -> u64
+    requires index <= bytes.length
+    terminates by bytes.length - index
+{
+    transition {
+        index == bytes.length -> value,
+        _ -> step(bytes, index, value)
+    }
+
+    machine step(
+        bytes: @[u8],
+        index: u64,
+        value: u64
+    ) -> u64
+        requires index < bytes.length
+        terminates by bytes.length - index
+    {
+        let digit: u64 = bytes[index] as u64;
+        transition {
+            digit < 48 || digit > 57 || value > 1000000000000000 -> 0,
+            _ -> number(bytes, index + 1, value * 10 + (digit - 48))
+        }
+    }
+}
