@@ -1,3 +1,4 @@
+use {crypto_openssl}/stun.omg;
 use {crypto_openssl}/mac.omg;
 use {crypto_openssl}/digest.omg;
 use {omega}/language/core/collections/slice.omg;
@@ -12,7 +13,11 @@ machine main()
     let tag: |mac|::Tag = |mac|::sha256("test", "message");
     let legacy: |mac|::Tag = |mac|::stun_integrity("test", "message");
     let rejected: bool8 = !|mac|::verify_sha256("test", "message", @empty[..32]) && !|mac|::verify_stun_integrity("test", "message", @empty[..20]);
-    let valid: bool8 = tag.length == 0 && legacy.length == 0 && rejected && |slice|::bytes_equal(@tag.bytes[..], @empty[..]) && |slice|::bytes_equal(
+    mutable key: [u8; 512];
+    key[0] = 1;
+    let failed: bool8 = |stun|::derive_sha256("u", "r", "p", @mutable key) == 0 && key[0] == 0 && |stun|::derive_legacy("u", "r", "p", @mutable key) == 0
+        && key[0] == 0;
+    let valid: bool8 = failed && tag.length == 0 && legacy.length == 0 && rejected && |slice|::bytes_equal(@tag.bytes[..], @empty[..]) && |slice|::bytes_equal(
         @legacy.bytes[..],
         @empty[..]
     ) && d.length == 0 && accept.length == 0 && |slice|::bytes_equal(@d.bytes[..], @empty[..]) && |slice|::bytes_equal(@accept.bytes[..], @empty[..]);

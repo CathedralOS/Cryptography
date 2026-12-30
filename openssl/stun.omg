@@ -1,0 +1,99 @@
+// RFC 8489 sections 9.2 and 18.5. The application selects the negotiated
+// credential profile. This module never chooses a password algorithm on error.
+use {omega}/language/core/memory/unsafe.omg as trust;
+use {omega}/language/core/collections/slice.omg;
+use digest.omg;
+use mac.omg;
+
+boundary trait Provider {
+    machine legacy(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine calculate(
+        input: @[u8; 512],
+        length: u64,
+        key: @mutable [u8; 512],
+        written: @mutable u32,
+        algorithm: u64,
+        engine: u64
+    ) -> i32
+        reaches |trust|::ForeignCodeExecution;
+}
+
+public machine clear(
+    key: @mutable [u8; 512]
+) {
+    |mac|::Provider::wipe(key, 512);
+}
+
+public machine derive_sha256(
+    username: @[u8],
+    realm: @[u8],
+    password: @[u8],
+    key: @mutable [u8; 512]
+) -> u64 {
+    derive(username, realm, password, key, |digest|::Provider::sha256(), 32)
+}
+
+// Only for explicitly provisioned interoperability with classic STUN/TURN.
+public machine derive_legacy(
+    username: @[u8],
+    realm: @[u8],
+    password: @[u8],
+    key: @mutable [u8; 512]
+) -> u64 {
+    derive(username, realm, password, key, Provider::legacy(), 16)
+}
+
+machine derive(
+    username: @[u8],
+    realm: @[u8],
+    password: @[u8],
+    key: @mutable [u8; 512],
+    algorithm: u64,
+    width: u32
+) -> u64 {
+    clear(key);
+    mutable input: [u8; 512];
+    mutable written: u32;
+    let first: u64 = username.length;
+    let second: u64 = first +| 1 +| realm.length;
+    let total: u64 = second +| 1 +| password.length;
+    let ready: bool8 = algorithm != 0 && total <= 512 && username.length > 0 && realm.length > 0 && password.length > 0 && visible(username, false, 0)
+        && visible(realm, false, 0) && visible(password, true, 0) && |slice|::copy_bytes_range(username, @mutable input[..], 0, 0, first) && |slice|::copy_bytes_range(
+        ":",
+        @mutable input[..],
+        0,
+        first,
+        1
+    ) && |slice|::copy_bytes_range(realm, @mutable input[..], 0, first +| 1, realm.length) && |slice|::copy_bytes_range(":", @mutable input[..], 0, second, 1)
+        && |slice|::copy_bytes_range(password, @mutable input[..], 0, second +| 1, password.length);
+    let ok: bool8 = ready && Provider::calculate(@input, total, key, @mutable written, algorithm, 0) == 1 && written == width;
+    clear(@mutable input);
+    match !ok {
+        true -> {
+            clear(key);
+        },
+        false -> {}
+    };
+    transition ok {
+        true -> width as u64,
+        false -> 0
+    }
+}
+
+machine visible(
+    bytes: @[u8],
+    colon: bool8,
+    i: u64
+) -> bool8
+    requires i <= bytes.length
+    terminates by bytes.length - i
+{
+    transition {
+        i == bytes.length -> true,
+        bytes[i] < 33 || bytes[i] > 126 || (!colon && bytes[i] == 58) -> false,
+        _ -> visible(bytes, colon, i + 1)
+    }
+}

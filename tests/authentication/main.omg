@@ -1,9 +1,11 @@
+use {crypto_openssl}/stun.omg;
 use {crypto_openssl}/mac.omg;
 use {omega}/language/core/collections/slice.omg;
 
 machine main()
     crashes? Trap
 {
+    credentials();
     // RFC 4231 and RFC 2202, test cases 1 and 2.
     let key: [u8; 20] = [
         11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11
@@ -56,4 +58,29 @@ machine check(
     {
         crash Trap;
     }
+}
+
+machine credentials()
+    crashes? Trap
+{
+    mutable key: [u8; 512];
+    mutable zero: [u8; 512];
+    let classic: [u8; 16] = [
+        0x10, 0xcd, 0xd3, 0xea, 0x31, 0x9b, 0x9f, 0x74, 0x4a, 0x69, 0xd9, 0x6c, 0x66, 0xbd, 0x7e, 0xb0
+    ];
+    let modern: [u8; 32] = [
+        0x23, 0x0d, 0xe7, 0x48, 0xb0, 0x36, 0x24, 0x3d, 0x2e, 0x45, 0xfd, 0x15, 0x20, 0x8c, 0xf9, 0xbc, 0x42, 0xa1, 0x4f, 0x7d, 0x9d, 0xfc, 0x4c, 0x3b, 0x3c,
+        0x1a, 0x7f, 0x01, 0xcc, 0xea, 0x86, 0x68
+    ];
+    check(|stun|::derive_sha256("fixture", "relay.test", "loopback-test-credential", @mutable key) == 32);
+    check(|slice|::bytes_equal(@key[..32], @modern[..]));
+    check(|stun|::derive_legacy("fixture", "relay.test", "loopback-test-credential", @mutable key) == 16);
+    check(|slice|::bytes_equal(@key[..16], @classic[..]) && |slice|::bytes_equal(@key[16..], @zero[16..]));
+    check(|stun|::derive_sha256("bad:user", "relay.test", "x", @mutable key) == 0 && |slice|::bytes_equal(@key[..], @zero[..]));
+    check(|stun|::derive_legacy("u", "bad realm", "x", @mutable key) == 0);
+    check(|stun|::derive_sha256("u", "r", "", @mutable key) == 0);
+    check(|stun|::derive_sha256("u", "r", @zero[..], @mutable key) == 0);
+    check(|stun|::derive_sha256("u", "r", "a:b", @mutable key) == 32);
+    |stun|::clear(@mutable key);
+    check(|slice|::bytes_equal(@key[..], @zero[..]));
 }
