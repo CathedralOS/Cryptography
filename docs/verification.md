@@ -59,6 +59,17 @@ It gives no guarantee about the calculation of a tag or execution time.
   136-byte prefix block. Both MAC suites change each tag byte separately,
   then flip the same bit in two different words to check that the
   differences cannot cancel.
+* The [bounded SHA-256 reference](../tests/reference/sha256.omg) implements
+  FIPS 180-4 separately using a whole padded buffer, explicit big-endian
+  byte operations, the direct Boolean equations and one schedule entry
+  per round. A published 56-byte vector checks its two-block padding.
+  The [consumer](../tests/reference/main.omg) tries every split of a
+  deterministic message at each length from 0 through 260 and at 1,024
+  bytes, with an empty update between parts. It compares all eight
+  chaining words, the length and the live tail before finalization and
+  compares every output byte. It also checks every prefix of 1,024
+  single-byte updates. This is finite evidence over one message family.
+  Both implementations share the Omega compiler.
 * [Differential tests](../tests/differential/) use nonuniform bytes,
   unaligned starts and every message length from 0 through 256. Key length
   is 256 minus message length. The tag oracle calls OpenSSL HMAC directly.
@@ -132,7 +143,7 @@ Expected SHA-256 is `06ce7419405a88a66ba5c9795579cb05130c85101924d187552a0f7f57d
 ## Targets and measurement
 
 Run `make qualify` for the complete automated check. It includes `make verify`,
-the benchmark and cross-builds. It repeats the Linux x86-64 native, AEAD and
+the benchmark and cross-builds. It repeats the Linux x86-64 native, reference, AEAD and
 differential consumer builds and the ARM64 native consumer build in separate
 output directories with `--every-validator`. The pinned compiler reports
 TargetOperationCorrespondence, FixedFrameCorrespondence and
@@ -141,7 +152,7 @@ byte for byte. These checks cover the selected consumers under the same
 toolchain, absolute source paths and host. They establish neither reproducibility across toolchains
 nor a proof of the compiler or foreign libraries.
 
-CI checks the two pure programs and the benchmark for Linux ARM64, then
+CI checks the three pure programs and the benchmark for Linux ARM64, then
 executes the cross-built binaries on a separate ARM64 runner. That job
 checks the executable hashes, receives no repository write permissions
 and compares the benchmark workloads against the x86-64 CSV. OpenSSL

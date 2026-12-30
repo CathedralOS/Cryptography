@@ -53,7 +53,7 @@ together to compare results.
 | --- | --- | --- |
 | Public names, imports or authority | [Runnable consumers](../examples/) | `make verify-examples` |
 | Domain, lifetime or access policy | [Rejected consumers](../tests/compile_fail/) and a valid use in the matching suite | `make verify-rejections` |
-| Native implementation | [Published vectors](../tests/native/) and [provider comparisons](../tests/differential/) | `make verify-native verify-differential` |
+| Native implementation | [Published vectors](../tests/native/), [executable reference](../tests/reference/) and [provider comparisons](../tests/differential/) | `make verify-native verify-differential` |
 | Hosted wrapper or ABI | [Real records](../tests/aead/), [null provider](../tests/unavailable/) and [synthetic failures](../tests/faults/) | `make verify-openssl verify-faults` |
 
 Finish with `make qualify`. See the [verification record](verification.md)
