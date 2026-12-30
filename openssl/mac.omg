@@ -1,0 +1,109 @@
+// One-shot HMAC for bounded protocol messages. Require an explicit key,
+// caller-selected algorithm and full-length tag. Never use a shared output.
+use {omega}/language/core/memory/unsafe.omg as trust;
+use {omega}/language/core/collections/slice.omg;
+use digest.omg;
+
+boundary trait Provider {
+    machine sign(
+        algorithm: u64,
+        key: @[u8; 512],
+        size: i32,
+        data_bytes: @[u8; 4096],
+        length: u64,
+        output: @mutable [u8; 64],
+        written: @mutable u32
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine compare(
+        left: @[u8; 64],
+        right: @[u8; 64],
+        size: u64
+    ) -> i32
+        reaches |trust|::ForeignCodeExecution;
+
+    machine wipe(
+        key: @mutable [u8; 512],
+        size: u64
+    )
+        reaches |trust|::ForeignCodeExecution;
+}
+
+public data Tag [copy] {
+    bytes: [u8; 64];
+    length: u32;
+}
+
+public machine sha256(
+    key: @[u8],
+    message: @[u8]
+) -> Tag {
+    sign(key, message, |digest|::Provider::sha256(), 32)
+}
+
+public machine verify_sha256(
+    key: @[u8],
+    message: @[u8],
+    expected: @[u8]
+) -> bool8 {
+    expected.length == 32 && matches(sha256(key, message), expected)
+}
+
+// Only for the full-width STUN MESSAGE-INTEGRITY attribute (RFC 8489
+// section 14.5). A SHA-256 request must never retry this operation.
+public machine stun_integrity(
+    key: @[u8],
+    message: @[u8]
+) -> Tag {
+    sign(key, message, |digest|::Provider::sha1(), 20)
+}
+
+public machine verify_stun_integrity(
+    key: @[u8],
+    message: @[u8],
+    expected: @[u8]
+) -> bool8 {
+    expected.length == 20 && matches(stun_integrity(key, message), expected)
+}
+
+machine sign(
+    key: @[u8],
+    message: @[u8],
+    algorithm: u64,
+    size: u32
+) -> Tag {
+    mutable secret: [u8; 512];
+    mutable input: [u8; 4096];
+    mutable tag: Tag;
+    let ready: bool8 = algorithm != 0 && key.length > 0 && key.length <= 512 && message.length <= 4096 && |slice|::copy_bytes_range(
+        message,
+        @mutable input[..],
+        0,
+        0,
+        message.length
+    ) && |slice|::copy_bytes_range(key, @mutable secret[..], 0, 0, key.length);
+    let ok: bool8 = ready && key.length <= 512 && Provider::sign(
+        algorithm,
+        @secret,
+        key.length as i32,
+        @input,
+        message.length,
+        @mutable tag.bytes,
+        @mutable tag.length
+    ) != 0;
+    Provider::wipe(@mutable secret, 512);
+    transition ok && tag.length == size {
+        true -> tag,
+        false -> Tag { .. }
+    }
+}
+
+machine matches(
+    tag: Tag,
+    expected: @[u8]
+) -> bool8 {
+    mutable other: [u8; 64];
+    let n: u64 = tag.length as u64;
+    n != 0 && n <= 64 && n == expected.length && |slice|::copy_bytes_range(expected, @mutable other[..], 0, 0, n) && Provider::compare(@tag.bytes, @other, n) == 0
+}
