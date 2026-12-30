@@ -23,7 +23,7 @@ machine compress(
 {
     mutable message_schedule: [u32; 64];
     load(@mutable message_schedule, block, 0);
-    expand(@mutable message_schedule, 16);
+    expand(@mutable message_schedule, 16, 0);
     // Round zero takes its working words directly from the incoming state.
     // It has no predecessor, so the eleven erased inputs are unused here.
     rounds(
@@ -106,27 +106,47 @@ machine parse_word(
 
 machine expand(
     message_schedule: @mutable [u32; 64],
-    round_index: u64
+    round_index: u64,
+    earlier [erased]: u64
 )
     requires round_index >= 16 && round_index <= 64
+    requires earlier < round_index
+    ensures message_schedule[earlier] == old(message_schedule[earlier])
     terminates by 64 - round_index
 {
     transition {
-        round_index < 64 -> word(message_schedule, round_index),
+        round_index < 64 -> word(message_schedule, round_index, earlier),
         _ -> {}
     }
 
     machine word(
         message_schedule: @mutable [u32; 64],
-        round_index: u64
+        round_index: u64,
+        earlier [erased]: u64
     )
-        requires round_index in ExpansionIndex
+        requires round_index in ExpansionIndex && earlier < round_index
+        ensures message_schedule[earlier] == old(message_schedule[earlier])
         terminates by 64 - round_index
     {
-        let scheduled: u32 = schedule_word(message_schedule, round_index);
-        message_schedule[round_index] = scheduled;
-        expand(message_schedule, round_index + 1)
+        expand_word(message_schedule, round_index, earlier);
+        expand(message_schedule, round_index + 1, earlier)
     }
+}
+
+// FIPS 180-4 section 6.2.2. Check the stored value against the four
+// incoming words. The caller may track any one earlier cell across
+// all remaining writes without adding a runtime read.
+machine expand_word(
+    schedule: @mutable [u32; 64],
+    position: u64,
+    earlier [erased]: u64
+)
+    requires position in ExpansionIndex && earlier < position
+    ensures schedule[earlier] == old(schedule[earlier])
+    ensures schedule[position] == small_one(old(schedule[position - 2])) +% old(schedule[position - 7]) +% small_zero(old(schedule[position - 15])) +% old(schedule[position - 16])
+{
+    let scheduled: u32 = schedule_word(schedule, position);
+    schedule[position] = scheduled;
 }
 
 // FIPS 180-4, sections 4.1.2 and 6.2.2. Keep the mathematical equations

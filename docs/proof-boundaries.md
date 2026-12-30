@@ -3,12 +3,12 @@
 Start with the [checked properties](verification.md#what-omega-checks).
 These examples explain why the SHA-2 implementation uses direct byte
 observations, fixed output positions and a separate executable model.
-The library and CI use [Omega de280aa7cf1](https://github.com/CathedralOS/Omega/tree/de280aa7cf1d19f377a23f460385e5d1633b5fc1).
+The library and CI use [Omega 852e2be64ef](https://github.com/CathedralOS/Omega/tree/852e2be64ef53597ac237f3d892739226e8862fe).
 Recheck the examples when evaluating a newer compiler.
 
 ## Observing a byte
 
-The core [little-endian load](https://github.com/CathedralOS/Omega/blob/de280aa7cf1d19f377a23f460385e5d1633b5fc1/source/library/core/collections/byte_observation.omg)
+The core [little-endian load](https://github.com/CathedralOS/Omega/blob/852e2be64ef53597ac237f3d892739226e8862fe/source/library/core/collections/byte_observation.omg)
 requires space for eight bytes. Its declaration supplies no postcondition
 relating the returned bits to indexed input bytes. The following goal
 produced an incomplete proof diagnostic (code 36) on the pinned compiler.
@@ -30,8 +30,8 @@ checks successfully. Both SHA-2 word parsers now take individual bytes.
 Their contracts state the big-endian sum in mathematical integers.
 For SHA-256, [`load_word`](../native/hash/sha2/compress32.omg) also
 connects that sum to the indexed source bytes and the cell just written.
-The proof ends at the return from a single store. Keeping the earlier
-cells intact during subsequent iterations is a separate obligation.
+This checks a single initial store. The load loop still needs a proof
+that its first 16 cells together represent the original block.
 The [MAC comparison](../native/mac/comparison.omg) also uses individual
 bytes and specifies equality over the original arrays.
 
@@ -61,6 +61,20 @@ first byte. The [32-bit](../native/hash/sha2/encode32.omg) and
 outputs, so each helper now returns an array with every position checked.
 Enumerating all possible block positions for a variable-length
 message would be impractical.
+
+## Preserving an earlier schedule word
+
+In [the expansion loop](../native/hash/sha2/compress32.omg), `expand_word`
+checks the stored word against the incoming words at offsets 2, 7, 15
+and 16. Both recursive heads require the erased index `earlier` to
+precede the next write. Both guarantee that the selected word equals
+its value on entry. This also covers the base case at position 64.
+Adding `schedule[position - 1] = scheduled;` after the intended store
+prevented verification of the preservation clause.
+
+The proof is parametric in that index. The compression call selects
+word zero. This call yields one equality, so the caller still needs a
+way to establish the complete recurrence over the final array.
 
 ## Transferring the working words
 
@@ -94,6 +108,6 @@ refused the view with `UnsupportedOperationInScalarFunction`. The same
 shape reproduced with a linear record containing a fixed byte array and
 a counter, without a hash. Keeping the shared view in the borrowed
 helper works on both supported targets. The
-[native view rules](https://github.com/CathedralOS/Omega/blob/de280aa7cf1d19f377a23f460385e5d1633b5fc1/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
+[native view rules](https://github.com/CathedralOS/Omega/blob/852e2be64ef53597ac237f3d892739226e8862fe/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
 require a compiler to reject placements it cannot realize. Recheck
 native builds as well as contracts when moving these calls.
