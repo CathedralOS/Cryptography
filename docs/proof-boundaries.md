@@ -3,12 +3,12 @@
 Start with the [checked properties](verification.md#what-omega-checks).
 These examples explain why the SHA-2 implementation uses direct byte
 observations, fixed output positions and a separate executable model.
-The library and CI use [Omega 2143f9449db](https://github.com/CathedralOS/Omega/tree/2143f9449dbdd9c88e4d60c400ab8d0d465fc81a).
+The library and CI use [Omega 2e2c0831adb](https://github.com/CathedralOS/Omega/tree/2e2c0831adb946a55361b0a04dad3be08c015820).
 Recheck the examples when evaluating a newer compiler.
 
 ## Observing a byte
 
-The core [little-endian load](https://github.com/CathedralOS/Omega/blob/2143f9449dbdd9c88e4d60c400ab8d0d465fc81a/source/library/core/collections/byte_observation.omg)
+The core [little-endian load](https://github.com/CathedralOS/Omega/blob/2e2c0831adb946a55361b0a04dad3be08c015820/source/library/core/collections/byte_observation.omg)
 requires space for eight bytes. Its declaration supplies no postcondition
 relating the returned bits to indexed input bytes. The following goal
 produced an incomplete proof diagnostic (code 36) on the pinned compiler.
@@ -129,6 +129,22 @@ these observable stream states and the final output on a finite corpus.
 Its independent [whole-message calculation](../tests/reference/sha256.omg)
 is executable test evidence. HMAC and HKDF inherit this boundary.
 
+## Padding bytes
+
+The [padding helpers](../native/hash/sha2/padding32.omg) accept erased
+indices so callers can select a byte without adding a runtime read.
+`begin` guarantees the marker at the pending count. Any selected
+byte before it retains its original value, and any selected byte after
+it is zero. Starting `clear_prefix` at zero establishes a zero at any
+selected position below 56. The [length writer](../native/hash/sha256.omg)
+preserves any selected byte below 56 while writing bytes 56 through 63.
+
+The production caller uses 0 and 63 for the first helper and 0 for the
+other two. In isolated checks, changing the marker to 0x81 or stopping
+either clearing loop one byte early failed verification. The proof
+still needs to relate each complete block consumed by compression to
+the original message, including its pending bytes.
+
 ## Native placement of a borrowed view
 
 In the reference consumer, `splits` advances the cut position.
@@ -139,6 +155,6 @@ refused the view with `UnsupportedOperationInScalarFunction`. The same
 shape reproduced with a linear record containing a fixed byte array and
 a counter, without a hash. Keeping the shared view in the borrowed
 helper works on both supported targets. The
-[native view rules](https://github.com/CathedralOS/Omega/blob/2143f9449dbdd9c88e4d60c400ab8d0d465fc81a/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
+[native view rules](https://github.com/CathedralOS/Omega/blob/2e2c0831adb946a55361b0a04dad3be08c015820/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
 require a compiler to reject placements it cannot realize. Recheck
 native builds as well as contracts when moving these calls.
