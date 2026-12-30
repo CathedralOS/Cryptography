@@ -1,0 +1,112 @@
+use {crypto_native}/mac/hmac_sha256.omg as hmac;
+use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
+use {omega}/language/core/collections/slice.omg;
+use sha256.omg as reference;
+use rfc.omg;
+
+machine run(
+    input: @[u8; 1024]
+)
+    crashes? Trap
+{
+    messages(@input[..0], @input[160..290], 0);
+    messages(@input[..32], @input[160..290], 0);
+    messages(@input[..63], @input[160..290], 0);
+    messages(@input[..64], @input[160..290], 0);
+    messages(@input[..65], @input[160..290], 0);
+    messages(@input[..131], @input[160..290], 0);
+    messages(@input[..], @input[160..290], 0);
+    derivations("", "", "");
+    derivations(@input[..64], @input[99..354], @input[400..433]);
+    derivations(@input[..65], @input[99..354], @input[400..656]);
+}
+
+machine messages(
+    key: @[u8],
+    message: @[u8],
+    length: u64
+)
+    requires key.length in |rfc|::KeyLength && length <= message.length && message.length in |rfc|::MessageLength
+    crashes? Trap
+    terminates by message.length - length
+{
+    let expected: [u8; 32] = |rfc|::authenticate(key, @message[..length]);
+    let actual: [u8; 32] = |hmac|::authenticate(key, @message[..length]);
+    |reference|::check(|slice|::bytes_equal(@actual[..], @expected[..]));
+    |reference|::check(|hmac|::verify(key, @message[..length], @expected));
+    transition {
+        length == message.length -> {},
+        _ -> messages(key, message, length + 1)
+    }
+}
+
+machine derivations(
+    salt: @[u8],
+    material: @[u8],
+    info: @[u8]
+)
+    requires |rfc|::fits(salt.length, material.length, info.length)
+    crashes? Trap
+{
+    mutable expected: [u8; 8160];
+    |rfc|::expand_all(salt, material, info, @mutable expected);
+    let sizes: [u64; 15] = [
+        0, 1, 31, 32, 33, 63, 64, 65, 97, 8127, 8128, 8129, 8159, 8160, 8161
+    ];
+    prefixes(salt, material, info, @expected, @sizes, 0);
+}
+
+machine prefixes(
+    salt: @[u8],
+    material: @[u8],
+    info: @[u8],
+    expected: @[u8; 8160],
+    sizes: @[u64; 15],
+    index: u64
+)
+    requires |rfc|::fits(salt.length, material.length, info.length) && index < 15
+    crashes? Trap
+    terminates by 15 - index
+{
+    let size: u64 = sizes[index];
+    match size <= 8161 {
+        true -> {
+            verify_prefix(salt, material, info, expected, size);
+        },
+        false -> {
+            crash Trap;
+        }
+    };
+    transition {
+        index == 14 -> {},
+        _ -> prefixes(salt, material, info, expected, sizes, index + 1)
+    }
+}
+
+machine verify_prefix(
+    salt: @[u8],
+    material: @[u8],
+    info: @[u8],
+    expected: @[u8; 8160],
+    size: u64
+)
+    requires |rfc|::fits(salt.length, material.length, info.length) && size <= 8161
+    crashes? Trap
+{
+    mutable storage: [u8; 8163];
+    |slice|::fill_bytes(@mutable storage[..], 0xa5);
+    let accepted: bool8 = |hkdf|::derive(salt, material, info, @mutable storage[1..size + 1]);
+    match size > 0 && size <= 8160 {
+        true -> {
+            |reference|::check(accepted);
+            |reference|::check(|slice|::bytes_equal(@storage[1..size + 1], @expected[..size]));
+            |reference|::check(storage[0] == 0xa5 && storage[size + 1] == 0xa5);
+        },
+        false -> {
+            |reference|::check(accepted == false);
+            mutable untouched: [u8; 8163];
+            |slice|::fill_bytes(@mutable untouched[..], 0xa5);
+            |reference|::check(|slice|::bytes_equal(@storage[..], @untouched[..]));
+        }
+    };
+}

@@ -9,6 +9,46 @@ public const MAX_INFO: u64 = |hmac|::MAX_MESSAGE - 32 - 1;
 public domain u64::InfoLength requires self <= MAX_INFO;
 public domain u64::OutputLength requires self > 0 && self <= MAX_OUTPUT;
 
+domain u64::BlockIndex requires self < 255;
+
+machine previous_length(
+    block_index: u64
+) -> u64
+    requires block_index in BlockIndex
+    ensures result == 0 || result == 32
+    ensures (result == 0) == (block_index == 0)
+{
+    transition {
+        block_index == 0 -> 0,
+        _ -> 32
+    }
+}
+
+machine counter_byte(
+    block_index: u64
+) -> u8
+    requires block_index in BlockIndex
+    ensures embed(result) == embed(block_index) + 1
+    ensures result > 0
+{
+    (block_index + 1) as u8
+}
+
+machine end_offset(
+    block_index: u64,
+    length: u64
+) -> u64
+    requires length in OutputLength && block_index in BlockIndex && block_index * 32 < length
+    ensures result > block_index * 32 && result <= (block_index + 1) * 32 && result <= length
+    ensures result == length || result == (block_index + 1) * 32
+{
+    let start: u64 = block_index * 32;
+    transition {
+        length - start > 32 -> start + 32,
+        _ -> length
+    }
+}
+
 // Reject a zero or excessive output length before reading key material
 // or writing any output. An empty salt and 32 zero bytes yield identical
 // HMAC pads. Empty info is also permitted.
@@ -42,25 +82,19 @@ machine expand(
     previous: [u8; 32]
 ) -> u64
     requires info.length in InfoLength && output.length in OutputLength
-    requires block_index < 255 && block_index * 32 < output.length
+    requires block_index in BlockIndex && block_index * 32 < output.length
     ensures result == output.length
     terminates by 255 - block_index
 {
     let offset: u64 = block_index * 32;
-    let previous_bytes: u64 = match block_index == 0 {
-        true -> 0,
-        false -> 32
-    };
-    let counter: [u8; 1] = [(block_index + 1) as u8];
+    let previous_bytes: u64 = previous_length(block_index);
+    let counter: [u8; 1] = [counter_byte(block_index)];
     let block: [u8; 32] = |hmac|::parts(@extracted_key[..], @previous[..previous_bytes], info, @counter[..]);
-    let block_end: u64 = match output.length - offset > 32 {
-        true -> offset + 32,
-        false -> output.length
-    };
-    emit(@block, @mutable output[offset..block_end], 0);
+    let block_end: u64 = end_offset(block_index, output.length);
+    let written: u64 = emit(@block, @mutable output[offset..block_end], 0);
     transition {
         block_index < 254 && (block_index + 1) * 32 < output.length -> expand(extracted_key, info, output, block_index + 1, block),
-        _ -> block_end
+        _ -> offset + written
     }
 }
 
@@ -68,21 +102,23 @@ machine emit(
     block: @[u8; 32],
     destination: @mutable [u8],
     byte_index: u64
-)
+) -> u64
     requires destination.length <= 32 && byte_index <= destination.length
+    ensures result == destination.length
     terminates by destination.length - byte_index
 {
     transition {
         byte_index < destination.length -> step(block, destination, byte_index),
-        _ -> {}
+        _ -> byte_index
     }
 
     machine step(
         block: @[u8; 32],
         destination: @mutable [u8],
         byte_index: u64
-    )
+    ) -> u64
         requires destination.length <= 32 && byte_index < destination.length
+        ensures result == destination.length
         terminates by destination.length - byte_index
     {
         destination[byte_index] = block[byte_index];

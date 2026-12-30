@@ -20,7 +20,8 @@ proof search.
 | [SHA-3](../native/hash/sha3.omg) and [SHAKE](../native/hash/shake.omg) | SHA-3 rate plus twice the output width is 200 bytes. Sponge operations respect phase and cursor bounds. Linear SHAKE readers are consumed on close. |
 | [MAC comparison](../native/mac/comparison.omg) | For arbitrary fixed arrays, `equal32` and `equal64` return true exactly when every corresponding byte is equal. |
 | [KMAC256](../native/mac/kmac256.omg) | The encoded customization bit count fits in 64 bits and uses the minimal positive byte width. Padding ends on the sponge rate boundary, adding less than one block. |
-| [HKDF](../native/kdf/hkdf_sha256.omg) | The accepted output length is exactly 1–8160. The block index stays below 255, the one-based counter fits in a byte and the returned end offset equals the output length. Writes are bounded. |
+| [HMAC-SHA-256](../native/mac/hmac_sha256.omg) | For any padded key byte, the two masks are exactly 0x36 and 0x5c and the resulting bytes differ by XOR 0x6a. |
+| [HKDF](../native/kdf/hkdf_sha256.omg) | The accepted output length is exactly 1–8160. Only the first block omits the previous 32 bytes. The counter byte equals the zero-based index plus one. Each end offset is the smaller of the next block boundary and the requested length. The emitter returns the destination length and the final offset equals the output length. |
 | [OpenSSL](../openssl/digest.omg) | Context operations require nonzero handles, updates fit the 4096-byte buffer and API results have either zero length or exactly the algorithm's width. |
 | [Managed sender](../openssl/session.omg) | The sender carries a valid budget and a counter at most equal to that budget. Each reservation returns the old counter and increases it by exactly one. The access plan limits issuance, field access, mutation and consumption. |
 | [MAC](../openssl/mac.omg) and [STUN](../openssl/stun.omg) | Hosted MAC and credential calls return zero length or the selected profile width. Successful raw MAC verification requires the full tag length. |
@@ -81,6 +82,13 @@ It gives no guarantee about the calculation of a tag or execution time.
   compares every output byte. It also checks every prefix of 1,024
   single-byte updates. This is finite evidence over one message family.
   Both implementations share the Omega compiler.
+* The [RFC 2104 and RFC 5869 model](../tests/reference/rfc.omg) concatenates
+  the pad and message before hashing. The [consumer](../tests/reference/authentication.omg)
+  checks seven key lengths against every message length from 0 to 130.
+  It derives the pseudorandom key independently from the raw inputs, then
+  computes all 255 blocks for each of three input sets. It checks 13
+  output lengths through 8,160 bytes, both adjacent sentinels and the
+  entire destination on rejection at zero and 8,161 bytes.
 * [Differential tests](../tests/differential/) use nonuniform bytes,
   unaligned starts and every message length from 0 through 256. Key length
   is 256 minus message length. The tag oracle calls OpenSSL HMAC directly.
