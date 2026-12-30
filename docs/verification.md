@@ -14,7 +14,7 @@ proof search.
 
 | Implementation | Checked properties |
 | --- | --- |
-| [SHA-256 schedule](../native/hash/sha2/compress32.omg) | For any initial schedule index from 0 to 15, `load_word` stores the big-endian value of the four block bytes starting at four times that index. Each expansion word satisfies the FIPS 180-4 recurrence over the four indexed inputs. |
+| [SHA-256 schedule](../native/hash/sha2/compress32.omg) | For any initial schedule index from 0 to 15, `load_word` stores the big-endian value of the four block bytes starting at four times that index. At positions 16 to 63, `expand_word` stores the recurrence over four incoming words. For any chosen index before the starting position, `expand` preserves that word through the entire remaining expansion. |
 | [SHA-256 rounds](../native/hash/sha2/compress32.omg) | Round zero starts with the eight incoming chaining words. Every recursive call advances the index by one and checks all eight working words against the preceding round’s inputs. The reduced Ch and Maj expressions equal the direct Boolean definitions. Only round 63 can enter `finish`, where each addition uses the corresponding incoming word. |
 | [SHA-224](../native/hash/sha224.omg) and [SHA-256 streams](../native/hash/sha256.omg) | Both public `start` calls guarantee their respective eight IV words. Updates advance the total by the input length. Direct blocks start at aligned positions. A staged byte uses the absolute position modulo 64. The marker and padding leave exactly eight length bytes in one or two blocks. All eight stores encode the bit length, and each word encoder returns four big-endian bytes. |
 | [SHA-512 compression](../native/hash/sha2/compress64.omg) | Eight supplied bytes form a big-endian word. The four indexed schedule inputs, 64-bit Ch and Maj identities, eight working-word equations and eight final additions are checked as in the 32-bit transform. |
@@ -42,8 +42,8 @@ The [proof boundaries](proof-boundaries.md) describe what the SHA-2
 contracts establish. Swapping the second and third working words in the
 recursive SHA-256 call blocked verification at the call with an incomplete
 proof diagnostic (code 36). Tests still cover the choice of
-round constants, preservation of the schedule and
-pending bytes across iterations, and delivery of the final chaining
+round constants, the complete schedule, preservation of pending
+bytes across iterations, and delivery of the final chaining
 words to the encoder. For example,
 changing the schedule read from position − 7 to position − 6 leaves the
 index in bounds but fails the recurrence check. A swapped pair of input
