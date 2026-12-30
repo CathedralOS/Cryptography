@@ -79,6 +79,23 @@ openssl kdf -keylen 8160 -binary -kdfopt digest:SHA256 -kdfopt hexkey:0b0b0b0b0b
 
 Expected SHA-256 is `06ce7419405a88a66ba5c9795579cb05130c85101924d187552a0f7f57deb091`.
 
+## Targets and measurement
+
+CI checks the two pure programs for Linux ARM64, then executes the
+cross-built binaries on a separate ARM64 runner. That job receives just
+the two executables and has no repository write permissions. OpenSSL
+bindings remain specific to Linux x86-64.
+
+`make benchmark` builds the Omega benchmark in the host environment.
+Run `build/benchmarks/measure` repeatedly on an otherwise idle host and
+compare median samples taken on the same hardware and compiler. Each
+sample performs eight warm-up calls outside the timed region. It times
+a fixed batch using a monotonic clock and accumulates a digest-byte
+checksum. Inputs and keys are public test data. Divide ticks by clock
+frequency for elapsed seconds, then divide total bytes by elapsed seconds
+for throughput. Timing is informational. CI makes no absolute performance
+claim on shared runners.
+
 ## Local measurement
 
 The [long test](../tests/long/) hashes one million ASCII `a` bytes 32 times

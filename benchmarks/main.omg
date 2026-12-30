@@ -1,0 +1,136 @@
+use {crypto_native}/hash/sha256.omg;
+use {crypto_native}/hash/sha512.omg;
+use {crypto_native}/hash/sha3.omg;
+use {crypto_native}/mac/hmac_sha256.omg as hmac;
+use {omega}/language/core/collections/slice.omg;
+use {system}/time/time_host.omg;
+use {system}/console/console.omg;
+
+data Operation [copy] {
+    case Sha256;
+    case Sha512;
+    case Sha3;
+    case Hmac;
+}
+
+machine main()
+    crashes? Trap
+{
+    mutable data: [u8; 65536];
+    |slice|::fill_bytes(@mutable data[..], 97);
+    |console|::Console::write_line("algorithm,bytes_per_call,calls,ticks,ticks_per_second,checksum");
+    measure(Operation::Sha256, "sha256", @data);
+    measure(Operation::Sha512, "sha512", @data);
+    measure(Operation::Sha3, "sha3_256", @data);
+    measure(Operation::Hmac, "hmac_sha256", @data);
+}
+
+machine measure(
+    op: Operation,
+    name: @[u8],
+    data: @[u8; 65536]
+)
+    crashes? Trap
+{
+    run(op, name, @data[..32], 50000);
+    run(op, name, @data[..1024], 4096);
+    run(op, name, @data[..], 128);
+}
+
+machine run(
+    op: Operation,
+    name: @[u8],
+    input: @[u8],
+    calls: u64
+)
+    requires input.length >= 32 && input.length <= 65536
+    crashes? Trap
+{
+    let warm: u64 = loop_calls(op, input, 8, 0);
+    let hz: u64 = |time_host|::TimeHost::monotonic_ticks_per_second();
+    let before: u64 = |time_host|::TimeHost::monotonic_ticks();
+    let checksum: u64 = loop_calls(op, input, calls, warm);
+    let after: u64 = |time_host|::TimeHost::monotonic_ticks();
+    transition {
+        after > before && hz > 0 -> report(name, input.length, calls, after - before, hz, checksum),
+        _ -> {
+            crash Trap;
+        }
+    }
+}
+
+machine loop_calls(
+    op: Operation,
+    input: @[u8],
+    left: u64,
+    checksum: u64
+) -> u64
+    requires input.length >= 32 && input.length <= 65536
+    terminates by left
+{
+    transition {
+        left > 0 -> step(op, input, left, checksum),
+        _ -> checksum
+    }
+
+    machine step(
+        op: Operation,
+        input: @[u8],
+        left: u64,
+        checksum: u64
+    ) -> u64
+        requires input.length >= 32 && input.length <= 65536 && left > 0
+        terminates by left
+    {
+        let i: u64 = left % 32;
+        let byte: u8 = match op {
+            Operation::Sha256 -> |sha256|::hash(input).bytes[i],
+            Operation::Sha512 -> |sha512|::hash(|sha512|::Variant::Sha512, input).bytes[i],
+            Operation::Sha3 -> |sha3|::hash(|sha3|::Variant::Sha3_256, input).bytes[i],
+            Operation::Hmac -> |hmac|::authenticate(@input[..32], input)[i]
+        };
+        loop_calls(op, input, left - 1, checksum +% (byte as u64))
+    }
+}
+
+machine report(
+    name: @[u8],
+    size: u64,
+    calls: u64,
+    ticks: u64,
+    hz: u64,
+    checksum: u64
+) {
+    |console|::Console::write(name);
+    number(size);
+    number(calls);
+    number(ticks);
+    number(hz);
+    number(checksum);
+    |console|::Console::write_line("");
+}
+
+machine number(
+    value: u64
+) {
+    mutable digits: [u8; 20];
+    let first: u64 = decimal(@mutable digits, value, 20);
+    |console|::Console::write(",");
+    |console|::Console::write(@digits[first..]);
+}
+
+machine decimal(
+    digits: @mutable [u8; 20],
+    value: u64,
+    count: u64
+) -> u64
+    requires count > 0 && count <= 20
+    ensures result < 20
+    terminates by count
+{
+    digits[count - 1] = (48 + value % 10) as u8;
+    transition {
+        value >= 10 && count > 1 -> decimal(digits, value / 10, count - 1),
+        _ -> count - 1
+    }
+}

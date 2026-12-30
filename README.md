@@ -1,7 +1,8 @@
 # Cryptography
 
 Omega packages for CathedralOS applications. Choose a package explicitly in
-the consumer's build plan. Both are tested on Linux x86-64.
+the consumer's build plan. Both target Linux x86-64. The native package
+also targets Linux ARM64.
 
 | Package path | Import root | Authority | Operations |
 | --- | --- | --- | --- |
@@ -124,6 +125,8 @@ Each target checks formatting, verifies contracts and rebuilds its programs.
 | `make verify-openssl` | Digest, WebSocket, HMAC and credential vectors, staging boundaries and a separate null-provider process |
 | `make verify-differential` | Native results against OpenSSL for 257 short cases, 4097 seeded cases and large staging boundaries |
 | `make verify-faults` | Isolated Omega providers simulate initialization, update, finalization, return-value and size errors |
+| `make build-arm64` | Cross-compile the native vector and million-byte programs for execution on the ARM64 CI runner |
+| `make benchmark` | Run the [Omega benchmark](benchmarks/main.omg) and report timing samples as CSV |
 
 See [the verification notes](docs/verification.md) for the evidence,
 performance measurement and scope of each proof.

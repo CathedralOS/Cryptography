@@ -1,5 +1,5 @@
 OMEGA ?= omega
-SOURCES := openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg tests/*/*.omg
+SOURCES := openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg tests/*/*.omg benchmarks/*.omg
 SUITES := digests authentication unavailable native long differential
 
 .PHONY: verify format-check verify-native verify-openssl verify-differential verify-faults interpreted $(SUITES)
@@ -36,3 +36,15 @@ verify-faults: format-check
 	timeout 120 $(OMEGA) --check --verify build/fault-fixture/build.omg </dev/null
 	timeout 120 $(OMEGA) build --build-dir build/faults build/fault-fixture/build.omg </dev/null
 	timeout 10 build/faults/faults </dev/null
+
+.PHONY: build-arm64 benchmark
+build-arm64: format-check
+	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/native/build.omg </dev/null
+	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/native tests/native/build.omg </dev/null
+	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/long/build.omg </dev/null
+	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/long tests/long/build.omg </dev/null
+
+benchmark: format-check
+	timeout 120 $(OMEGA) --check --verify benchmarks/build.omg </dev/null
+	timeout 120 $(OMEGA) build --build-dir build/benchmarks benchmarks/build.omg </dev/null
+	timeout 60 build/benchmarks/measure </dev/null

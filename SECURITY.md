@@ -2,7 +2,8 @@
 
 ## Deployment
 
-The supported test target is Linux x86-64. Select the provider when designing
+The OpenSSL ABI targets Linux x86-64. The native vector suite targets
+Linux x86-64 and Linux ARM64. Select the provider when designing
 the consumer. In hosted applications prefer established, maintained providers
 and enforce deployment policy outside these packages. Never retry a failed
 provider operation with a different algorithm, configuration or package.
