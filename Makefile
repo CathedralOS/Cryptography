@@ -1,10 +1,14 @@
 OMEGA ?= omega
-SOURCES := openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg native/hash/sha2/*.omg examples/*/*.omg tests/*/*.omg benchmarks/*.omg benchmarks/compare/*.omg
+SOURCES := build.omg openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg native/hash/sha2/*.omg examples/*/*.omg tests/*/*.omg benchmarks/*.omg benchmarks/compare/*.omg
 SUITES := digests authentication aead unavailable native long reference differential
 EXAMPLES := native_mac hosted_records
 
 .PHONY: verify format-check verify-native verify-openssl verify-differential verify-faults interpreted $(SUITES)
-verify: verify-native verify-openssl verify-differential verify-faults verify-rejections verify-examples
+verify: verify-workspace verify-native verify-openssl verify-differential verify-faults verify-rejections verify-examples
+
+.PHONY: verify-workspace
+verify-workspace: format-check
+	timeout 120 $(OMEGA) --check --verify build.omg </dev/null
 
 .PHONY: verify-examples $(EXAMPLES)
 verify-examples: $(EXAMPLES)
