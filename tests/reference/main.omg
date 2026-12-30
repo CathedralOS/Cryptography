@@ -1,7 +1,9 @@
 use {crypto_native}/hash/sha256.omg as native_hash;
 use {omega}/language/core/collections/slice.omg;
-use sha256.omg as reference;
+use sha256.omg as model_hash;
+use checks.omg as reference;
 use authentication.omg;
+use blake3_vectors.omg;
 
 machine main()
     crashes? Trap
@@ -11,10 +13,10 @@ machine main()
         0x24, 0x8d, 0x6a, 0x61, 0xd2, 0x06, 0x38, 0xb8, 0xe5, 0xc0, 0x26, 0x93, 0x0c, 0x3e, 0x60, 0x39, 0xa3, 0x3c, 0xe4, 0x59, 0x64, 0xff, 0x21, 0x67, 0xf6,
         0xec, 0xed, 0xd4, 0x19, 0xdb, 0x06, 0xc1
     ];
-    let actual: [u8; 32] = |reference|::digest("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+    let actual: [u8; 32] = |model_hash|::digest("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
     |reference|::check(|slice|::bytes_equal(@actual[..], @expected[..]));
     let direct: [u8; 32] = |native_hash|::digest("abc");
-    let model: [u8; 32] = |reference|::digest("abc");
+    let model: [u8; 32] = |model_hash|::digest("abc");
     |reference|::check(|slice|::bytes_equal(@direct[..], @model[..]));
     mutable input: [u8; 1024];
     populate(@mutable input[..], 0);
@@ -23,9 +25,10 @@ machine main()
     mutable stream: |native_hash|::Stream = |native_hash|::start();
     bytewise(@mutable stream, @input[..], 0);
     let streamed: |native_hash|::Digest = |native_hash|::finish(move stream);
-    let full: [u8; 32] = |reference|::digest(@input[..]);
+    let full: [u8; 32] = |model_hash|::digest(@input[..]);
     |reference|::check(|slice|::bytes_equal(@streamed.bytes[..], @full[..]));
     |authentication|::run(@input);
+    |blake3_vectors|::run();
 }
 
 machine populate(
@@ -73,7 +76,7 @@ machine test_message(
     requires message.length <= 1024
     crashes? Trap
 {
-    let expected: [u8; 32] = |reference|::digest(message);
+    let expected: [u8; 32] = |model_hash|::digest(message);
     let actual: [u8; 32] = |native_hash|::digest(message);
     |reference|::check(|slice|::bytes_equal(@actual[..], @expected[..]));
     splits(message, @expected, 0);
@@ -150,7 +153,7 @@ machine check_prefix(
 )
     crashes? Trap
 {
-    let words: [u32; 8] = |reference|::chain(message);
+    let words: [u32; 8] = |model_hash|::chain(message);
     let remainder: u64 = message.length % 64;
     |reference|::check(stream.total == message.length);
     |reference|::check(stream.h[0] == words[0] && stream.h[1] == words[1] && stream.h[2] == words[2] && stream.h[3] == words[3]);

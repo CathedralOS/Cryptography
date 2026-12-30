@@ -16,7 +16,7 @@ $(EXAMPLES): format-check
 # An unrelated rejection (including a parser or build failure) is not a pass.
 # Use the ordinary consumer plans and require the pinned compiler diagnostic.
 HOSTED_REJECTIONS := reset read forge borrow abandon double_close limit_zero limit_high
-NATIVE_REJECTIONS := reuse phase width wrong_variant reader
+NATIVE_REJECTIONS := reuse phase width wrong_variant reader blake3_reset blake3_state
 REJECTIONS := $(HOSTED_REJECTIONS) $(NATIVE_REJECTIONS)
 .PHONY: verify-rejections $(REJECTIONS)
 verify-rejections: $(REJECTIONS)
@@ -41,8 +41,8 @@ endif
 	grep -F "/build/reject-$@/main.omg:" build/reject-$@/diagnostic
 $(HOSTED_REJECTIONS): PLAN = aead
 $(NATIVE_REJECTIONS): PLAN = native
-reset: DIAGNOSTIC = this machine is not authorized to write this field
-read: DIAGNOSTIC = this machine is not authorized to read this field
+reset blake3_reset: DIAGNOSTIC = this machine is not authorized to write this field
+read blake3_state: DIAGNOSTIC = this machine is not authorized to read this field
 forge: DIAGNOSTIC = only an authorized issuer in the data declaration's access plan may construct it
 borrow: DIAGNOSTIC = storage is observed outside its live exclusive reference
 abandon: DIAGNOSTIC = normal edge cannot implicitly dispose storage without an authorized disposition

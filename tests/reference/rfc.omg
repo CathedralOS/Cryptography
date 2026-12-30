@@ -1,7 +1,8 @@
 // RFC 2104 and RFC 5869. Construct complete messages in scratch space.
 // Keep this bounded model independent of the production scatter/gather path.
 use {omega}/language/core/collections/slice.omg;
-use sha256.omg as hash;
+use sha256.omg;
+use checks.omg as reference;
 use {omega}/language/core/proof/foundation.omg as proof;
 
 domain u64::KeyLength requires self <= 1024;
@@ -20,20 +21,20 @@ machine authenticate(
     mutable padded: [u8; 64];
     match key.length <= 64 {
         true -> {
-            |hash|::check(|slice|::copy_bytes_range(key, @mutable padded[..], 0, 0, key.length));
+            |reference|::check(|slice|::copy_bytes_range(key, @mutable padded[..], 0, 0, key.length));
         },
         false -> {
-            let reduced: [u8; 32] = |hash|::digest(key);
-            |hash|::check(|slice|::copy_bytes_range(@reduced[..], @mutable padded[..], 0, 0, 32));
+            let reduced: [u8; 32] = |sha256|::digest(key);
+            |reference|::check(|slice|::copy_bytes_range(@reduced[..], @mutable padded[..], 0, 0, 32));
         }
     };
     mutable combined: [u8; 1024];
     prefix(@padded, 0x36, @mutable combined, 0);
-    |hash|::check(|slice|::copy_bytes_range(message, @mutable combined[..], 0, 64, message.length));
-    let inner: [u8; 32] = |hash|::digest(@combined[..64 + message.length]);
+    |reference|::check(|slice|::copy_bytes_range(message, @mutable combined[..], 0, 64, message.length));
+    let inner: [u8; 32] = |sha256|::digest(@combined[..64 + message.length]);
     prefix(@padded, 0x5c, @mutable combined, 0);
-    |hash|::check(|slice|::copy_bytes_range(@inner[..], @mutable combined[..], 0, 64, 32));
-    |hash|::digest(@combined[..96])
+    |reference|::check(|slice|::copy_bytes_range(@inner[..], @mutable combined[..], 0, 64, 32));
+    |sha256|::digest(@combined[..96])
 }
 
 machine prefix(
@@ -94,14 +95,14 @@ machine expand(
     let previous: u64 = match counter == 1 {
         true -> 0,
         false -> {
-            |hash|::check(|slice|::copy_bytes_range(@output[..], @mutable message[..], start - 32, 0, 32));
+            |reference|::check(|slice|::copy_bytes_range(@output[..], @mutable message[..], start - 32, 0, 32));
             32
         }
     };
-    |hash|::check(|slice|::copy_bytes_range(info, @mutable message[..], 0, previous, info.length));
+    |reference|::check(|slice|::copy_bytes_range(info, @mutable message[..], 0, previous, info.length));
     message[previous + info.length] = counter as u8;
     let next: [u8; 32] = authenticate(@extracted[..], @message[..previous + info.length + 1]);
-    |hash|::check(|slice|::copy_bytes_range(@next[..], @mutable output[..], 0, start, 32));
+    |reference|::check(|slice|::copy_bytes_range(@next[..], @mutable output[..], 0, start, 32));
     transition {
         counter == 255 -> {},
         _ -> expand(extracted, info, output, counter + 1)

@@ -7,7 +7,7 @@ also targets Linux ARM64.
 | Package path | Import root | Authority | Operations |
 | --- | --- | --- | --- |
 | [openssl](openssl/) | `{crypto_openssl}` | `ForeignCodeExecution` | OpenSSL 3 AES-256-GCM, ChaCha20-Poly1305, ephemeral keys, SHA-256, SHA-384, SHA-512, WebSocket challenge, HMAC and STUN/TURN credentials |
-| [native](native/) | `{crypto_native}` | `reaches none` | SHA-2, SHA-3, SHAKE, HMAC-SHA-256, HKDF-SHA-256 and KMAC256 |
+| [native](native/) | `{crypto_native}` | `reaches none` | SHA-2, SHA-3, SHAKE, BLAKE3, HMAC-SHA-256, HKDF-SHA-256 and KMAC256 |
 
 Use a maintained provider on hosted systems. A provider error must end the
 operation. No package automatically switches implementations. The new native
@@ -52,6 +52,7 @@ reserves space for the HMAC inner pad. Existing numeric bounds still work.
 | [hash/sha512.omg](native/hash/sha512.omg) | `hash(variant, input)` | SHA-384, SHA-512, SHA-512/224 or SHA-512/256 |
 | [hash/sha3.omg](native/hash/sha3.omg) | `hash(variant, input)` | SHA3-224, SHA3-256, SHA3-384 or SHA3-512 |
 | [hash/shake.omg](native/hash/shake.omg) | `expand(variant, input, output)` | SHAKE128 or SHAKE256, filling the caller's slice |
+| [hash/blake3.omg](native/hash/blake3.omg) | `hash(input)` | Unkeyed BLAKE3 with the default 32-byte output |
 | [mac/hmac_sha256.omg](native/mac/hmac_sha256.omg) | `sign(key, message)`, `accept(key, message, tag)` | Typed 32-byte tag or a Boolean |
 | [mac/kmac256.omg](native/mac/kmac256.omg) | `sign(key, message, customization)`, `accept(key, message, customization, tag)` | Typed 64-byte tag or a Boolean |
 | [kdf/hkdf_sha256.omg](native/kdf/hkdf_sha256.omg) | `derive(salt, input_key_material, info, output)` | Fills a mutable slice of 1–8160 bytes. Other lengths return false and leave the destination untouched. |
@@ -113,6 +114,15 @@ For SHAKE use `start` and `update` on an `Absorber`. Consume it with
 `finish` to obtain a `Reader`. Repeated `read` calls continue the output
 stream. Consume the reader with `close`. Longer outputs share the shorter
 output as a prefix. Agree on an output length and purpose in the protocol.
+
+### Streaming BLAKE3
+
+Use `start`, `update` and either `finish` or `discard`. Consumers can read
+`stream.total` and establish `can_append(stream.total, input.length)` before
+each update. The limit for both one-shot and streamed input is 4 TiB minus
+1 KiB. The [portable core](docs/architecture.md#trace-a-native-operation)
+has a fixed-size tree stack and a bounded chunk counter. Only unkeyed
+hashing is exposed. Use a MAC for message authentication.
 
 ## Hosted digests
 

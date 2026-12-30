@@ -1,0 +1,7 @@
+use {crypto_native}/hash/blake3.omg;
+
+machine main() {
+    let stream: |blake3|::Stream = |blake3|::start();
+    let chunks: u64 = stream.state.chunk_counter;
+    |blake3|::discard(move stream);
+}

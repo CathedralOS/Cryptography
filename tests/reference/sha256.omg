@@ -2,6 +2,7 @@
 // Keep this implementation independent of the package under test. Assemble
 // the whole padded message up front, then compute one schedule entry per round.
 use {omega}/language/core/collections/slice.omg;
+use checks.omg;
 
 const INITIAL: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
@@ -146,7 +147,7 @@ machine digest(
 {
     mutable padded: [u8; 1088];
     let end: u64 = ((input.length + 72) / 64) * 64;
-    check(|slice|::copy_bytes_range(input, @mutable padded[..], 0, 0, input.length));
+    |checks|::check(|slice|::copy_bytes_range(input, @mutable padded[..], 0, 0, input.length));
     padded[input.length] = 0x80;
     // At most 8192 bits, so the first six length bytes are already zero.
     let bits: u64 = input.length * 8;
@@ -183,17 +184,4 @@ machine serialize(
         bytes[index] = ((words[index / 4] >> shift) & 255) as u8;
         serialize(words, bytes, index + 1)
     }
-}
-
-machine check(
-    ok: bool8
-)
-    crashes? Trap
-{
-    match ok {
-        true -> {},
-        false -> {
-            crash Trap;
-        }
-    };
 }

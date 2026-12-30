@@ -1,7 +1,7 @@
 use {crypto_native}/mac/hmac_sha256.omg as hmac;
 use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
 use {omega}/language/core/collections/slice.omg;
-use sha256.omg as reference;
+use checks.omg as reference;
 use rfc.omg;
 
 machine run(

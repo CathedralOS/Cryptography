@@ -1,0 +1,8 @@
+use {crypto_native}/hash/blake3.omg;
+
+machine main() {
+    mutable stream: |blake3|::Stream = |blake3|::start();
+    |blake3|::update(@mutable stream, "prefix");
+    stream.total = 0;
+    |blake3|::discard(move stream);
+}
