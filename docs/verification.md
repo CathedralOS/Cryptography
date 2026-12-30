@@ -14,7 +14,7 @@ proof search.
 | Implementation | Checked properties |
 | --- | --- |
 | [SHA-256 compression](../native/hash/compression.omg) | The reduced Ch and Maj expressions equal the FIPS 180-4 Boolean definitions for all 32-bit operands. Schedule indexing, block reads and round counters stay in bounds. Word additions and left shifts wrap explicitly. |
-| [SHA-256 input](../native/hash/sha256.omg) | The combined input fits the 64-bit bit count. Each feed leaves fewer than 64 pending bytes. Padding including the marker takes 1–64 bytes and leaves exactly eight length bytes in one or two blocks. |
+| [SHA-224 and SHA-256 input](../native/hash/sha256.omg) | An update adds the exact input length to the previous total. The combined input fits the 64-bit bit count. The pending count is the absolute byte position modulo 64. Padding including the marker takes 1–64 bytes and leaves exactly eight length bytes in one or two blocks. |
 | [MAC comparison](../native/mac/comparison.omg) | Each XOR difference recovers the first word when XORed with the second. The OR reduction is at least each unsigned operand. A successful final decision requires both reduced inputs to be zero. |
 | [KMAC256](../native/mac/kmac256.omg) | The encoded customization bit count fits in 64 bits and uses the minimal positive byte width. Padding ends on the sponge rate boundary, adding less than one block. |
 | [HKDF](../native/kdf/hkdf_sha256.omg) | The accepted output length is exactly 1–8160. The block index stays below 255, the one-based counter fits in a byte and the returned end offset equals the output length. Writes are bounded. |
@@ -22,8 +22,8 @@ proof search.
 
 Native entry points require no services. Ranked loops carry termination
 obligations. The checker does not prove that all output bytes equal the
-standards for every input, that the buffered count is the exact remainder
-after every split, or that imported code obeys its ABI. A test changing XOR
+standards for every input, that every partition yields the same chaining
+words, or that imported code obeys its ABI. A test changing XOR
 to OR in Ch failed verification. Reducing the HKDF loop limit by one also
 failed the end-offset proof. Both mutations were reverted.
 
@@ -49,7 +49,7 @@ failed the end-offset proof. Both mutations were reverted.
   4095, 4096, 4097, 8193 and 16385.
 * The [seeded corpus](../tests/differential/corpus.omg) spans every
   supported hosted HMAC message length (0–4096), every key width (1–512)
-  and HKDF output lengths 1–64. It compares SHA-256, HMAC and HKDF with
+  and HKDF output lengths 1–64. It compares split SHA-224 and SHA-256, HMAC and HKDF with
   OpenSSL and checks that both MAC verifiers reject a one-bit change.
   All generated data is deterministic and public.
 * [Hosted vectors](../tests/digests/) check all declared digest bytes,

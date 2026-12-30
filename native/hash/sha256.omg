@@ -29,8 +29,65 @@ public machine digest(
     parts(input, @empty[..], @empty[..], @empty[..])
 }
 
-// A private scatter/gather interface for HMAC. No public chaining state
-// and no allocation proportional to the message length.
+// Linear state must be finished or explicitly discarded. Use start() to
+// initialize and update() to append. Do not import an untrusted state.
+public data Stream [linear] {
+    h: [u32; 8];
+    tail: [u8; 64];
+    total: u64;
+}
+
+public machine start(
+) -> Stream
+    ensures result.total == 0
+    reaches none
+{
+    Stream {
+        h: [
+            0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+        ],
+        total: 0,
+        ..
+    }
+}
+
+public machine update(
+    stream: @mutable Stream,
+    input: @[u8]
+)
+    requires embed(stream.total) + embed(input.length) <= 2305843009213693951
+    ensures stream.total == old(stream.total) + input.length
+    ensures stream.total <= MAX_BYTES
+    reaches none
+{
+    let base: u64 = stream.total;
+    stream.total = feed(@mutable stream.h, @mutable stream.tail, base, input, 0);
+}
+
+public machine finish(
+    stream: Stream
+) -> Digest
+    requires stream.total <= MAX_BYTES
+    reaches none
+{
+    let Stream { h, tail, total } = move stream;
+    mutable words: [u32; 8] = h;
+    mutable last: [u8; 64] = tail;
+    pad(@mutable words, @mutable last, pending(total), total);
+    mutable output: Digest;
+    encode(@words, @mutable output.bytes, 0);
+    output
+}
+
+public machine discard(
+    stream: Stream
+)
+    reaches none
+{
+    let Stream { h, tail, total } = move stream;
+}
+
+// A private scatter/gather interface for HMAC.
 machine parts(
     first: @[u8],
     second: @[u8],
@@ -40,19 +97,23 @@ machine parts(
     requires embed(first.length) + embed(second.length) + embed(third.length) + embed(fourth.length) <= 2305843009213693951
     reaches none
 {
-    mutable h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
-    ];
-    mutable tail: [u8; 64];
-    let a: u64 = feed(@mutable h, @mutable tail, 0, first, 0);
-    let b: u64 = feed(@mutable h, @mutable tail, a, second, 0);
-    let c: u64 = feed(@mutable h, @mutable tail, b, third, 0);
-    let used: u64 = feed(@mutable h, @mutable tail, c, fourth, 0);
-    let total: u64 = first.length + second.length + third.length + fourth.length;
-    pad(@mutable h, @mutable tail, used, total);
-    mutable output: [u8; 32];
-    encode(@h, @mutable output, 0);
-    output
+    mutable stream: Stream = start();
+    update(@mutable stream, first);
+    update(@mutable stream, second);
+    update(@mutable stream, third);
+    update(@mutable stream, fourth);
+    let result_digest: Digest = finish(move stream);
+    result_digest.bytes
+}
+
+// Derive the pending count from the absolute position. There is no
+// independently mutable remainder that can drift between slices.
+machine pending(
+    total: u64
+) -> u64
+    ensures result < 64 && result == total % 64
+{
+    total % 64
 }
 
 // Read runs of whole blocks straight from the input. Only
@@ -60,43 +121,46 @@ machine parts(
 machine feed(
     h: @mutable [u32; 8],
     tail: @mutable [u8; 64],
-    used: u64,
+    base: u64,
     input: @[u8],
     at: u64
 ) -> u64
-    requires used < 64 && at <= input.length && input.length <= MAX_BYTES
-    ensures result < 64
+    requires at <= input.length && embed(base) + embed(input.length) <= 2305843009213693951
+    ensures result == base + input.length
     terminates by input.length - at
 {
+    let used: u64 = pending(base + at);
     transition {
-        used == 0 && input.length - at >= 64 -> block(h, tail, input, at),
-        at < input.length -> byte(h, tail, used, input, at),
-        _ -> used
+        used == 0 && input.length - at >= 64 -> block(h, tail, base, input, at),
+        at < input.length -> byte(h, tail, base, used, input, at),
+        _ -> base + at
     }
 
     machine block(
         h: @mutable [u32; 8],
         tail: @mutable [u8; 64],
+        base: u64,
         input: @[u8],
         at: u64
     ) -> u64
-        requires at <= input.length && input.length <= MAX_BYTES && input.length - at >= 64
-        ensures result < 64
+        requires at <= input.length && embed(base) + embed(input.length) <= 2305843009213693951 && input.length - at >= 64
+        ensures result == base + input.length
         terminates by input.length - at
     {
         |compression|::compress(h, @input[at..at + 64]);
-        feed(h, tail, 0, input, at + 64)
+        feed(h, tail, base, input, at + 64)
     }
 
     machine byte(
         h: @mutable [u32; 8],
         tail: @mutable [u8; 64],
+        base: u64,
         used: u64,
         input: @[u8],
         at: u64
     ) -> u64
-        requires used < 64 && at < input.length && input.length <= MAX_BYTES
-        ensures result < 64
+        requires used < 64 && at < input.length && embed(base) + embed(input.length) <= 2305843009213693951
+        ensures result == base + input.length
         terminates by input.length - at
     {
         tail[used] = input[at];
@@ -106,10 +170,7 @@ machine feed(
             },
             false -> {}
         };
-        transition {
-            used == 63 -> feed(h, tail, 0, input, at + 1),
-            _ -> feed(h, tail, used + 1, input, at + 1)
-        }
+        feed(h, tail, base, input, at + 1)
     }
 }
 

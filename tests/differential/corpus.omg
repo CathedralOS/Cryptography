@@ -2,6 +2,7 @@
 use {crypto_openssl}/digest.omg;
 use {crypto_openssl}/mac.omg as hosted;
 use {crypto_native}/hash/sha256.omg;
+use {crypto_native}/hash/sha224.omg;
 use {crypto_native}/mac/hmac_sha256.omg as hmac;
 use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
 use {omega}/language/core/collections/slice.omg;
@@ -59,6 +60,11 @@ machine sweep(
     let digest: |digest|::Digest = |digest|::sha256(message);
     let hash: [u8; 32] = |sha256|::digest(message);
     |oracle|::check(digest.length == 32 && |slice|::bytes_equal(@digest.bytes[..32], @hash[..]));
+    let cut: u64 = (offset * 251 + n) % (n + 1);
+    match cut <= message.length {
+        true -> split(message, cut, @hash),
+        false -> |oracle|::check(false)
+    };
 
     let tag: |hosted|::Tag = |hosted|::sha256(key, message);
     let native: [u8; 32] = |hmac|::authenticate(key, message);
@@ -80,4 +86,25 @@ machine sweep(
         n < 4096 -> sweep(data, n + 1),
         _ -> {}
     }
+}
+
+machine split(
+    message: @[u8],
+    at: u64,
+    expected: @[u8; 32]
+)
+    requires at <= message.length && message.length <= 4096
+    crashes? Trap
+{
+    mutable full: |sha256|::Stream = |sha256|::start();
+    |sha256|::update(@mutable full, @message[..at]);
+    |sha256|::update(@mutable full, "");
+    |sha256|::update(@mutable full, @message[at..]);
+    let digest: |sha256|::Digest = |sha256|::finish(move full);
+    |oracle|::check(|slice|::bytes_equal(@digest.bytes[..], @expected[..]));
+    mutable short: |sha224|::Stream = |sha224|::start();
+    |sha224|::update(@mutable short, @message[..at]);
+    |sha224|::update(@mutable short, @message[at..]);
+    let result224: |sha224|::Digest = |sha224|::finish(move short);
+    |oracle|::check_digest("SHA224", message, @result224.bytes[..]);
 }

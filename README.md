@@ -6,7 +6,7 @@ the consumer's build plan. Both are tested on Linux x86-64.
 | Package path | Import root | Authority | Operations |
 | --- | --- | --- | --- |
 | [openssl](openssl/) | `{crypto_openssl}` | `ForeignCodeExecution` | OpenSSL 3 SHA-256, SHA-384, SHA-512, WebSocket challenge, HMAC and STUN/TURN credentials |
-| [native](native/) | `{crypto_native}` | `reaches none` | SHA-256, HMAC-SHA-256, HKDF-SHA-256 and KMAC256 |
+| [native](native/) | `{crypto_native}` | `reaches none` | SHA-224, SHA-256, HMAC-SHA-256, HKDF-SHA-256 and KMAC256 |
 
 Use a maintained provider on hosted systems. A provider error must end the
 operation. No package automatically switches implementations. The new native
@@ -23,7 +23,8 @@ The caller must establish the input bounds in each machine's `requires` clause.
 
 | Module under `{crypto_native}` | Calls | Result |
 | --- | --- | --- |
-| [hash/sha256.omg](native/hash/sha256.omg) | `digest(input)` | 32 bytes in standard big-endian order |
+| [hash/sha224.omg](native/hash/sha224.omg) | `hash(input)` | Typed 28-byte digest |
+| [hash/sha256.omg](native/hash/sha256.omg) | `hash(input)`, `digest(input)` | Typed digest or 32 raw bytes |
 | [mac/hmac_sha256.omg](native/mac/hmac_sha256.omg) | `authenticate(key, message)`, `verify(key, message, tag)` | 32-byte tag or a Boolean |
 | [mac/kmac256.omg](native/mac/kmac256.omg) | `authenticate(key, message, customization)`, `verify(key, message, customization, tag)` | 64-byte tag or a Boolean, with a 32-byte key |
 | [kdf/hkdf_sha256.omg](native/kdf/hkdf_sha256.omg) | `derive(salt, ikm, info, output)` | Fills a mutable slice of 1–8160 bytes. Other lengths return false and leave the destination untouched. |
@@ -59,6 +60,15 @@ machine authentic(secret: @[u8; 32], message: @[u8], tag: @|hmac|::Tag) -> bool8
   Both parties must agree on the exact customization bytes. Empty customization
   is supported. `MAX_CUSTOMIZATION` is 2⁶¹ − 1 bytes. Use a separate key for
   each algorithm. Reject any verification returning false.
+
+### Streaming SHA-224 and SHA-256
+
+Create a linear `Stream` with `start()`. Append slices with `update` and
+consume the stream exactly once using `finish` or `discard`. Empty updates
+are valid. The sum of all slice lengths must be at most 2⁶¹ − 1 bytes.
+Use the state as issued. Never load chaining words or counters from untrusted
+storage. Discard consumes the handle without promising memory erasure.
+See [the streaming consumer](tests/native/stream.omg).
 
 ## Hosted digests
 

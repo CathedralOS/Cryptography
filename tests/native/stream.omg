@@ -1,0 +1,41 @@
+use {crypto_native}/hash/sha256.omg;
+use {crypto_native}/hash/sha224.omg;
+use {omega}/language/core/collections/slice.omg;
+
+machine run()
+    crashes? Trap
+{
+    let expected: [u8; 28] = [
+        0x23, 0x09, 0x7d, 0x22, 0x34, 0x05, 0xd8, 0x22, 0x86, 0x42, 0xa4, 0x77, 0xbd, 0xa2, 0x55, 0xb3, 0x2a, 0xad, 0xbc, 0xe4, 0xbd, 0xa0, 0xb3, 0xf7, 0xe3,
+        0x6c, 0x9d, 0xa7
+    ];
+    let actual: |sha224|::Digest = |sha224|::hash("abc");
+    check(|slice|::bytes_equal(@actual.bytes[..], @expected[..]));
+    mutable first: |sha224|::Stream = |sha224|::start();
+    |sha224|::update(@mutable first, "a");
+    |sha224|::update(@mutable first, "");
+    |sha224|::update(@mutable first, "bc");
+    let split: |sha224|::Digest = |sha224|::finish(move first);
+    check(|slice|::bytes_equal(@split.bytes[..], @expected[..]));
+    mutable second: |sha256|::Stream = |sha256|::start();
+    |sha256|::update(@mutable second, "ab");
+    |sha256|::update(@mutable second, "c");
+    let streamed: |sha256|::Digest = |sha256|::finish(move second);
+    let direct: |sha256|::Digest = |sha256|::hash("abc");
+    check(|slice|::bytes_equal(@streamed.bytes[..], @direct.bytes[..]));
+    |sha224|::discard(|sha224|::start());
+    |sha256|::discard(|sha256|::start());
+}
+
+machine check(
+    ok: bool8
+)
+    crashes? Trap
+{
+    transition ok {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    }
+}

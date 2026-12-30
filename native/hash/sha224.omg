@@ -1,0 +1,76 @@
+// FIPS 180-4 sections 5.3.2 and 6.3. SHA-224 uses the SHA-256 block
+// function with its own starting words and emits the first seven words.
+use hash/sha256.omg;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+
+public data Digest [copy] {
+    bytes: [u8; 28];
+}
+
+public data Stream [linear] {
+    state: |sha256|::Stream;
+}
+
+public machine start(
+) -> Stream
+    ensures result.state.total == 0
+    reaches none
+{
+    Stream {
+        state: |sha256|::Stream {
+            h: [
+                0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4
+            ],
+            total: 0,
+            ..
+        }
+    }
+}
+
+public machine update(
+    stream: @mutable Stream,
+    input: @[u8]
+)
+    requires embed(stream.state.total) + embed(input.length) <= 2305843009213693951
+    ensures stream.state.total == old(stream.state.total) + input.length
+    ensures stream.state.total <= |sha256|::MAX_BYTES
+    reaches none
+{
+    |sha256|::update(@mutable stream.state, input);
+}
+
+public machine finish(
+    stream: Stream
+) -> Digest
+    requires stream.state.total <= |sha256|::MAX_BYTES
+    reaches none
+{
+    let Stream { state } = move stream;
+    let full: |sha256|::Digest = |sha256|::finish(move state);
+    mutable output: Digest;
+    |bytes|::store_u64_le(@mutable output.bytes[..], 0, |bytes|::load_u64_le(@full.bytes[..], 0));
+    |bytes|::store_u64_le(@mutable output.bytes[..], 8, |bytes|::load_u64_le(@full.bytes[..], 8));
+    |bytes|::store_u64_le(@mutable output.bytes[..], 16, |bytes|::load_u64_le(@full.bytes[..], 16));
+    |bytes|::store_u32_le(@mutable output.bytes[..], 24, |bytes|::load_u32_le(@full.bytes[..], 24));
+    output
+}
+
+public machine discard(
+    stream: Stream
+)
+    reaches none
+{
+    let Stream { state } = move stream;
+    |sha256|::discard(move state);
+}
+
+public machine hash(
+    input: @[u8]
+) -> Digest
+    requires input.length <= |sha256|::MAX_BYTES
+    reaches none
+{
+    mutable stream: Stream = start();
+    update(@mutable stream, input);
+    finish(move stream)
+}
