@@ -1,0 +1,183 @@
+use {crypto_openssl}/aead.omg;
+use {crypto_openssl}/session.omg;
+use {omega}/language/core/collections/slice.omg;
+
+machine main()
+    crashes? Trap
+{
+    gcm();
+    lifecycle();
+    chacha();
+    limits(|aead|::Algorithm::Aes256Gcm);
+    limits(|aead|::Algorithm::ChaCha20Poly1305);
+}
+
+machine lifecycle()
+    crashes? Trap
+{
+    mutable storage: [u8; 32];
+    mutable zero: [u8; 4096];
+    let generated: |session|::Generation<'_> = |session|::start(@mutable storage, |aead|::Algorithm::Aes256Gcm, 3);
+    match move generated {
+        |session|::Generation::Unavailable -> check(false),
+        |session|::Generation::Ready { sender } -> {
+            mutable active: |session|::Sender<'_> = move sender;
+            mutable nonce: |aead|::Nonce;
+            mutable tag: |aead|::Tag;
+            mutable ciphertext: [u8; 4096];
+            mutable plain: [u8; 4096];
+            mutable large: [u8; 4097];
+            check(|session|::seal(@mutable active, "context", "data", @mutable ciphertext, @mutable nonce, @mutable tag) in |aead|::Status::Success);
+            check(|slice|::bytes_equal(@nonce.bytes[..], @zero[..12]));
+            check(|session|::open(@active, @nonce, "context", @ciphertext[..4], @tag, @mutable plain) in |aead|::Status::Success);
+            check(|slice|::bytes_equal(@plain[..4], "data"));
+            check(|session|::seal(@mutable active, "", @large[..], @mutable ciphertext, @mutable nonce, @mutable tag) in |aead|::Status::TooLong);
+            check(|session|::seal(@mutable active, "", "another", @mutable ciphertext, @mutable nonce, @mutable tag) in |aead|::Status::Success);
+            check(nonce.bytes[11] == 2 && |slice|::bytes_equal(@nonce.bytes[..11], @zero[..11]));
+            check(|session|::seal(@mutable active, "", "data", @mutable ciphertext, @mutable nonce, @mutable tag) in |aead|::Status::Exhausted);
+            check(|slice|::bytes_equal(@ciphertext[..], @zero[..]) && |slice|::bytes_equal(@tag.bytes[..], @zero[..16]));
+            |session|::close(move active);
+        }
+    };
+    check(|slice|::bytes_equal(@storage[..], @zero[..32]));
+}
+
+machine gcm()
+    crashes? Trap
+{
+    mutable secret: [u8; 32];
+    let key: |aead|::Key<'_> = |aead|::Key { bytes: @secret };
+    mutable nonce: |aead|::Nonce;
+    mutable tag: |aead|::Tag;
+    mutable ciphertext: [u8; 4096];
+    mutable plaintext: [u8; 4096];
+    let algorithm: |aead|::Algorithm = |aead|::Algorithm::Aes256Gcm;
+    let empty_tag: [u8; 16] = [
+        0x53, 0x0f, 0x8a, 0xfb, 0xc7, 0x45, 0x36, 0xb9, 0xa9, 0x63, 0xb4, 0xf1, 0xc4, 0xcb, 0x73, 0x8b
+    ];
+    let expected: [u8; 16] = [
+        0xce, 0xa7, 0x40, 0x3d, 0x4d, 0x60, 0x6b, 0x6e, 0x07, 0x4e, 0xc5, 0xd3, 0xba, 0xf3, 0x9d, 0x18
+    ];
+    let expected_tag: [u8; 16] = [
+        0xd0, 0xd1, 0xc8, 0xa7, 0x99, 0x99, 0x6b, 0xf0, 0x26, 0x5b, 0x98, 0xb5, 0xd4, 0x8a, 0xb9, 0x19
+    ];
+    check(|aead|::seal_with_nonce(algorithm, @key, @nonce, "", "", @mutable ciphertext, @mutable tag) in |aead|::Status::Success);
+    check(|slice|::bytes_equal(@tag.bytes[..], @empty_tag[..]));
+    check(|aead|::open(algorithm, @key, @nonce, "", "", @tag, @mutable plaintext) in |aead|::Status::Success);
+    check(|aead|::seal_with_nonce(algorithm, @key, @nonce, "", @secret[..16], @mutable ciphertext, @mutable tag) in |aead|::Status::Success);
+    check(|slice|::bytes_equal(@tag.bytes[..], @expected_tag[..]) && |slice|::bytes_equal(@ciphertext[..16], @expected[..]));
+    check(|aead|::open(algorithm, @key, @nonce, "", @expected[..], @tag, @mutable plaintext) in |aead|::Status::Success);
+    check(|slice|::bytes_equal(@plaintext[..16], @secret[..16]));
+}
+
+// RFC 8439 section 2.8.2. Compare every ciphertext byte and the full tag.
+machine chacha()
+    crashes? Trap
+{
+    let algorithm: |aead|::Algorithm = |aead|::Algorithm::ChaCha20Poly1305;
+    let secret: [u8; 32] = [
+        0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98,
+        0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f
+    ];
+    let key: |aead|::Key<'_> = |aead|::Key { bytes: @secret };
+    let nonce: |aead|::Nonce = |aead|::Nonce {
+        bytes: [7, 0, 0, 0, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47]
+    };
+    let aad: [u8; 12] = [
+        0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7
+    ];
+    let message: @[u8] = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+    let expected: [u8; 114] = [
+        0xd3, 0x1a, 0x8d, 0x34, 0x64, 0x8e, 0x60, 0xdb, 0x7b, 0x86, 0xaf, 0xbc, 0x53, 0xef, 0x7e, 0xc2, 0xa4, 0xad, 0xed, 0x51, 0x29, 0x6e, 0x08, 0xfe, 0xa9,
+        0xe2, 0xb5, 0xa7, 0x36, 0xee, 0x62, 0xd6, 0x3d, 0xbe, 0xa4, 0x5e, 0x8c, 0xa9, 0x67, 0x12, 0x82, 0xfa, 0xfb, 0x69, 0xda, 0x92, 0x72, 0x8b, 0x1a, 0x71,
+        0xde, 0x0a, 0x9e, 0x06, 0x0b, 0x29, 0x05, 0xd6, 0xa5, 0xb6, 0x7e, 0xcd, 0x3b, 0x36, 0x92, 0xdd, 0xbd, 0x7f, 0x2d, 0x77, 0x8b, 0x8c, 0x98, 0x03, 0xae,
+        0xe3, 0x28, 0x09, 0x1b, 0x58, 0xfa, 0xb3, 0x24, 0xe4, 0xfa, 0xd6, 0x75, 0x94, 0x55, 0x85, 0x80, 0x8b, 0x48, 0x31, 0xd7, 0xbc, 0x3f, 0xf4, 0xde, 0xf0,
+        0x8e, 0x4b, 0x7a, 0x9d, 0xe5, 0x76, 0xd2, 0x65, 0x86, 0xce, 0xc6, 0x4b, 0x61, 0x16
+    ];
+    let expected_tag: [u8; 16] = [
+        0x1a, 0xe1, 0x0b, 0x59, 0x4f, 0x09, 0xe2, 0x6a, 0x7e, 0x90, 0x2e, 0xcb, 0xd0, 0x60, 0x06, 0x91
+    ];
+    mutable tag: |aead|::Tag;
+    mutable ciphertext: [u8; 4096];
+    mutable plaintext: [u8; 4096];
+    check(|aead|::seal_with_nonce(algorithm, @key, @nonce, @aad[..], message, @mutable ciphertext, @mutable tag) in |aead|::Status::Success);
+    check(|slice|::bytes_equal(@ciphertext[..114], @expected[..]) && |slice|::bytes_equal(@tag.bytes[..], @expected_tag[..]));
+    check(|aead|::open(algorithm, @key, @nonce, @aad[..], @expected[..], @tag, @mutable plaintext) in |aead|::Status::Success);
+    check(|slice|::bytes_equal(@plaintext[..114], message));
+}
+
+machine limits(
+    algorithm: |aead|::Algorithm
+)
+    crashes? Trap
+{
+    mutable storage: [u8; 32];
+    storage[31] = 7;
+    let key: |aead|::Key<'_> = |aead|::Key { bytes: @storage };
+    mutable nonce: |aead|::Nonce;
+    mutable tag: |aead|::Tag;
+    mutable ciphertext: [u8; 4096];
+    mutable plain: [u8; 4096];
+    mutable zero: [u8; 4096];
+    mutable large: [u8; 4097];
+    |slice|::fill_bytes(@mutable large[..], 0x6c);
+    check(|aead|::seal_with_nonce(algorithm, @key, @nonce, "", "", @mutable ciphertext, @mutable tag) in |aead|::Status::Success);
+    check(|aead|::open(algorithm, @key, @nonce, "", "", @tag, @mutable plain) in |aead|::Status::Success);
+    tag.bytes[0] = tag.bytes[0] ^ 1;
+    reject(algorithm, @key, @nonce, "", "", @tag);
+    nonce.bytes[11] = 1;
+    check(|aead|::seal_with_nonce(algorithm, @key, @nonce, @large[..4096], @large[..4096], @mutable ciphertext, @mutable tag) in |aead|::Status::Success);
+    check(|aead|::open(algorithm, @key, @nonce, @large[..4096], @ciphertext[..], @tag, @mutable plain) in |aead|::Status::Success);
+    check(|slice|::bytes_equal(@plain[..], @large[..4096]));
+    mutable wrong: [u8; 32];
+    let other: |aead|::Key<'_> = |aead|::Key { bytes: @wrong };
+    reject(algorithm, @other, @nonce, @large[..4096], @ciphertext[..], @tag);
+    reject(algorithm, @key, @nonce, @large[..4095], @ciphertext[..], @tag);
+    reject(algorithm, @key, @nonce, @large[..4096], @ciphertext[..4095], @tag);
+    nonce.bytes[0] = 1;
+    reject(algorithm, @key, @nonce, @large[..4096], @ciphertext[..], @tag);
+    nonce.bytes[0] = 0;
+    ciphertext[4095] = ciphertext[4095] ^ 1;
+    reject(algorithm, @key, @nonce, @large[..4096], @ciphertext[..], @tag);
+    ciphertext[4095] = ciphertext[4095] ^ 1;
+    tag.bytes[15] = tag.bytes[15] ^ 1;
+    reject(algorithm, @key, @nonce, @large[..4096], @ciphertext[..], @tag);
+    check(|aead|::open(algorithm, @key, @nonce, "", @large[..], @tag, @mutable plain) in |aead|::Status::TooLong);
+    check(|slice|::bytes_equal(@plain[..], @zero[..]));
+    check(|aead|::seal_with_nonce(algorithm, @key, @nonce, @large[..], "", @mutable ciphertext, @mutable tag) in |aead|::Status::TooLong);
+    check(|slice|::bytes_equal(@ciphertext[..], @zero[..]) && |slice|::bytes_equal(@tag.bytes[..], @zero[..16]));
+}
+
+machine reject<'s>(
+    algorithm: |aead|::Algorithm,
+    key: @|aead|::Key<'s>,
+    nonce: @|aead|::Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @|aead|::Tag
+)
+    crashes? Trap
+{
+    mutable plain: [u8; 4096];
+    mutable zero: [u8; 4096];
+    |slice|::fill_bytes(@mutable plain[..], 0x88);
+    check(|aead|::open(algorithm, key, nonce, aad, ciphertext, tag, @mutable plain) in |aead|::Status::Rejected);
+    check(|slice|::bytes_equal(@plain[..], @zero[..]));
+}
+
+machine check(
+    valid: bool8
+)
+    crashes? Trap
+{
+    match valid {
+        true -> {},
+        false -> fail()
+    };
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}

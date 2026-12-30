@@ -1,0 +1,128 @@
+// A new, exclusive key for one in-memory sender. A counter is reserved
+// before EVP runs and is never recycled, including on a provider failure.
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/numeric/integer.omg as int_ops;
+use ffi/cipher.omg;
+use ffi/authentication.omg as auth;
+use aead.omg;
+
+public const MAX_RECORDS: u64 = 16777216;
+
+public data Sender<'storage> [linear]
+    access SenderAccess
+{
+    secret: @'storage mutable [u8; 32];
+    algorithm: |aead|::Algorithm;
+    next: u64;
+    limit: u64;
+}
+
+SenderAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(start)] });
+        |access|::allow_readers(@mutable plan, schema, [|reflect|::callable(seal), |reflect|::callable(open), |reflect|::callable(close)]);
+        |access|::allow_writers(@mutable plan, schema, [|reflect|::callable(seal)]);
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
+        plan
+    }
+}
+
+public data Generation<'storage> {
+    case Ready(sender: Sender<'storage>);
+    case Unavailable;
+}
+
+public machine start<'s>(
+    storage: @'s mutable [u8; 32],
+    algorithm: |aead|::Algorithm,
+    limit: u64
+) -> Generation<'s>
+    requires limit > 0 && limit <= MAX_RECORDS
+{
+    let ok: bool8 = |cipher|::Provider::generate(storage, 32) == 1;
+    let issued: Generation<'s> = match ok {
+        true -> {
+            let sender: Sender<'s> = Sender { secret: storage, algorithm: algorithm, next: 0, limit: limit };
+            Generation::Ready { sender: move sender }
+        },
+        false -> {
+            erase(storage);
+            Generation::Unavailable
+        }
+    };
+    issued
+}
+
+public machine erase(
+    storage: @mutable [u8; 32]
+) {
+    |cipher|::Provider::wipe_key(storage, 32);
+}
+
+public machine close<'s>(
+    sender: Sender<'s>
+) {
+    let Sender { secret, algorithm, next, limit } = move sender;
+    erase(secret);
+}
+
+public machine open<'s>(
+    sender: @Sender<'s>,
+    nonce: @|aead|::Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @|aead|::Tag,
+    plaintext: @mutable [u8; 4096]
+) -> |aead|::Status {
+    let key: |aead|::Key<'_> = |aead|::Key { bytes: @$sender.secret };
+    |aead|::open(sender.algorithm, @key, nonce, aad, ciphertext, tag, plaintext)
+}
+
+public machine seal<'s>(
+    sender: @mutable Sender<'s>,
+    aad: @[u8],
+    plaintext: @[u8],
+    ciphertext: @mutable [u8; 4096],
+    nonce: @mutable |aead|::Nonce,
+    tag: @mutable |aead|::Tag
+) -> |aead|::Status {
+    $nonce = |aead|::Nonce { .. };
+    let status: |aead|::Status = match {
+        sender.next >= sender.limit || sender.next >= MAX_RECORDS -> exhausted(ciphertext, tag),
+        _ -> {
+            let count: u64 = reserve(@mutable sender.next);
+            |bytes|::store_u64_le(@mutable nonce.bytes[..], 4, |int_ops|::swap_bytes_u64(count));
+            let key: |aead|::Key<'_> = |aead|::Key { bytes: @$sender.secret };
+            |aead|::seal_with_nonce(sender.algorithm, @key, nonce, aad, plaintext, ciphertext, tag)
+        }
+    };
+    status
+}
+
+machine reserve(
+    next: @mutable u64
+) -> u64
+    requires $next < MAX_RECORDS
+    ensures result == old($next) && $next == old($next) + 1 && $next <= MAX_RECORDS
+    reaches none
+{
+    let count: u64 = $next;
+    $next = count + 1;
+    count
+}
+
+machine exhausted(
+    ciphertext: @mutable [u8; 4096],
+    tag: @mutable |aead|::Tag
+) -> |aead|::Status {
+    |auth|::Provider::wipe_message(ciphertext, 4096);
+    $tag = |aead|::Tag { .. };
+    |aead|::Status::Exhausted
+}

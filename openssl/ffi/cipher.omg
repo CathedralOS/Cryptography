@@ -1,0 +1,92 @@
+use {omega}/language/core/memory/unsafe.omg as trust;
+
+// Linux LP64, OpenSSL 3. The only admitted ciphers have a 32-byte
+// key, a default 12-byte nonce, a 16-byte tag and a block size of 1.
+boundary trait Provider {
+    machine create(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine release(
+        ctx: u64
+    )
+        requires ctx != 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine gcm(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine chacha(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine init(
+        ctx: u64,
+        algorithm: u64,
+        engine: u64,
+        key: @[u8; 32],
+        nonce: @[u8; 12],
+        enc: i32
+    ) -> i32
+        requires ctx != 0 && algorithm != 0 && engine == 0 && (enc == 0 || enc == 1)
+        reaches |trust|::ForeignCodeExecution;
+
+    machine aad(
+        ctx: u64,
+        null_output: u64,
+        written: @mutable i32,
+        input: @[u8; 4096],
+        n: i32
+    ) -> i32
+        requires ctx != 0 && null_output == 0 && n >= 0 && n <= 4096
+        reaches |trust|::ForeignCodeExecution;
+
+    machine update(
+        ctx: u64,
+        output: @mutable [u8; 4096],
+        written: @mutable i32,
+        input: @[u8; 4096],
+        n: i32
+    ) -> i32
+        requires ctx != 0 && n >= 0 && n <= 4096
+        reaches |trust|::ForeignCodeExecution;
+
+    machine tag(
+        ctx: u64,
+        command: i32,
+        size: i32,
+        bytes: @mutable [u8; 16]
+    ) -> i32
+        requires ctx != 0 && (command == 0x10 || command == 0x11) && size == 16
+        reaches |trust|::ForeignCodeExecution;
+
+    machine finish(
+        ctx: u64,
+        scratch: @mutable [u8; 16],
+        written: @mutable i32
+    ) -> i32
+        requires ctx != 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine wipe_final(
+        bytes: @mutable [u8; 16],
+        n: u64
+    )
+        requires n == 16
+        reaches |trust|::ForeignCodeExecution;
+
+    machine generate(
+        bytes: @mutable [u8; 32],
+        n: i32
+    ) -> i32
+        requires n == 32
+        reaches |trust|::ForeignCodeExecution;
+
+    machine wipe_key(
+        bytes: @mutable [u8; 32],
+        n: u64
+    )
+        requires n == 32
+        reaches |trust|::ForeignCodeExecution;
+}

@@ -6,7 +6,7 @@ also targets Linux ARM64.
 
 | Package path | Import root | Authority | Operations |
 | --- | --- | --- | --- |
-| [openssl](openssl/) | `{crypto_openssl}` | `ForeignCodeExecution` | OpenSSL 3 SHA-256, SHA-384, SHA-512, WebSocket challenge, HMAC and STUN/TURN credentials |
+| [openssl](openssl/) | `{crypto_openssl}` | `ForeignCodeExecution` | OpenSSL 3 AES-256-GCM, ChaCha20-Poly1305, ephemeral keys, SHA-256, SHA-384, SHA-512, WebSocket challenge, HMAC and STUN/TURN credentials |
 | [native](native/) | `{crypto_native}` | `reaches none` | SHA-2, SHA-3, SHAKE, HMAC-SHA-256, HKDF-SHA-256 and KMAC256 |
 
 Use a maintained provider on hosted systems. A provider error must end the
@@ -103,6 +103,39 @@ versioned `OPENSSL_3.0.0` symbols.
   result at the protocol layer. Use this only for the RFC 6455 handshake.
   It supplies no peer authentication.
 
+## Hosted authenticated encryption
+
+For temporary records within a single process use [session](openssl/session.omg).
+See the [working consumer](tests/aead/main.omg) for the full sequence.
+
+1. Provide exclusive 32-byte storage, an algorithm and a record budget
+   between 1 and 2²⁴ to `start`. It generates a fresh key using
+   `RAND_priv_bytes`. Handle `Unavailable` by ending the operation.
+2. For a `Ready` sender, call `seal` with associated data and plaintext.
+   A successful call produces the same number of ciphertext bytes as
+   plaintext plus a separate 12-byte nonce and a 16-byte tag.
+   Save all three and preserve the original length. Every attempt uses
+   one slot, even on failure. Rotate to a new sender when exhausted.
+3. Call `open` with the same sender, nonce, associated data, exact
+   ciphertext slice and tag. Use only the original length of the output
+   and only on `Success`. The sender can still open records after
+   exhausting its encryption budget.
+4. Consume the sender with `close` to cleanse the borrowed key. Its records
+   then become unreadable. Never fork, clone or roll back an active sender.
+
+For externally provisioned protocol keys, [aead](openssl/aead.omg) exposes
+`Key`, `Nonce`, `Tag`, `seal_with_nonce` and `open`. Only use the explicit
+nonce API if the protocol guarantees a unique nonce for every encryption
+under that key, including across processes and restarts. Call
+`session.erase` on the key storage when finished.
+
+Both APIs support AES-256-GCM and ChaCha20-Poly1305. Each record accepts
+up to 4096 bytes of associated data and 4096 bytes of payload, including
+empty inputs. Output buffers are 4096 bytes. Unused output bytes and
+failed outputs are zero. Reject every status other than `Success` and
+avoid returning detailed error distinctions to an untrusted peer.
+Read [key and record handling](SECURITY.md#authenticated-records) before use.
+
 ## Verification
 
 Use [Omega 91593256d64](https://github.com/CathedralOS/Omega/tree/91593256d64b05e3d3ddcf10c75e6e240e1c533f)
@@ -122,7 +155,7 @@ Each target checks formatting, verifies contracts and rebuilds its programs.
 | Target | Coverage |
 | --- | --- |
 | `make verify-native` | Native and interpreted vectors, tag rejection, HKDF limits and native million-byte SHA-256 workload |
-| `make verify-openssl` | Digest, WebSocket, HMAC and credential vectors, staging boundaries and a separate null-provider process |
+| `make verify-openssl` | Digest, WebSocket, HMAC, credentials, authenticated encryption, key lifecycle, staging boundaries and a separate null-provider process |
 | `make verify-differential` | Native results against OpenSSL for 257 short cases, 4097 seeded cases and large staging boundaries |
 | `make verify-faults` | Isolated Omega providers simulate initialization, update, finalization, return-value and size errors |
 | `make build-arm64` | Cross-compile the native vector and million-byte programs for execution on the ARM64 CI runner |
