@@ -65,3 +65,31 @@ protocol framing and replay checks belong to the caller.
 `make verify` includes RFC 4231 and RFC 2202 cases 1 and 2, full and
 truncated comparisons, wrong tags, buffer boundaries and null-provider
 refusal. The tests use published sample keys only.
+
+## STUN and TURN long-term credentials
+
+[stun.omg](openssl/stun.omg) implements the RFC 8489 long-term
+credential key calculation with OpenSSL 3 EVP. It accepts a nonempty
+visible ASCII username, realm and password. Colons are permitted only
+in the password. The combined username, colon, realm, colon and password
+must fit 512 bytes. Internationalized credentials and normalization are
+outside this profile.
+
+- `derive_sha256` writes 32 key bytes. Use the algorithm negotiated by
+  the protocol and the independently provisioned identity and realm.
+- `derive_legacy` writes 16 bytes using MD5 for explicit interoperability
+  with classic STUN or TURN. Never retry with this algorithm on failure.
+  Neither calculation is suitable for password storage. Use high-entropy,
+  short-lived credentials and protect the channel and process.
+- Both functions return the exact key length or zero. The caller supplies
+  a mutable 512-byte output. Failure clears it. Supply only the returned
+  prefix to the appropriate MAC operation. Call `clear` when done.
+
+OPENSSL_cleanse clears the local concatenation buffer and output on
+failure. The caller owns original input storage. Compiler, provider and
+register copies may remain. No key memory locking is provided.
+
+The [authentication tests](tests/authentication/main.omg) use synthetic
+credentials. The classic result agrees with coturn's turnadmin key for
+the same three inputs. The SHA-256 result agrees with the OpenSSL CLI.
+The unavailable-provider test checks both calls with the null provider.
