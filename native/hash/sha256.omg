@@ -1,6 +1,6 @@
 use hash/sha2/compress32.omg as compression;
 use hash/sha2/encode32.omg as encoding;
-use {omega}/language/core/collections/slice.omg;
+use hash/sha2/padding32.omg as padding;
 use {omega}/language/core/proof/foundation.omg as proof;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
@@ -253,24 +253,25 @@ machine pad(
 )
     requires total in InputLength && pending_bytes in PendingBytes && pending_bytes == total % 64
 {
-    tail[pending_bytes] = 0x80;
-    |slice|::fill_bytes(@mutable tail[pending_bytes + 1..], 0);
+    |padding|::begin(tail, pending_bytes, 0, 63);
     match pending_bytes + padding_bytes(pending_bytes) > 64 {
         true -> {
             |compression|::compress(chaining_words, @tail[..]);
-            |slice|::fill_bytes(@mutable tail[..56], 0);
+            |padding|::clear_prefix(tail, 0, 0);
         },
         false -> {}
     };
-    write_length(tail, total);
+    write_length(tail, total, 0);
     |compression|::compress(chaining_words, @tail[..]);
 }
 
 machine write_length(
     tail: @mutable [u8; 64],
-    total: u64
+    total: u64,
+    earlier [erased]: u64
 )
-    requires total in InputLength
+    requires total in InputLength && earlier < 56
+    ensures tail[earlier] == old(tail[earlier])
     ensures tail[56] == ((((total * 8) >> 56) & 255) as u8)
     ensures tail[57] == ((((total * 8) >> 48) & 255) as u8)
     ensures tail[58] == ((((total * 8) >> 40) & 255) as u8)

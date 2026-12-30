@@ -26,8 +26,10 @@ together to compare results.
   The [round constant specification](../native/hash/sha2/constants32.omg)
   checks the table used by both variants against exact cube-root bounds.
   [SHA-512 and its variants](../native/hash/sha512.omg) share a
-  [64-bit transform](../native/hash/sha2/compress64.omg). Variant selection,
-  buffering and padding live in the stream modules. The SHA-256 module
+  [64-bit transform](../native/hash/sha2/compress64.omg). The stream
+  modules choose the variant, buffer input and decide when to compress.
+  The [32-bit padding helpers](../native/hash/sha2/padding32.omg)
+  place the marker and clear the two possible zero ranges. The SHA-256 module
   issues its own initial state and a private alternate state for the
   SHA-224 wrapper. Both initial word sets are checked.
 * The [32-bit encoder](../native/hash/sha2/encode32.omg) serializes eight
@@ -37,12 +39,12 @@ together to compare results.
   complete byte layout against the supplied final words.
 * [SHA-3](../native/hash/sha3.omg), [SHAKE](../native/hash/shake.omg) and
   [KMAC256](../native/mac/kmac256.omg) use the pinned Omega core's
-  [Keccak sponge](https://github.com/CathedralOS/Omega/blob/2143f9449dbdd9c88e4d60c400ab8d0d465fc81a/source/library/core/cryptography/sha3.omg).
+  [Keccak sponge](https://github.com/CathedralOS/Omega/blob/2e2c0831adb946a55361b0a04dad3be08c015820/source/library/core/cryptography/sha3.omg).
   The [hash domains](../native/hash/domains.omg) describe cursor, phase and
   width constraints. Each access plan names its issuers, writers and
   consumers alongside the type. Only SHAKE finalization can issue a reader,
   even when another sponge already has a valid squeezing cursor.
-* [BLAKE3](../native/hash/blake3.omg) uses the same [portable Omega core](https://github.com/CathedralOS/Omega/blob/2143f9449dbdd9c88e4d60c400ab8d0d465fc81a/source/library/core/cryptography/blake3_portable.omg)
+* [BLAKE3](../native/hash/blake3.omg) uses the same [portable Omega core](https://github.com/CathedralOS/Omega/blob/2e2c0831adb946a55361b0a04dad3be08c015820/source/library/core/cryptography/blake3_portable.omg)
   on both targets. Its input loop stops at chunk counter `0xffffffff`.
   The wrapper allows at most that many 1,024-byte chunks. The final full
   block stays buffered until more input arrives, so the largest admitted
