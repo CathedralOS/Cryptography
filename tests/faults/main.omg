@@ -3,6 +3,7 @@ use mac.omg;
 use stun.omg;
 use aead.omg;
 use session.omg;
+use fake_cipher.omg as fault;
 use {omega}/language/core/collections/slice.omg;
 
 machine main()
@@ -53,20 +54,25 @@ machine records()
     check(|aead|::seal_with_nonce(|aead|::Algorithm::Aes256Gcm, @key, @nonce, "", "payload", @mutable out, @mutable tag) in |aead|::Status::ProviderFailure);
     check(|slice|::bytes_equal(@out[..], @zero[..]) && |slice|::bytes_equal(@tag.bytes[..], @zero[..16]));
     check(|aead|::open(|aead|::Algorithm::ChaCha20Poly1305, @key, @nonce, "", "data", @tag, @mutable out) in |aead|::Status::ProviderFailure);
-    check(|aead|::run(10, "aad", "data", @mutable out, @mutable tag, |aead|::Direction::Open) in |aead|::Status::Success);
+    check(|aead|::run(|fault|::SUCCESS, "aad", "data", @mutable out, @mutable tag, |aead|::Direction::Open) in |aead|::Status::Success);
     check(out[0] == 0xa5 && out[3] == 0xa5 && out[4] == 0);
-    failed_record(2);
-    failed_record(3);
-    failed_record(4);
-    failed_record(5);
-    failed_record(6);
-    failed_record(7);
-    failed_record(8);
-    failed_record(9);
-    failed_record(11);
-    failed_record(12);
-    failed_record(13);
-    failed_record(14);
+    failed_record(|fault|::TAG_FAILURE);
+    failed_record(|fault|::AAD_FAILURE);
+    failed_record(|fault|::EMPTY_AAD);
+    failed_record(|fault|::NEGATIVE_AAD);
+    failed_record(|fault|::LARGE_AAD);
+    failed_record(|fault|::MISSING_AAD_COUNT);
+    failed_record(|fault|::UPDATE_FAILURE);
+    failed_record(|fault|::EMPTY_UPDATE);
+    failed_record(|fault|::LARGE_UPDATE);
+    failed_record(|fault|::NEGATIVE_UPDATE);
+    failed_record(|fault|::MISSING_UPDATE_COUNT);
+    failed_record(|fault|::EXTRA_FINAL_BYTE);
+    failed_record(|fault|::MISSING_FINAL_COUNT);
+    failed_record(|fault|::REJECTED_TAG);
+    // Even empty inputs require explicit counts from the provider.
+    failed_update(|fault|::MISSING_AAD_COUNT, "", "data");
+    failed_update(|fault|::MISSING_UPDATE_COUNT, "aad", "");
 }
 
 machine failed_sender(
@@ -125,16 +131,27 @@ machine generation(
 }
 
 machine failed_record(
-    ctx: u64
+    context: u64
 )
-    requires ctx > 0
+    requires context > 0
+    crashes? Trap
+{
+    failed_update(context, "aad", "data");
+}
+
+machine failed_update(
+    context: u64,
+    header: @[u8],
+    ciphertext: @[u8]
+)
+    requires context > 0 && header.length <= 4096 && ciphertext.length <= 4096
     crashes? Trap
 {
     mutable tag: |aead|::Tag;
     mutable out: [u8; 4096];
     mutable zero: [u8; 4096];
-    let status: |aead|::Status = |aead|::run(ctx, "aad", "data", @mutable out, @mutable tag, |aead|::Direction::Open);
-    match ctx == 9 {
+    let status: |aead|::Status = |aead|::run(context, header, ciphertext, @mutable out, @mutable tag, |aead|::Direction::Open);
+    match context == |fault|::REJECTED_TAG {
         true -> check(status in |aead|::Status::Rejected),
         false -> check(status in |aead|::Status::ProviderFailure)
     };

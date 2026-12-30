@@ -15,22 +15,40 @@ $(EXAMPLES): format-check
 
 # An unrelated rejection (including a parser or build failure) is not a pass.
 # Use the ordinary consumer plans and require the pinned compiler diagnostic.
-REJECTIONS := reset read forge reuse phase width wrong_variant
+HOSTED_REJECTIONS := reset read forge borrow abandon double_close limit_zero limit_high
+NATIVE_REJECTIONS := reuse phase width wrong_variant reader
+REJECTIONS := $(HOSTED_REJECTIONS) $(NATIVE_REJECTIONS)
 .PHONY: verify-rejections $(REJECTIONS)
 verify-rejections: $(REJECTIONS)
-$(REJECTIONS): format-check
-	mkdir -p build/reject-$@
-	cp tests/compile_fail/$@.omg build/reject-$@/main.omg
-	cp tests/$(PLAN)/build.omg build/reject-$@/build.omg
-	-timeout 120 $(OMEGA) --check --verify build/reject-$@/build.omg </dev/null >build/reject-$@/diagnostic 2>&1
+
+build/reject-%/build.omg: format-check
+	mkdir -p $(@D)
+	cp tests/compile_fail/$*.omg $(@D)/main.omg
+	cp tests/$(PLAN)/build.omg $@
+
+# The checker exits 1 on a normal rejection. Fail even if a compiler
+# crash or timeout happened to print the expected diagnostic first.
+REJECTION_CHECK = timeout 120 $(OMEGA) --check --verify $< </dev/null >build/reject-$@/diagnostic 2>&1
+$(REJECTIONS): %: build/reject-%/build.omg
+ifneq (,$(findstring n,$(firstword -$(MAKEFLAGS))))
+	$(REJECTION_CHECK)
+else
+	$(info $(REJECTION_CHECK))
+	$(shell $(REJECTION_CHECK))
+	$(if $(filter 1,$(.SHELLSTATUS)),,$(error $@: expected compiler exit 1, got $(.SHELLSTATUS). See build/reject-$@/diagnostic))
+endif
 	grep -F "error: $(DIAGNOSTIC)" build/reject-$@/diagnostic
 	grep -F "/build/reject-$@/main.omg:" build/reject-$@/diagnostic
-reset read forge: PLAN = aead
-reuse phase width wrong_variant: PLAN = native
+$(HOSTED_REJECTIONS): PLAN = aead
+$(NATIVE_REJECTIONS): PLAN = native
 reset: DIAGNOSTIC = this machine is not authorized to write this field
 read: DIAGNOSTIC = this machine is not authorized to read this field
 forge: DIAGNOSTIC = only an authorized issuer in the data declaration's access plan may construct it
-reuse: DIAGNOSTIC = unestablished storage: owned storage is used after its value was transferred or consumed
+borrow: DIAGNOSTIC = storage is observed outside its live exclusive reference
+abandon: DIAGNOSTIC = normal edge cannot implicitly dispose storage without an authorized disposition
+limit_zero: DIAGNOSTIC = cannot prove requires contract for call start from main: 0 in RecordBudget
+limit_high: DIAGNOSTIC = cannot prove requires contract for call start from main: |session|::MAX_RECORDS + 1 in RecordBudget
+reuse reader double_close: DIAGNOSTIC = unestablished storage: owned storage is used after its value was transferred or consumed
 phase width: DIAGNOSTIC = cannot prove requires clause 1 of a data type
 wrong_variant: DIAGNOSTIC = cannot prove ensures contract for exit from wrong_width
 

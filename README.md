@@ -221,7 +221,7 @@ The unavailable-provider test checks both calls with the null provider.
 ## Verification
 
 Use [Omega 91593256d64](https://github.com/CathedralOS/Omega/tree/91593256d64b05e3d3ddcf10c75e6e240e1c533f)
-with its matching core library, GNU Make and GNU `timeout`. Omega 0.1.0
+with its matching core library, GNU Make 4.2 or newer and GNU `timeout`. Omega 0.1.0
 lacks the required slice helpers. For sibling source checkouts, build
 `cargo build --locked --release -p omega` from Omega, then run the following
 from Cryptography.
@@ -240,7 +240,7 @@ Each target checks formatting, verifies contracts and rebuilds its programs.
 | `make verify-native` | Native and interpreted vectors, tag rejection, HKDF limits and native million-byte SHA-256 workload |
 | `make verify-openssl` | Digest, WebSocket, HMAC, credentials, authenticated encryption, key lifecycle, staging boundaries and a separate null-provider process |
 | `make verify-differential` | Native results against OpenSSL for 257 short cases, 4097 seeded cases and large staging boundaries |
-| `make verify-rejections` | Expected compiler errors for invalid hash states and widths, forged senders, key reads, counter resets and double finalization |
+| `make verify-rejections` | Expected compiler errors for invalid hash states and widths, forged senders, key reads, counter resets, invalid budgets and ownership violations |
 | `make verify-faults` | Isolated Omega providers simulate initialization, update, finalization, return-value and size errors |
 | `make build-arm64` | Cross-compile the native vectors, million-byte test and benchmark for the ARM64 CI runner |
 | `make benchmark` | Run the [Omega benchmark](benchmarks/main.omg) and report the median of five batches per workload as CSV |

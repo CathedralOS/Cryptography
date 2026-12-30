@@ -1,12 +1,29 @@
 use ffi/cipher.omg;
 use {omega}/language/core/collections/slice.omg;
 
-// Synthetic handles select faults. Dirty output even on failure to make
-// publication of an unauthenticated prefix observable to the tests.
+// Each synthetic handle selects one provider response.
+const TAG_FAILURE: u64 = 1;
+const AAD_FAILURE: u64 = 2;
+const UPDATE_FAILURE: u64 = 3;
+const EMPTY_UPDATE: u64 = 4;
+const LARGE_UPDATE: u64 = 5;
+const NEGATIVE_UPDATE: u64 = 6;
+const EXTRA_FINAL_BYTE: u64 = 7;
+const REJECTED_TAG: u64 = 8;
+const SUCCESS: u64 = 9;
+const EMPTY_AAD: u64 = 10;
+const NEGATIVE_AAD: u64 = 11;
+const MISSING_AAD_COUNT: u64 = 12;
+const LARGE_AAD: u64 = 13;
+const MISSING_UPDATE_COUNT: u64 = 14;
+const MISSING_FINAL_COUNT: u64 = 15;
+
+// Dirty output even on failure to make publication of an
+// unauthenticated prefix observable to the tests.
 Cipher satisfies |cipher|::Provider {
     machine create(
     ) -> u64 {
-        1
+        TAG_FAILURE
     }
 
     machine release(
@@ -45,22 +62,22 @@ Cipher satisfies |cipher|::Provider {
         input: @[u8; 4096],
         length: i32
     ) -> i32 {
-        match context {
-            11 -> {
+        match {
+            context == EMPTY_AAD -> {
                 $written = 0;
             },
-            12 -> {
+            context == NEGATIVE_AAD -> {
                 $written = -1;
             },
-            13 -> {},
-            14 -> {
+            context == MISSING_AAD_COUNT -> {},
+            context == LARGE_AAD -> {
                 $written = 4097;
             },
             _ -> {
                 $written = length;
             }
         };
-        transition context == 2 {
+        transition context == AAD_FAILURE {
             true -> 0,
             false -> 1
         }
@@ -74,13 +91,18 @@ Cipher satisfies |cipher|::Provider {
         length: i32
     ) -> i32 {
         |slice|::fill_bytes(@mutable output[..], 0xa5);
-        $written = match {
-            context == 4 -> 0,
-            context == 5 -> 4097,
-            context == 6 -> -1,
-            _ -> length
+        match {
+            context == MISSING_UPDATE_COUNT -> {},
+            _ -> {
+                $written = match {
+                    context == EMPTY_UPDATE -> 0,
+                    context == LARGE_UPDATE -> 4097,
+                    context == NEGATIVE_UPDATE -> -1,
+                    _ -> length
+                };
+            }
         };
-        transition context == 3 {
+        transition context == UPDATE_FAILURE {
             true -> 0,
             false -> 1
         }
@@ -93,7 +115,7 @@ Cipher satisfies |cipher|::Provider {
         bytes: @mutable [u8; 16]
     ) -> i32 {
         |slice|::fill_bytes(@mutable bytes[..], 0xa5);
-        transition context == 1 || context == 7 {
+        transition context == TAG_FAILURE {
             true -> 0,
             false -> 1
         }
@@ -105,11 +127,16 @@ Cipher satisfies |cipher|::Provider {
         written: @mutable i32
     ) -> i32 {
         |slice|::fill_bytes(@mutable scratch[..], 0xa5);
-        $written = match context == 8 {
-            true -> 1,
-            false -> 0
+        match {
+            context == MISSING_FINAL_COUNT -> {},
+            context == EXTRA_FINAL_BYTE -> {
+                $written = 1;
+            },
+            _ -> {
+                $written = 0;
+            }
         };
-        transition context == 9 {
+        transition context == REJECTED_TAG {
             true -> 0,
             false -> 1
         }
