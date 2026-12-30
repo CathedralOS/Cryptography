@@ -245,7 +245,7 @@ Each target checks formatting, verifies contracts and rebuilds its programs.
 | Target | Coverage |
 | --- | --- |
 | `make verify-examples` | Check, build and run both consumer examples |
-| `make verify-native` | Native and interpreted vectors, tag rejection, HKDF limits and native million-byte SHA-256 workload |
+| `make verify-native` | Native and interpreted vectors, tag rejection, HKDF limits, [SHA-256 reference and stream checks](tests/reference/) and a million-byte workload |
 | `make verify-openssl` | Digest, WebSocket, HMAC, credentials, authenticated encryption, key lifecycle, staging boundaries and a separate null-provider process |
 | `make verify-differential` | Native results against OpenSSL for 257 short cases, 4097 seeded cases and large staging boundaries |
 | `make verify-rejections` | Expected compiler errors for invalid hash states and widths, forged senders, key reads, counter resets, invalid budgets and ownership violations |

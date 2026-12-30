@@ -1,6 +1,6 @@
 OMEGA ?= omega
 SOURCES := openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg native/hash/sha2/*.omg examples/*/*.omg tests/*/*.omg benchmarks/*.omg
-SUITES := digests authentication aead unavailable native long differential
+SUITES := digests authentication aead unavailable native long reference differential
 EXAMPLES := native_mac hosted_records
 
 .PHONY: verify format-check verify-native verify-openssl verify-differential verify-faults interpreted $(SUITES)
@@ -64,8 +64,9 @@ $(SUITES): format-check
 interpreted: format-check
 	timeout 120 $(OMEGA) run tests/native/build.omg </dev/null
 
-verify-native: native long interpreted
+verify-native: native long reference interpreted
 	timeout 20 build/native/native_vectors </dev/null
+	timeout 20 build/reference/reference </dev/null
 	timeout 20 build/long/million </dev/null
 
 verify-openssl: digests authentication aead unavailable
@@ -89,6 +90,8 @@ verify-faults: format-check
 build-arm64: format-check
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/native/build.omg </dev/null
 	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/native tests/native/build.omg </dev/null
+	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/reference/build.omg </dev/null
+	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/arm64/reference tests/reference/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/long/build.omg </dev/null
 	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/long tests/long/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 benchmarks/build.omg </dev/null
@@ -106,6 +109,8 @@ benchmark: format-check
 qualify: verify build-arm64
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/native tests/native/build.omg </dev/null
 	cmp build/native/native_vectors build/validated/native/native_vectors
+	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/reference tests/reference/build.omg </dev/null
+	cmp build/reference/reference build/validated/reference/reference
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/aead tests/aead/build.omg </dev/null
 	cmp build/aead/records build/validated/aead/records
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/differential tests/differential/build.omg </dev/null
@@ -115,5 +120,5 @@ qualify: verify build-arm64
 	# Keep timed batches separate from parallel compilation and tests.
 	$(MAKE) benchmark
 	sha256sum build/benchmarks/measure build/arm64/benchmarks/measure >build/benchmark-sha256.txt
-	sha256sum build/native/native_vectors build/aead/records build/differential/differential build/arm64/native/native_vectors build/arm64/long/million >build/consumer-sha256.txt
+	sha256sum build/native/native_vectors build/reference/reference build/aead/records build/differential/differential build/arm64/native/native_vectors build/arm64/reference/reference build/arm64/long/million >build/consumer-sha256.txt
 	cat build/consumer-sha256.txt
