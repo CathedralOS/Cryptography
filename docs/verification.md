@@ -69,12 +69,14 @@ failed the end-offset proof. Both mutations were reverted.
   and both one-shot hashing and finalization guarantee its width.
   The SHA-256 stream carries the FIPS byte bound between calls.
 * [Negative compilation tests](../tests/compile_fail/) use the regular
-  consumer plans and match a specific diagnostic for each rejected
-  program. These check sender issuance, secret reads, counter writes
-  reuse of a consumed SHA-256 stream, construction of a reader from an
-  unfinalized sponge, construction of a 31-byte wide digest and an
-  incorrect 28-byte postcondition for streamed SHA-512/256. A compiler diagnostic change
-  requires reviewing the rejection and updating the expected wording.
+  consumer plans. Each program must exit the checker with status 1 and
+  produce the expected diagnostic in its own source. Hosted cases cover
+  sender issuance, secret reads, counter writes, access to borrowed key
+  storage, missing or repeated close, and budgets of zero or one above
+  the maximum. Native cases cover double finalization, closing a SHAKE
+  reader twice, creating a reader from an unfinalized sponge, a 31-byte
+  digest and an incorrect 28-byte postcondition for streamed SHA-512/256.
+  Review any diagnostic change before updating the expected wording.
 * [Streaming vectors](../tests/native/stream.omg) check the complete
   `abc` digests for all wide SHA-2 and fixed SHA-3 variants, both
   directly and after split input, including lengths and zero tails.
@@ -97,8 +99,9 @@ failed the end-offset proof. Both mutations were reverted.
   real wrappers and ABI declarations with Omega test providers. It exercises
   a null descriptor, null context, failed initialization, first and second
   update failures, dirty output on failure, wrong sizes, failed tag
-  controls, incorrect or missing associated-data counts, failed random
-  generation and failed finalization. A successful synthetic key generation
+  controls, incorrect or missing byte counts (including empty headers and
+  payloads), failed random generation and failed finalization.
+  A successful synthetic key generation
   followed by two failed seals must exhaust a budget of two and clear
   both sets of outputs. It has no
   OpenSSL imports. This checks how the wrapper handles provider responses.

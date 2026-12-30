@@ -1,0 +1,11 @@
+use {crypto_openssl}/aead.omg;
+use {crypto_openssl}/session.omg;
+
+machine main() {
+    mutable storage: [u8; 32];
+    let issued: |session|::Generation<'_> = |session|::start(@mutable storage, |aead|::Algorithm::Aes256Gcm, |session|::MAX_RECORDS + 1);
+    match move issued {
+        |session|::Generation::Unavailable -> {},
+        |session|::Generation::Ready { sender } -> |session|::close(move sender)
+    };
+}
