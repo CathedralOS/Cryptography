@@ -28,6 +28,10 @@ To repeat, add the import and machine to a service-free consumer, call
 consumer plan. A direct `u8` read with `ensures result == source[0]`
 checks successfully. Both SHA-2 word parsers now take individual bytes.
 Their contracts state the big-endian sum in mathematical integers.
+For SHA-256, [`load_word`](../native/hash/sha2/compress32.omg) also
+connects that sum to the indexed source bytes and the cell just written.
+The proof ends at the return from a single store. Keeping the earlier
+cells intact during subsequent iterations is a separate obligation.
 The [MAC comparison](../native/mac/comparison.omg) also uses individual
 bytes and specifies equality over the original arrays.
 
