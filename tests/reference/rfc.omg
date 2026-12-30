@@ -1,0 +1,109 @@
+// RFC 2104 and RFC 5869. Construct complete messages in scratch space.
+// Keep this bounded model independent of the production scatter/gather path.
+use {omega}/language/core/collections/slice.omg;
+use sha256.omg as hash;
+use {omega}/language/core/proof/foundation.omg as proof;
+
+domain u64::KeyLength requires self <= 1024;
+domain u64::MessageLength requires self <= 960;
+domain u64::InfoLength requires self <= 256;
+
+let fits(salt: u64, material: u64, info: u64): |proof|::Strict<0> = salt in KeyLength && material in MessageLength && info in InfoLength;
+
+machine authenticate(
+    key: @[u8],
+    message: @[u8]
+) -> [u8; 32]
+    requires key.length in KeyLength && message.length in MessageLength
+    crashes? Trap
+{
+    mutable padded: [u8; 64];
+    match key.length <= 64 {
+        true -> {
+            |hash|::check(|slice|::copy_bytes_range(key, @mutable padded[..], 0, 0, key.length));
+        },
+        false -> {
+            let reduced: [u8; 32] = |hash|::digest(key);
+            |hash|::check(|slice|::copy_bytes_range(@reduced[..], @mutable padded[..], 0, 0, 32));
+        }
+    };
+    mutable combined: [u8; 1024];
+    prefix(@padded, 0x36, @mutable combined, 0);
+    |hash|::check(|slice|::copy_bytes_range(message, @mutable combined[..], 0, 64, message.length));
+    let inner: [u8; 32] = |hash|::digest(@combined[..64 + message.length]);
+    prefix(@padded, 0x5c, @mutable combined, 0);
+    |hash|::check(|slice|::copy_bytes_range(@inner[..], @mutable combined[..], 0, 64, 32));
+    |hash|::digest(@combined[..96])
+}
+
+machine prefix(
+    key: @[u8; 64],
+    pad: u8,
+    message: @mutable [u8; 1024],
+    index: u64
+)
+    requires index <= 64
+    terminates by 64 - index
+{
+    transition {
+        index == 64 -> {},
+        _ -> step(key, pad, message, index)
+    }
+
+    machine step(
+        key: @[u8; 64],
+        pad: u8,
+        message: @mutable [u8; 1024],
+        index: u64
+    )
+        requires index < 64
+        terminates by 64 - index
+    {
+        message[index] = key[index] ^ pad;
+        prefix(key, pad, message, index + 1)
+    }
+}
+
+// Compute all 255 blocks once. Each block takes its prefix directly from
+// the preceding 32 bytes of the accumulated output. Truncate only in tests.
+machine expand_all(
+    salt: @[u8],
+    material: @[u8],
+    info: @[u8],
+    output: @mutable [u8; 8160]
+)
+    requires fits(salt.length, material.length, info.length)
+    crashes? Trap
+{
+    let extracted: [u8; 32] = authenticate(salt, material);
+    expand(@extracted, info, output, 1);
+}
+
+machine expand(
+    extracted: @[u8; 32],
+    info: @[u8],
+    output: @mutable [u8; 8160],
+    counter: u64
+)
+    requires info.length in InfoLength && counter > 0 && counter <= 255
+    crashes? Trap
+    terminates by 255 - counter
+{
+    mutable message: [u8; 289];
+    let start: u64 = (counter - 1) * 32;
+    let previous: u64 = match counter == 1 {
+        true -> 0,
+        false -> {
+            |hash|::check(|slice|::copy_bytes_range(@output[..], @mutable message[..], start - 32, 0, 32));
+            32
+        }
+    };
+    |hash|::check(|slice|::copy_bytes_range(info, @mutable message[..], 0, previous, info.length));
+    message[previous + info.length] = counter as u8;
+    let next: [u8; 32] = authenticate(@extracted[..], @message[..previous + info.length + 1]);
+    |hash|::check(|slice|::copy_bytes_range(@next[..], @mutable output[..], 0, start, 32));
+    transition {
+        counter == 255 -> {},
+        _ -> expand(extracted, info, output, counter + 1)
+    }
+}

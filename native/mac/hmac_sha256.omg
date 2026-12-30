@@ -88,6 +88,21 @@ machine parts(
     |sha256|::parts(@outer_pad[..], @inner[..], @empty[..], @empty[..])
 }
 
+data PadBytes [copy] {
+    inner: u8;
+    outer: u8;
+}
+
+machine pad_bytes(
+    octet: u8
+) -> PadBytes
+    ensures result.inner == (octet ^ 0x36)
+    ensures result.outer == (octet ^ 0x5c)
+    ensures (result.inner ^ result.outer) == 0x6a
+{
+    PadBytes { inner: octet ^ 0x36, outer: octet ^ 0x5c }
+}
+
 machine pads(
     key: @[u8],
     inner_pad: @mutable [u8; 64],
@@ -115,8 +130,9 @@ machine pads(
             true -> key[byte_index],
             false -> 0
         };
-        inner_pad[byte_index] = octet ^ 0x36;
-        outer_pad[byte_index] = octet ^ 0x5c;
+        let pair: PadBytes = pad_bytes(octet);
+        inner_pad[byte_index] = pair.inner;
+        outer_pad[byte_index] = pair.outer;
         pads(key, inner_pad, outer_pad, byte_index + 1)
     }
 }

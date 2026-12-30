@@ -1,6 +1,7 @@
 use {crypto_native}/hash/sha256.omg as native_hash;
 use {omega}/language/core/collections/slice.omg;
 use sha256.omg as reference;
+use authentication.omg;
 
 machine main()
     crashes? Trap
@@ -24,6 +25,7 @@ machine main()
     let streamed: |native_hash|::Digest = |native_hash|::finish(move stream);
     let full: [u8; 32] = |reference|::digest(@input[..]);
     |reference|::check(|slice|::bytes_equal(@streamed.bytes[..], @full[..]));
+    |authentication|::run(@input);
 }
 
 machine populate(
