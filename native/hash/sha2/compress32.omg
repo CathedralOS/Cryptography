@@ -1,5 +1,7 @@
 // FIPS 180-4 sections 4.1.2, 4.2.2 and 6.2.2. Only the word
 // operations wrap. All addressing and round counts use checked arithmetic.
+domain u64::InitialIndex requires self < 16;
+
 domain u64::ExpansionIndex requires self >= 16 && self < 64;
 
 const ROUND_CONSTANTS: [u32; 64] = [
@@ -41,13 +43,26 @@ machine load(
         block: @[u8],
         round_index: u64
     )
-        requires block.length == 64 && round_index < 16
+        requires block.length == 64 && round_index in InitialIndex
         terminates by 16 - round_index
     {
-        let start: u64 = round_index * 4;
-        message_schedule[round_index] = parse_word(block[start], block[start + 1], block[start + 2], block[start + 3]);
+        load_word(message_schedule, block, round_index);
         load(message_schedule, block, round_index + 1)
     }
+}
+
+// FIPS 180-4 section 5.2.1. Check both the byte offsets and the
+// destination of the store for an arbitrary initial schedule index.
+machine load_word(
+    schedule: @mutable [u32; 64],
+    block: @[u8],
+    position: u64
+)
+    requires block.length == 64 && position in InitialIndex
+    ensures embed(schedule[position]) == embed(block[position * 4]) * 16777216 + embed(block[position * 4 + 1]) * 65536 + embed(block[position * 4 + 2]) * 256 + embed(block[position * 4 + 3])
+{
+    let start: u64 = position * 4;
+    schedule[position] = parse_word(block[start], block[start + 1], block[start + 2], block[start + 3]);
 }
 
 machine parse_word(
