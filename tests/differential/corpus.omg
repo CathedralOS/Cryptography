@@ -3,6 +3,8 @@ use {crypto_openssl}/digest.omg;
 use {crypto_openssl}/mac.omg as hosted;
 use {crypto_native}/hash/sha256.omg;
 use {crypto_native}/hash/sha224.omg;
+use {crypto_native}/hash/sha512.omg;
+use {crypto_native}/hash/sha3.omg;
 use {crypto_native}/mac/hmac_sha256.omg as hmac;
 use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
 use {omega}/language/core/collections/slice.omg;
@@ -107,4 +109,50 @@ machine split(
     |sha224|::update(@mutable short, @message[at..]);
     let result224: |sha224|::Digest = |sha224|::finish(move short);
     |oracle|::check_digest("SHA224", message, @result224.bytes[..]);
+    wide(|sha512|::Variant::Sha384, "SHA384", message, at);
+    wide(|sha512|::Variant::Sha512, "SHA512", message, at);
+    wide(|sha512|::Variant::Sha512_224, "SHA512-224", message, at);
+    wide(|sha512|::Variant::Sha512_256, "SHA512-256", message, at);
+    sponge(|sha3|::Variant::Sha3_224, "SHA3-224", message, at);
+    sponge(|sha3|::Variant::Sha3_256, "SHA3-256", message, at);
+    sponge(|sha3|::Variant::Sha3_384, "SHA3-384", message, at);
+    sponge(|sha3|::Variant::Sha3_512, "SHA3-512", message, at);
+}
+
+machine sponge(
+    variant: |sha3|::Variant,
+    name: @[u8],
+    message: @[u8],
+    at: u64
+)
+    requires name.length < 16 && message.length <= 4096 && at <= message.length
+    crashes? Trap
+{
+    mutable stream: |sha3|::Stream = |sha3|::start(variant);
+    |sha3|::update(@mutable stream, @message[..at]);
+    |sha3|::update(@mutable stream, @message[at..]);
+    let result_digest: |sha3|::Digest = |sha3|::finish(move stream);
+    let n: u64 = result_digest.length;
+    mutable zero: [u8; 64];
+    |oracle|::check_digest(name, message, @result_digest.bytes[..n]);
+    |oracle|::check(|slice|::bytes_equal(@result_digest.bytes[n..], @zero[n..]));
+}
+
+machine wide(
+    variant: |sha512|::Variant,
+    name: @[u8],
+    message: @[u8],
+    at: u64
+)
+    requires name.length < 16 && message.length <= 4096 && at <= message.length
+    crashes? Trap
+{
+    mutable stream: |sha512|::Stream = |sha512|::start(variant);
+    |sha512|::update(@mutable stream, @message[..at]);
+    |sha512|::update(@mutable stream, @message[at..]);
+    let result_digest: |sha512|::Digest = |sha512|::finish(move stream);
+    let n: u64 = result_digest.length;
+    mutable zero: [u8; 64];
+    |oracle|::check_digest(name, message, @result_digest.bytes[..n]);
+    |oracle|::check(|slice|::bytes_equal(@result_digest.bytes[n..], @zero[n..]));
 }
