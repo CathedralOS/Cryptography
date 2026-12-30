@@ -1,0 +1,93 @@
+// FIPS 202 variable-output functions. Transition to a reader once.
+use {omega}/language/core/cryptography/sha3.omg as core;
+
+public data Variant [copy] {
+    case Shake128;
+    case Shake256;
+}
+
+public data Absorber [linear] {
+    sponge: |core|::Sponge;
+}
+
+public data Reader [linear] {
+    sponge: |core|::Sponge;
+}
+
+public machine start(
+    variant: Variant
+) -> Absorber
+    ensures result.sponge.rate > 0 && result.sponge.rate <= 200 && result.sponge.position == 0 && !result.sponge.squeezing
+    reaches none
+{
+    let sponge: |core|::Sponge = match variant {
+        Variant::Shake128 -> |core|::init_shake128(),
+        Variant::Shake256 -> |core|::init_shake256()
+    };
+    Absorber { sponge: move sponge }
+}
+
+public machine update(
+    stream: @mutable Absorber,
+    input: @[u8]
+)
+    requires stream.sponge.rate > 0 && stream.sponge.rate <= 200 && stream.sponge.position < stream.sponge.rate && !stream.sponge.squeezing
+    ensures stream.sponge.rate > 0 && stream.sponge.rate <= 200 && stream.sponge.position < stream.sponge.rate && !stream.sponge.squeezing
+    reaches none
+{
+    |core|::absorb(@mutable stream.sponge, input);
+}
+
+public machine finish(
+    stream: Absorber
+) -> Reader
+    requires stream.sponge.rate > 0 && stream.sponge.rate <= 200 && stream.sponge.position < stream.sponge.rate && !stream.sponge.squeezing
+    ensures result.sponge.rate > 0 && result.sponge.rate <= 200 && result.sponge.position == 0 && result.sponge.squeezing
+    reaches none
+{
+    let Absorber { sponge } = move stream;
+    mutable state: |core|::Sponge = move sponge;
+    |core|::finalize(@mutable state);
+    Reader { sponge: move state }
+}
+
+public machine read(
+    reader: @mutable Reader,
+    output: @mutable [u8]
+)
+    requires reader.sponge.rate > 0 && reader.sponge.rate <= 200 && reader.sponge.position <= reader.sponge.rate && reader.sponge.squeezing
+    ensures reader.sponge.rate > 0 && reader.sponge.rate <= 200 && reader.sponge.position <= reader.sponge.rate && reader.sponge.squeezing
+    reaches none
+{
+    |core|::squeeze(@mutable reader.sponge, output);
+}
+
+public machine discard(
+    stream: Absorber
+)
+    reaches none
+{
+    let Absorber { sponge } = move stream;
+}
+
+public machine close(
+    reader: Reader
+)
+    reaches none
+{
+    let Reader { sponge } = move reader;
+}
+
+public machine expand(
+    variant: Variant,
+    input: @[u8],
+    output: @mutable [u8]
+)
+    reaches none
+{
+    mutable stream: Absorber = start(variant);
+    update(@mutable stream, input);
+    mutable reader: Reader = finish(move stream);
+    read(@mutable reader, output);
+    close(move reader);
+}

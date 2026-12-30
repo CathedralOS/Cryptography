@@ -15,6 +15,8 @@ proof search.
 | --- | --- |
 | [SHA-256 compression](../native/hash/compression.omg) | The reduced Ch and Maj expressions equal the FIPS 180-4 Boolean definitions for all 32-bit operands. Schedule indexing, block reads and round counters stay in bounds. Word additions and left shifts wrap explicitly. |
 | [SHA-224 and SHA-256 input](../native/hash/sha256.omg) | An update adds the exact input length to the previous total. The combined input fits the 64-bit bit count. The pending count is the absolute byte position modulo 64. Padding including the marker takes 1–64 bytes and leaves exactly eight length bytes in one or two blocks. |
+| [Wide SHA-2](../native/hash/sha512.omg) | Exact byte counts, padding with room for the 16-byte length, allowed digest widths, and the 64-bit Ch and Maj identities in [compression64](../native/hash/compression64.omg). |
+| [SHA-3](../native/hash/sha3.omg) and [SHAKE](../native/hash/shake.omg) | SHA-3 rate plus twice the output width is 200 bytes. Sponge operations respect phase and cursor bounds. Linear SHAKE readers are consumed on close. |
 | [MAC comparison](../native/mac/comparison.omg) | Each XOR difference recovers the first word when XORed with the second. The OR reduction is at least each unsigned operand. A successful final decision requires both reduced inputs to be zero. |
 | [KMAC256](../native/mac/kmac256.omg) | The encoded customization bit count fits in 64 bits and uses the minimal positive byte width. Padding ends on the sponge rate boundary, adding less than one block. |
 | [HKDF](../native/kdf/hkdf_sha256.omg) | The accepted output length is exactly 1–8160. The block index stays below 255, the one-based counter fits in a byte and the returned end offset equals the output length. Writes are bounded. |
@@ -49,9 +51,12 @@ failed the end-offset proof. Both mutations were reverted.
   4095, 4096, 4097, 8193 and 16385.
 * The [seeded corpus](../tests/differential/corpus.omg) spans every
   supported hosted HMAC message length (0–4096), every key width (1–512)
-  and HKDF output lengths 1–64. It compares split SHA-224 and SHA-256, HMAC and HKDF with
+  and HKDF output lengths 1–64. It compares split SHA-2 and SHA-3 digests, HMAC and HKDF with
   OpenSSL and checks that both MAC verifiers reject a one-bit change.
   All generated data is deterministic and public.
+* [Streaming vectors](../tests/native/stream.omg) include SHA-512/t and
+  multi-block SHAKE. The SHAKE fixtures hash 512 bytes of OpenSSL output
+  with SHA-256. Reads cross both the 136-byte and the 168-byte rate boundary.
 * [Hosted vectors](../tests/digests/) check all declared digest bytes,
   zero tails, the RFC 6455 example and staging boundaries.
   [Authentication tests](../tests/authentication/) cover protocol HMACs,

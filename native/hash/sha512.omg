@@ -1,0 +1,219 @@
+// FIPS 180-4 sections 5.3.4–5.3.6 and 6.4–6.7. Distinct initial
+// values are mandatory even for variants with matching output widths.
+use hash/compression64.omg;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/collections/slice.omg;
+use {omega}/language/core/numeric/integer.omg as int_ops;
+
+public data Variant [copy] {
+    case Sha384;
+    case Sha512;
+    case Sha512_224;
+    case Sha512_256;
+}
+
+public data Stream [linear] {
+    variant: Variant;
+    h: [u64; 8];
+    tail: [u8; 128];
+    total: u64;
+}
+
+public data Digest [copy] {
+    bytes: [u8; 64];
+    length: u64;
+}
+
+public machine start(
+    variant: Variant
+) -> Stream
+    ensures result.total == 0
+    reaches none
+{
+    let words: [u64; 8] = match variant {
+        Variant::Sha384 ->
+            [
+                0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939, 0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7,
+                0x47b5481dbefa4fa4
+            ],
+        Variant::Sha512 ->
+            [
+                0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b,
+                0x5be0cd19137e2179
+            ],
+        Variant::Sha512_224 ->
+            [
+                0x8c3d37c819544da2, 0x73e1996689dcd4d6, 0x1dfab7ae32ff9c82, 0x679dd514582f9fcf, 0x0f6d2b697bd44da8, 0x77e36f7304c48942, 0x3f9d85a86a1d36c8,
+                0x1112e6ad91d692a1
+            ],
+        Variant::Sha512_256 ->
+            [
+                0x22312194fc2bf72c, 0x9f555fa3c84c64c2, 0x2393b86b6f53b151, 0x963877195940eabd, 0x96283ee2a88effe3, 0xbe5e1e2553863992, 0x2b0199fc2c85b8aa,
+                0x0eb72ddc81c52ca2
+            ]
+    };
+    Stream { variant: variant, h: words, total: 0, .. }
+}
+
+public machine update(
+    stream: @mutable Stream,
+    input: @[u8]
+)
+    requires input.length <= 0xffffffffffffffffu64 - stream.total
+    ensures stream.total == old(stream.total) + input.length
+    reaches none
+{
+    let base: u64 = stream.total;
+    stream.total = feed(@mutable stream.h, @mutable stream.tail, base, input, 0);
+}
+
+machine feed(
+    h: @mutable [u64; 8],
+    tail: @mutable [u8; 128],
+    base: u64,
+    input: @[u8],
+    at: u64
+) -> u64
+    requires at <= input.length && input.length <= 0xffffffffffffffffu64 - base
+    ensures result == base + input.length
+    terminates by input.length - at
+{
+    let used: u64 = (base + at) % 128;
+    transition {
+        used == 0 && input.length - at >= 128 -> block(h, tail, base, input, at),
+        at < input.length -> byte(h, tail, base, used, input, at),
+        _ -> base + at
+    }
+
+    machine block(
+        h: @mutable [u64; 8],
+        tail: @mutable [u8; 128],
+        base: u64,
+        input: @[u8],
+        at: u64
+    ) -> u64
+        requires at <= input.length && input.length <= 0xffffffffffffffffu64 - base && input.length - at >= 128
+        ensures result == base + input.length
+        terminates by input.length - at
+    {
+        |compression64|::compress(h, @input[at..at + 128]);
+        feed(h, tail, base, input, at + 128)
+    }
+
+    machine byte(
+        h: @mutable [u64; 8],
+        tail: @mutable [u8; 128],
+        base: u64,
+        used: u64,
+        input: @[u8],
+        at: u64
+    ) -> u64
+        requires used < 128 && at < input.length && input.length <= 0xffffffffffffffffu64 - base
+        ensures result == base + input.length
+        terminates by input.length - at
+    {
+        tail[used] = input[at];
+        match used == 127 {
+            true -> {
+                |compression64|::compress(h, @tail[..]);
+            },
+            false -> {}
+        };
+        feed(h, tail, base, input, at + 1)
+    }
+}
+
+machine padding_bytes(
+    used: u64
+) -> u64
+    requires used < 128
+    ensures result >= 1 && result <= 128
+    ensures used + result + 16 == 128 || used + result + 16 == 256
+{
+    transition {
+        used < 112 -> 112 - used,
+        _ -> 240 - used
+    }
+}
+
+public machine finish(
+    stream: Stream
+) -> Digest
+    ensures result.length == 28 || result.length == 32 || result.length == 48 || result.length == 64
+    reaches none
+{
+    let Stream { variant, h, tail, total } = move stream;
+    mutable words: [u64; 8] = h;
+    mutable last: [u8; 128] = tail;
+    let used: u64 = total % 128;
+    last[used] = 0x80;
+    |slice|::fill_bytes(@mutable last[used + 1..], 0);
+    match used + padding_bytes(used) > 128 {
+        true -> {
+            |compression64|::compress(@mutable words, @last[..]);
+            |slice|::fill_bytes(@mutable last[..112], 0);
+        },
+        false -> {}
+    };
+    // Encode the u64 byte count as a 128-bit, big-endian bit count.
+    |bytes|::store_u64_le(@mutable last[..], 112, |int_ops|::swap_bytes_u64(total >> 61));
+    |bytes|::store_u64_le(@mutable last[..], 120, |int_ops|::swap_bytes_u64(total <<% 3));
+    |compression64|::compress(@mutable words, @last[..]);
+    mutable output: Digest;
+    encode(@words, @mutable output.bytes, 0);
+    let length: u64 = match variant {
+        Variant::Sha384 -> 48,
+        Variant::Sha512 -> 64,
+        Variant::Sha512_224 -> 28,
+        Variant::Sha512_256 -> 32
+    };
+    |slice|::fill_bytes(@mutable output.bytes[length..], 0);
+    output.length = length;
+    output
+}
+
+machine encode(
+    h: @[u64; 8],
+    out: @mutable [u8; 64],
+    i: u64
+)
+    requires i <= 8
+    terminates by 8 - i
+{
+    transition {
+        i < 8 -> word(h, out, i),
+        _ -> {}
+    }
+
+    machine word(
+        h: @[u64; 8],
+        out: @mutable [u8; 64],
+        i: u64
+    )
+        requires i < 8
+        terminates by 8 - i
+    {
+        |bytes|::store_u64_le(@mutable out[..], i * 8, |int_ops|::swap_bytes_u64(h[i]));
+        encode(h, out, i + 1)
+    }
+}
+
+public machine discard(
+    stream: Stream
+)
+    reaches none
+{
+    let Stream { variant, h, tail, total } = move stream;
+}
+
+public machine hash(
+    variant: Variant,
+    input: @[u8]
+) -> Digest
+    ensures result.length == 28 || result.length == 32 || result.length == 48 || result.length == 64
+    reaches none
+{
+    mutable stream: Stream = start(variant);
+    update(@mutable stream, input);
+    finish(move stream)
+}

@@ -6,7 +6,7 @@ the consumer's build plan. Both are tested on Linux x86-64.
 | Package path | Import root | Authority | Operations |
 | --- | --- | --- | --- |
 | [openssl](openssl/) | `{crypto_openssl}` | `ForeignCodeExecution` | OpenSSL 3 SHA-256, SHA-384, SHA-512, WebSocket challenge, HMAC and STUN/TURN credentials |
-| [native](native/) | `{crypto_native}` | `reaches none` | SHA-224, SHA-256, HMAC-SHA-256, HKDF-SHA-256 and KMAC256 |
+| [native](native/) | `{crypto_native}` | `reaches none` | SHA-2, SHA-3, SHAKE, HMAC-SHA-256, HKDF-SHA-256 and KMAC256 |
 
 Use a maintained provider on hosted systems. A provider error must end the
 operation. No package automatically switches implementations. The new native
@@ -25,6 +25,9 @@ The caller must establish the input bounds in each machine's `requires` clause.
 | --- | --- | --- |
 | [hash/sha224.omg](native/hash/sha224.omg) | `hash(input)` | Typed 28-byte digest |
 | [hash/sha256.omg](native/hash/sha256.omg) | `hash(input)`, `digest(input)` | Typed digest or 32 raw bytes |
+| [hash/sha512.omg](native/hash/sha512.omg) | `hash(variant, input)` | SHA-384, SHA-512, SHA-512/224 or SHA-512/256 |
+| [hash/sha3.omg](native/hash/sha3.omg) | `hash(variant, input)` | SHA3-224, SHA3-256, SHA3-384 or SHA3-512 |
+| [hash/shake.omg](native/hash/shake.omg) | `expand(variant, input, output)` | SHAKE128 or SHAKE256, filling the caller's slice |
 | [mac/hmac_sha256.omg](native/mac/hmac_sha256.omg) | `authenticate(key, message)`, `verify(key, message, tag)` | 32-byte tag or a Boolean |
 | [mac/kmac256.omg](native/mac/kmac256.omg) | `authenticate(key, message, customization)`, `verify(key, message, customization, tag)` | 64-byte tag or a Boolean, with a 32-byte key |
 | [kdf/hkdf_sha256.omg](native/kdf/hkdf_sha256.omg) | `derive(salt, ikm, info, output)` | Fills a mutable slice of 1–8160 bytes. Other lengths return false and leave the destination untouched. |
@@ -69,6 +72,19 @@ are valid. The sum of all slice lengths must be at most 2⁶¹ − 1 bytes.
 Use the state as issued. Never load chaining words or counters from untrusted
 storage. Discard consumes the handle without promising memory erasure.
 See [the streaming consumer](tests/native/stream.omg).
+
+### Wider digests and extendable output
+
+`sha512` and `sha3` take a module-specific `Variant` at `start` and support
+the same update, finish and discard sequence. The exposed digest is
+`bytes[..length]` with a zero tail. SHA-512/224 and SHA-512/256 use distinct
+initial values, so taking a prefix of SHA-512 gives a different result.
+The wide SHA-2 stream counts up to 2⁶⁴ − 1 bytes and writes a 128-bit bit count.
+
+For SHAKE use `start` and `update` on an `Absorber`. Consume it with
+`finish` to obtain a `Reader`. Repeated `read` calls continue the output
+stream. Consume the reader with `close`. Longer outputs share the shorter
+output as a prefix. Agree on an output length and purpose in the protocol.
 
 ## Hosted digests
 

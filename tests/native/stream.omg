@@ -1,5 +1,8 @@
 use {crypto_native}/hash/sha256.omg;
 use {crypto_native}/hash/sha224.omg;
+use {crypto_native}/hash/sha512.omg;
+use {crypto_native}/hash/sha3.omg;
+use {crypto_native}/hash/shake.omg;
 use {omega}/language/core/collections/slice.omg;
 
 machine run()
@@ -25,6 +28,75 @@ machine run()
     check(|slice|::bytes_equal(@streamed.bytes[..], @direct.bytes[..]));
     |sha224|::discard(|sha224|::start());
     |sha256|::discard(|sha256|::start());
+    wide();
+    sponge();
+}
+
+machine wide()
+    crashes? Trap
+{
+    // SHA-512/t uses distinct initial words, not SHA-512 truncated by the caller.
+    let short: [u8; 28] = [
+        0x46, 0x34, 0x27, 0x0f, 0x70, 0x7b, 0x6a, 0x54, 0xda, 0xae, 0x75, 0x30, 0x46, 0x08, 0x42, 0xe2, 0x0e, 0x37, 0xed, 0x26, 0x5c, 0xee, 0xe9, 0xa4, 0x3e,
+        0x89, 0x24, 0xaa
+    ];
+    let long: [u8; 32] = [
+        0x53, 0x04, 0x8e, 0x26, 0x81, 0x94, 0x1e, 0xf9, 0x9b, 0x2e, 0x29, 0xb7, 0x6b, 0x4c, 0x7d, 0xab, 0xe4, 0xc2, 0xd0, 0xc6, 0x34, 0xfc, 0x6d, 0x46, 0xe0,
+        0xe2, 0xf1, 0x31, 0x07, 0xe7, 0xaf, 0x23
+    ];
+    let a: |sha512|::Digest = |sha512|::hash(|sha512|::Variant::Sha512_224, "abc");
+    let b: |sha512|::Digest = |sha512|::hash(|sha512|::Variant::Sha512_256, "abc");
+    check(a.length == 28 && |slice|::bytes_equal(@a.bytes[..28], @short[..]));
+    check(b.length == 32 && |slice|::bytes_equal(@b.bytes[..32], @long[..]));
+    |sha512|::discard(|sha512|::start(|sha512|::Variant::Sha384));
+}
+
+machine sponge()
+    crashes? Trap
+{
+    let expected: [u8; 28] = [
+        0xe6, 0x42, 0x82, 0x4c, 0x3f, 0x8c, 0xf2, 0x4a, 0xd0, 0x92, 0x34, 0xee, 0x7d, 0x3c, 0x76, 0x6f, 0xc9, 0xa3, 0xa5, 0x16, 0x8d, 0x0c, 0x94, 0xad, 0x73,
+        0xb4, 0x6f, 0xdf
+    ];
+    let a: |sha3|::Digest = |sha3|::hash(|sha3|::Variant::Sha3_224, "abc");
+    check(a.length == 28 && |slice|::bytes_equal(@a.bytes[..28], @expected[..]));
+    |sha3|::discard(|sha3|::start(|sha3|::Variant::Sha3_384));
+    // SHA-256 of the 512-byte OpenSSL XOF outputs for "abc".
+    let x128: [u8; 32] = [
+        0xb0, 0x48, 0x36, 0x18, 0x27, 0xdd, 0x6b, 0xc0, 0x95, 0xce, 0x32, 0x5c, 0x31, 0xb4, 0x03, 0xa9, 0x8d, 0xf3, 0xe7, 0x99, 0xd8, 0x2f, 0x43, 0x1e, 0x0c,
+        0x5f, 0x07, 0xd2, 0xdb, 0x35, 0xdd, 0x03
+    ];
+    let x256: [u8; 32] = [
+        0xe9, 0x38, 0xaf, 0x9e, 0x5d, 0xa2, 0xf1, 0x8d, 0x6e, 0xe5, 0x72, 0x0f, 0x7a, 0x7e, 0xee, 0x74, 0xf1, 0x87, 0x31, 0xe8, 0xca, 0x95, 0x30, 0xeb, 0x01,
+        0x42, 0x10, 0xc8, 0xa2, 0xe2, 0xcb, 0x16
+    ];
+    xof(|shake|::Variant::Shake128, @x128);
+    xof(|shake|::Variant::Shake256, @x256);
+}
+
+machine xof(
+    variant: |shake|::Variant,
+    expected: @[u8; 32]
+)
+    crashes? Trap
+{
+    mutable direct: [u8; 512];
+    |shake|::expand(variant, "abc", @mutable direct[..]);
+    let hash: [u8; 32] = |sha256|::digest(@direct[..]);
+    check(|slice|::bytes_equal(@hash[..], @expected[..]));
+    mutable input: |shake|::Absorber = |shake|::start(variant);
+    |shake|::update(@mutable input, "a");
+    |shake|::update(@mutable input, "bc");
+    mutable reader: |shake|::Reader = |shake|::finish(move input);
+    mutable streamed: [u8; 512];
+    |shake|::read(@mutable reader, @mutable streamed[..136]);
+    |shake|::read(@mutable reader, @mutable streamed[..0]);
+    |shake|::read(@mutable reader, @mutable streamed[136..168]);
+    |shake|::read(@mutable reader, @mutable streamed[168..169]);
+    |shake|::read(@mutable reader, @mutable streamed[169..]);
+    |shake|::close(move reader);
+    check(|slice|::bytes_equal(@direct[..], @streamed[..]));
+    |shake|::discard(|shake|::start(variant));
 }
 
 machine check(
