@@ -20,6 +20,7 @@ public let has_width(variant: Variant, length: u64): |proof|::Strict<0> = ((vari
 
 public data Stream [linear] {
     variant: Variant;
+    // Preserve the original public field name for existing consumers.
     h: [u64; 8];
     tail: [u8; 128];
     total: u64;
@@ -79,76 +80,76 @@ public machine update(
     ensures (stream.variant in Variant::Sha512) == (old(stream.variant) in Variant::Sha512)
     reaches none
 {
-    let base: u64 = stream.total;
-    stream.total = feed(@mutable stream.h, @mutable stream.tail, base, input, 0);
+    let prior_bytes: u64 = stream.total;
+    stream.total = feed(@mutable stream.h, @mutable stream.tail, prior_bytes, input, 0);
 }
 
 machine feed(
-    h: @mutable [u64; 8],
+    chaining_words: @mutable [u64; 8],
     tail: @mutable [u8; 128],
-    base: u64,
+    prior_bytes: u64,
     input: @[u8],
-    at: u64
+    offset: u64
 ) -> u64
-    requires at <= input.length && input.length <= 0xffffffffffffffffu64 - base
-    ensures result == base + input.length
-    terminates by input.length - at
+    requires offset <= input.length && input.length <= 0xffffffffffffffffu64 - prior_bytes
+    ensures result == prior_bytes + input.length
+    terminates by input.length - offset
 {
-    let used: u64 = (base + at) % 128;
+    let pending_bytes: u64 = (prior_bytes + offset) % 128;
     transition {
-        used == 0 && input.length - at >= 128 -> block(h, tail, base, input, at),
-        at < input.length -> byte(h, tail, base, used, input, at),
-        _ -> base + at
+        pending_bytes == 0 && input.length - offset >= 128 -> block(chaining_words, tail, prior_bytes, input, offset),
+        offset < input.length -> byte(chaining_words, tail, prior_bytes, pending_bytes, input, offset),
+        _ -> prior_bytes + offset
     }
 
     machine block(
-        h: @mutable [u64; 8],
+        chaining_words: @mutable [u64; 8],
         tail: @mutable [u8; 128],
-        base: u64,
+        prior_bytes: u64,
         input: @[u8],
-        at: u64
+        offset: u64
     ) -> u64
-        requires at <= input.length && input.length <= 0xffffffffffffffffu64 - base && input.length - at >= 128
-        ensures result == base + input.length
-        terminates by input.length - at
+        requires offset <= input.length && input.length <= 0xffffffffffffffffu64 - prior_bytes && input.length - offset >= 128
+        ensures result == prior_bytes + input.length
+        terminates by input.length - offset
     {
-        |compression64|::compress(h, @input[at..at + 128]);
-        feed(h, tail, base, input, at + 128)
+        |compression64|::compress(chaining_words, @input[offset..offset + 128]);
+        feed(chaining_words, tail, prior_bytes, input, offset + 128)
     }
 
     machine byte(
-        h: @mutable [u64; 8],
+        chaining_words: @mutable [u64; 8],
         tail: @mutable [u8; 128],
-        base: u64,
-        used: u64,
+        prior_bytes: u64,
+        pending_bytes: u64,
         input: @[u8],
-        at: u64
+        offset: u64
     ) -> u64
-        requires used < 128 && at < input.length && input.length <= 0xffffffffffffffffu64 - base
-        ensures result == base + input.length
-        terminates by input.length - at
+        requires pending_bytes < 128 && offset < input.length && input.length <= 0xffffffffffffffffu64 - prior_bytes
+        ensures result == prior_bytes + input.length
+        terminates by input.length - offset
     {
-        tail[used] = input[at];
-        match used == 127 {
+        tail[pending_bytes] = input[offset];
+        match pending_bytes == 127 {
             true -> {
-                |compression64|::compress(h, @tail[..]);
+                |compression64|::compress(chaining_words, @tail[..]);
             },
             false -> {}
         };
-        feed(h, tail, base, input, at + 1)
+        feed(chaining_words, tail, prior_bytes, input, offset + 1)
     }
 }
 
 machine padding_bytes(
-    used: u64
+    pending_bytes: u64
 ) -> u64
-    requires used < 128
+    requires pending_bytes < 128
     ensures result >= 1 && result <= 128
-    ensures used + result + 16 == 128 || used + result + 16 == 256
+    ensures pending_bytes + result + 16 == 128 || pending_bytes + result + 16 == 256
 {
     transition {
-        used < 112 -> 112 - used,
-        _ -> 240 - used
+        pending_bytes < 112 -> 112 - pending_bytes,
+        _ -> 240 - pending_bytes
     }
 }
 
@@ -180,13 +181,13 @@ public machine finish(
     ensures has_width(stream.variant, result.length)
     reaches none
 {
-    let Stream { variant, h, tail, total } = move stream;
-    mutable words: [u64; 8] = h;
+    let Stream { variant, h as chaining_words, tail, total } = move stream;
+    mutable words: [u64; 8] = chaining_words;
     mutable last: [u8; 128] = tail;
-    let used: u64 = total % 128;
-    last[used] = 0x80;
-    |slice|::fill_bytes(@mutable last[used + 1..], 0);
-    match used + padding_bytes(used) > 128 {
+    let pending_bytes: u64 = total % 128;
+    last[pending_bytes] = 0x80;
+    |slice|::fill_bytes(@mutable last[pending_bytes + 1..], 0);
+    match pending_bytes + padding_bytes(pending_bytes) > 128 {
         true -> {
             |compression64|::compress(@mutable words, @last[..]);
             |slice|::fill_bytes(@mutable last[..112], 0);
@@ -211,28 +212,28 @@ public machine finish(
 }
 
 machine encode(
-    h: @[u64; 8],
-    out: @mutable [u8; 64],
-    i: u64
+    chaining_words: @[u64; 8],
+    destination: @mutable [u8; 64],
+    word_index: u64
 )
-    requires i <= 8
-    terminates by 8 - i
+    requires word_index <= 8
+    terminates by 8 - word_index
 {
     transition {
-        i < 8 -> word(h, out, i),
+        word_index < 8 -> word(chaining_words, destination, word_index),
         _ -> {}
     }
 
     machine word(
-        h: @[u64; 8],
-        out: @mutable [u8; 64],
-        i: u64
+        chaining_words: @[u64; 8],
+        destination: @mutable [u8; 64],
+        word_index: u64
     )
-        requires i < 8
-        terminates by 8 - i
+        requires word_index < 8
+        terminates by 8 - word_index
     {
-        |bytes|::store_u64_le(@mutable out[..], i * 8, |int_ops|::swap_bytes_u64(h[i]));
-        encode(h, out, i + 1)
+        |bytes|::store_u64_le(@mutable destination[..], word_index * 8, |int_ops|::swap_bytes_u64(chaining_words[word_index]));
+        encode(chaining_words, destination, word_index + 1)
     }
 }
 
@@ -241,7 +242,7 @@ public machine discard(
 )
     reaches none
 {
-    let Stream { variant, h, tail, total } = move stream;
+    let Stream { variant, h as chaining_words, tail, total } = move stream;
 }
 
 public machine hash(

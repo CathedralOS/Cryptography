@@ -11,88 +11,88 @@ public const MAX_INFO: u64 = 2305843009213693854;
 // HMAC pads. Empty info is also permitted.
 public machine derive(
     salt: @[u8],
-    ikm: @[u8],
+    input_key_material: @[u8],
     info: @[u8],
     output: @mutable [u8]
 ) -> bool8
-    requires salt.length <= |sha256|::MAX_BYTES && ikm.length <= |hmac|::MAX_MESSAGE && info.length <= MAX_INFO
+    requires salt.length <= |sha256|::MAX_BYTES && input_key_material.length <= |hmac|::MAX_MESSAGE && info.length <= MAX_INFO
     ensures result == (output.length > 0 && output.length <= MAX_OUTPUT)
     reaches none
 {
     transition {
-        output.length > 0 && output.length <= MAX_OUTPUT -> extract(salt, ikm, info, output),
+        output.length > 0 && output.length <= MAX_OUTPUT -> extract(salt, input_key_material, info, output),
         _ -> false
     }
 }
 
 machine extract(
     salt: @[u8],
-    ikm: @[u8],
+    input_key_material: @[u8],
     info: @[u8],
     output: @mutable [u8]
 ) -> bool8
-    requires salt.length <= |sha256|::MAX_BYTES && ikm.length <= |hmac|::MAX_MESSAGE && info.length <= MAX_INFO
+    requires salt.length <= |sha256|::MAX_BYTES && input_key_material.length <= |hmac|::MAX_MESSAGE && info.length <= MAX_INFO
     requires output.length > 0 && output.length <= MAX_OUTPUT
     ensures result
 {
-    let prk: [u8; 32] = |hmac|::authenticate(salt, ikm);
+    let extracted_key: [u8; 32] = |hmac|::authenticate(salt, input_key_material);
     mutable empty: [u8; 32];
-    let written: u64 = expand(@prk, info, output, 0, empty);
+    let written: u64 = expand(@extracted_key, info, output, 0, empty);
     written == output.length
 }
 
 machine expand(
-    prk: @[u8; 32],
+    extracted_key: @[u8; 32],
     info: @[u8],
     output: @mutable [u8],
-    index: u64,
+    block_index: u64,
     previous: [u8; 32]
 ) -> u64
     requires info.length <= MAX_INFO && output.length <= MAX_OUTPUT
-    requires index < 255 && index * 32 < output.length
+    requires block_index < 255 && block_index * 32 < output.length
     ensures result == output.length
-    terminates by 255 - index
+    terminates by 255 - block_index
 {
-    let at: u64 = index * 32;
-    let prefix: u64 = match index == 0 {
+    let offset: u64 = block_index * 32;
+    let previous_bytes: u64 = match block_index == 0 {
         true -> 0,
         false -> 32
     };
-    let suffix: [u8; 1] = [(index + 1) as u8];
-    let block: [u8; 32] = |hmac|::parts(@prk[..], @previous[..prefix], info, @suffix[..]);
-    let end: u64 = match output.length - at > 32 {
-        true -> at + 32,
+    let counter: [u8; 1] = [(block_index + 1) as u8];
+    let block: [u8; 32] = |hmac|::parts(@extracted_key[..], @previous[..previous_bytes], info, @counter[..]);
+    let block_end: u64 = match output.length - offset > 32 {
+        true -> offset + 32,
         false -> output.length
     };
-    emit(@block, @mutable output[at..end], 0);
+    emit(@block, @mutable output[offset..block_end], 0);
     transition {
-        index < 254 && (index + 1) * 32 < output.length -> expand(prk, info, output, index + 1, block),
-        _ -> end
+        block_index < 254 && (block_index + 1) * 32 < output.length -> expand(extracted_key, info, output, block_index + 1, block),
+        _ -> block_end
     }
 }
 
 machine emit(
     block: @[u8; 32],
     destination: @mutable [u8],
-    i: u64
+    byte_index: u64
 )
-    requires destination.length <= 32 && i <= destination.length
-    terminates by destination.length - i
+    requires destination.length <= 32 && byte_index <= destination.length
+    terminates by destination.length - byte_index
 {
     transition {
-        i < destination.length -> step(block, destination, i),
+        byte_index < destination.length -> step(block, destination, byte_index),
         _ -> {}
     }
 
     machine step(
         block: @[u8; 32],
         destination: @mutable [u8],
-        i: u64
+        byte_index: u64
     )
-        requires destination.length <= 32 && i < destination.length
-        terminates by destination.length - i
+        requires destination.length <= 32 && byte_index < destination.length
+        terminates by destination.length - byte_index
     {
-        destination[i] = block[i];
-        emit(block, destination, i + 1)
+        destination[byte_index] = block[byte_index];
+        emit(block, destination, byte_index + 1)
     }
 }

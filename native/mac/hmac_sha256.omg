@@ -70,51 +70,51 @@ machine parts(
     requires embed(first.length) + embed(second.length) + embed(third.length) <= 2305843009213693887
     reaches none
 {
-    mutable ipad: [u8; 64];
-    mutable opad: [u8; 64];
+    mutable inner_pad: [u8; 64];
+    mutable outer_pad: [u8; 64];
     match key.length > 64 {
         true -> {
             let reduced: [u8; 32] = |sha256|::digest(key);
-            pads(@reduced[..], @mutable ipad, @mutable opad, 0);
+            pads(@reduced[..], @mutable inner_pad, @mutable outer_pad, 0);
         },
         false -> {
-            pads(key, @mutable ipad, @mutable opad, 0);
+            pads(key, @mutable inner_pad, @mutable outer_pad, 0);
         }
     };
-    let inner: [u8; 32] = |sha256|::parts(@ipad[..], first, second, third);
+    let inner: [u8; 32] = |sha256|::parts(@inner_pad[..], first, second, third);
     let empty: [u8; 0] = [];
-    |sha256|::parts(@opad[..], @inner[..], @empty[..], @empty[..])
+    |sha256|::parts(@outer_pad[..], @inner[..], @empty[..], @empty[..])
 }
 
 machine pads(
     key: @[u8],
-    ipad: @mutable [u8; 64],
-    opad: @mutable [u8; 64],
-    i: u64
+    inner_pad: @mutable [u8; 64],
+    outer_pad: @mutable [u8; 64],
+    byte_index: u64
 )
-    requires key.length <= 64 && i <= 64
-    terminates by 64 - i
+    requires key.length <= 64 && byte_index <= 64
+    terminates by 64 - byte_index
 {
     transition {
-        i < 64 -> step(key, ipad, opad, i),
+        byte_index < 64 -> step(key, inner_pad, outer_pad, byte_index),
         _ -> {}
     }
 
     machine step(
         key: @[u8],
-        ipad: @mutable [u8; 64],
-        opad: @mutable [u8; 64],
-        i: u64
+        inner_pad: @mutable [u8; 64],
+        outer_pad: @mutable [u8; 64],
+        byte_index: u64
     )
-        requires key.length <= 64 && i < 64
-        terminates by 64 - i
+        requires key.length <= 64 && byte_index < 64
+        terminates by 64 - byte_index
     {
-        let octet: u8 = match i < key.length {
-            true -> key[i],
+        let octet: u8 = match byte_index < key.length {
+            true -> key[byte_index],
             false -> 0
         };
-        ipad[i] = octet ^ 0x36;
-        opad[i] = octet ^ 0x5c;
-        pads(key, ipad, opad, i + 1)
+        inner_pad[byte_index] = octet ^ 0x36;
+        outer_pad[byte_index] = octet ^ 0x5c;
+        pads(key, inner_pad, outer_pad, byte_index + 1)
     }
 }

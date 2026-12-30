@@ -10,7 +10,7 @@ Cipher satisfies |cipher|::Provider {
     }
 
     machine release(
-        ctx: u64
+        context: u64
     ) {
     }
 
@@ -25,12 +25,12 @@ Cipher satisfies |cipher|::Provider {
     }
 
     machine init(
-        ctx: u64,
+        context: u64,
         algorithm: u64,
         engine: u64,
         key: @[u8; 32],
         nonce: @[u8; 12],
-        enc: i32
+        encrypt: i32
     ) -> i32 {
         transition algorithm == 1 {
             true -> 1,
@@ -39,13 +39,13 @@ Cipher satisfies |cipher|::Provider {
     }
 
     machine aad(
-        ctx: u64,
+        context: u64,
         null_output: u64,
         written: @mutable i32,
         input: @[u8; 4096],
-        n: i32
+        length: i32
     ) -> i32 {
-        match ctx {
+        match context {
             11 -> {
                 $written = 0;
             },
@@ -57,59 +57,59 @@ Cipher satisfies |cipher|::Provider {
                 $written = 4097;
             },
             _ -> {
-                $written = n;
+                $written = length;
             }
         };
-        transition ctx == 2 {
+        transition context == 2 {
             true -> 0,
             false -> 1
         }
     }
 
     machine update(
-        ctx: u64,
+        context: u64,
         output: @mutable [u8; 4096],
         written: @mutable i32,
         input: @[u8; 4096],
-        n: i32
+        length: i32
     ) -> i32 {
         |slice|::fill_bytes(@mutable output[..], 0xa5);
         $written = match {
-            ctx == 4 -> 0,
-            ctx == 5 -> 4097,
-            ctx == 6 -> -1,
-            _ -> n
+            context == 4 -> 0,
+            context == 5 -> 4097,
+            context == 6 -> -1,
+            _ -> length
         };
-        transition ctx == 3 {
+        transition context == 3 {
             true -> 0,
             false -> 1
         }
     }
 
     machine tag(
-        ctx: u64,
+        context: u64,
         command: i32,
         size: i32,
         bytes: @mutable [u8; 16]
     ) -> i32 {
         |slice|::fill_bytes(@mutable bytes[..], 0xa5);
-        transition ctx == 1 || ctx == 7 {
+        transition context == 1 || context == 7 {
             true -> 0,
             false -> 1
         }
     }
 
     machine finish(
-        ctx: u64,
+        context: u64,
         scratch: @mutable [u8; 16],
         written: @mutable i32
     ) -> i32 {
         |slice|::fill_bytes(@mutable scratch[..], 0xa5);
-        $written = match ctx == 8 {
+        $written = match context == 8 {
             true -> 1,
             false -> 0
         };
-        transition ctx == 9 {
+        transition context == 9 {
             true -> 0,
             false -> 1
         }
@@ -117,14 +117,14 @@ Cipher satisfies |cipher|::Provider {
 
     machine wipe_final(
         bytes: @mutable [u8; 16],
-        n: u64
+        length: u64
     ) {
         |slice|::fill_bytes(@mutable bytes[..], 0);
     }
 
     machine generate(
         bytes: @mutable [u8; 32],
-        n: i32
+        length: i32
     ) -> i32 {
         // An explicit sentinel selects successful generation for the
         // managed-sender fault test. The synthetic GET_TAG still fails.
@@ -138,7 +138,7 @@ Cipher satisfies |cipher|::Provider {
 
     machine wipe_key(
         bytes: @mutable [u8; 32],
-        n: u64
+        length: u64
     ) {
         |slice|::fill_bytes(@mutable bytes[..], 0);
     }

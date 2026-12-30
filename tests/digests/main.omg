@@ -58,14 +58,15 @@ machine main()
 }
 
 machine check(
-    d: |digest|::Digest,
+    digest_value: |digest|::Digest,
     expected: @[u8]
 )
     crashes? Trap
 {
-    let n: u64 = d.length as u64;
+    let output_length: u64 = digest_value.length as u64;
     mutable zeros: [u8; 64];
-    let valid: bool8 = n == expected.length && n <= 64 && |slice|::bytes_equal(@d.bytes[..n], expected) && |slice|::bytes_equal(@d.bytes[n..], @zeros[n..]);
+    let valid: bool8 = output_length == expected.length && output_length <= 64 && |slice|::bytes_equal(@digest_value.bytes[..output_length], expected)
+        && |slice|::bytes_equal(@digest_value.bytes[output_length..], @zeros[output_length..]);
     match valid {
         true -> {},
         false -> fail()

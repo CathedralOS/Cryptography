@@ -3,7 +3,7 @@
 use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {omega}/language/core/numeric/integer.omg as int_ops;
 
-const K: [u32; 64] = [
+const ROUND_CONSTANTS: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74,
     0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d,
     0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e,
@@ -12,158 +12,187 @@ const K: [u32; 64] = [
 ];
 
 machine compress(
-    h: @mutable [u32; 8],
+    state: @mutable [u32; 8],
     block: @[u8]
 )
     requires block.length == 64
     reaches none
 {
-    mutable w: [u32; 64];
-    load(@mutable w, block, 0);
-    expand(@mutable w, 16);
-    rounds(h, @w, @K, 0, h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+    mutable message_schedule: [u32; 64];
+    load(@mutable message_schedule, block, 0);
+    expand(@mutable message_schedule, 16);
+    rounds(state, @message_schedule, @ROUND_CONSTANTS, 0, state[0], state[1], state[2], state[3], state[4], state[5], state[6], state[7]);
 }
 
 machine load(
-    w: @mutable [u32; 64],
+    message_schedule: @mutable [u32; 64],
     block: @[u8],
-    i: u64
+    round_index: u64
 )
-    requires block.length == 64 && i <= 16
-    terminates by 16 - i
+    requires block.length == 64 && round_index <= 16
+    terminates by 16 - round_index
 {
     transition {
-        i < 16 -> word(w, block, i),
+        round_index < 16 -> word(message_schedule, block, round_index),
         _ -> {}
     }
 
     machine word(
-        w: @mutable [u32; 64],
+        message_schedule: @mutable [u32; 64],
         block: @[u8],
-        i: u64
+        round_index: u64
     )
-        requires block.length == 64 && i < 16
-        terminates by 16 - i
+        requires block.length == 64 && round_index < 16
+        terminates by 16 - round_index
     {
-        w[i] = |int_ops|::swap_bytes_u32(|bytes|::load_u32_le(block, i * 4));
-        load(w, block, i + 1)
+        message_schedule[round_index] = |int_ops|::swap_bytes_u32(|bytes|::load_u32_le(block, round_index * 4));
+        load(message_schedule, block, round_index + 1)
     }
 }
 
 machine expand(
-    w: @mutable [u32; 64],
-    i: u64
+    message_schedule: @mutable [u32; 64],
+    round_index: u64
 )
-    requires i >= 16 && i <= 64
-    terminates by 64 - i
+    requires round_index >= 16 && round_index <= 64
+    terminates by 64 - round_index
 {
     transition {
-        i < 64 -> word(w, i),
+        round_index < 64 -> word(message_schedule, round_index),
         _ -> {}
     }
 
     machine word(
-        w: @mutable [u32; 64],
-        i: u64
+        message_schedule: @mutable [u32; 64],
+        round_index: u64
     )
-        requires i >= 16 && i < 64
-        terminates by 64 - i
+        requires round_index >= 16 && round_index < 64
+        terminates by 64 - round_index
     {
-        let x: u32 = w[i - 15];
-        let y: u32 = w[i - 2];
-        let s0: u32 = ((x >> 7) | (x <<% 25)) ^ ((x >> 18) | (x <<% 14)) ^ (x >> 3);
-        let s1: u32 = ((y >> 17) | (y <<% 15)) ^ ((y >> 19) | (y <<% 13)) ^ (y >> 10);
-        w[i] = w[i - 16] +% s0 +% w[i - 7] +% s1;
-        expand(w, i + 1)
+        let earlier: u32 = message_schedule[round_index - 15];
+        let recent: u32 = message_schedule[round_index - 2];
+        let earlier_mix: u32 = ((earlier >> 7) | (earlier <<% 25)) ^ ((earlier >> 18) | (earlier <<% 14)) ^ (earlier >> 3);
+        let recent_mix: u32 = ((recent >> 17) | (recent <<% 15)) ^ ((recent >> 19) | (recent <<% 13)) ^ (recent >> 10);
+        message_schedule[round_index] = message_schedule[round_index - 16] +% earlier_mix +% message_schedule[round_index - 7] +% recent_mix;
+        expand(message_schedule, round_index + 1)
     }
 }
 
 // Check the reduced expressions against the FIPS 180-4 definitions
 // for arbitrary words, including the cases where input bits coincide.
 machine choose(
-    x: u32,
-    y: u32,
-    z: u32
+    selector: u32,
+    when_set: u32,
+    when_clear: u32
 ) -> u32
-    ensures result == ((x & y) ^ ((x ^ 0xffffffffu32) & z))
+    ensures result == ((selector & when_set) ^ ((selector ^ 0xffffffffu32) & when_clear))
 {
-    z ^ (x & (y ^ z))
+    when_clear ^ (selector & (when_set ^ when_clear))
 }
 
 machine majority(
-    x: u32,
-    y: u32,
-    z: u32
+    first: u32,
+    second: u32,
+    third: u32
 ) -> u32
-    ensures result == ((x & y) ^ (x & z) ^ (y & z))
+    ensures result == ((first & second) ^ (first & third) ^ (second & third))
 {
-    (x & y) ^ (z & (x ^ y))
+    (first & second) ^ (third & (first ^ second))
 }
 
+// FIPS 180-4 names the eight working words a through h, in array order.
+// Each round replaces words one and five and shifts both four-word groups.
 machine rounds(
     state: @mutable [u32; 8],
-    w: @[u32; 64],
-    k: @[u32; 64],
-    i: u64,
-    a: u32,
-    b: u32,
-    c: u32,
-    d: u32,
-    e: u32,
-    f: u32,
-    g: u32,
-    h: u32
+    message_schedule: @[u32; 64],
+    round_constants: @[u32; 64],
+    round_index: u64,
+    first_word: u32,
+    second_word: u32,
+    third_word: u32,
+    fourth_word: u32,
+    fifth_word: u32,
+    sixth_word: u32,
+    seventh_word: u32,
+    eighth_word: u32
 )
-    requires i <= 64
-    terminates by 64 - i
+    requires round_index <= 64
+    terminates by 64 - round_index
 {
     transition {
-        i < 64 -> step(state, w, k, i, a, b, c, d, e, f, g, h),
-        _ -> finish(state, a, b, c, d, e, f, g, h)
+        round_index < 64 ->
+            step(
+                state,
+                message_schedule,
+                round_constants,
+                round_index,
+                first_word,
+                second_word,
+                third_word,
+                fourth_word,
+                fifth_word,
+                sixth_word,
+                seventh_word,
+                eighth_word
+            ),
+        _ -> finish(state, first_word, second_word, third_word, fourth_word, fifth_word, sixth_word, seventh_word, eighth_word)
     }
 
     machine step(
         state: @mutable [u32; 8],
-        w: @[u32; 64],
-        k: @[u32; 64],
-        i: u64,
-        a: u32,
-        b: u32,
-        c: u32,
-        d: u32,
-        e: u32,
-        f: u32,
-        g: u32,
-        h: u32
+        message_schedule: @[u32; 64],
+        round_constants: @[u32; 64],
+        round_index: u64,
+        first_word: u32,
+        second_word: u32,
+        third_word: u32,
+        fourth_word: u32,
+        fifth_word: u32,
+        sixth_word: u32,
+        seventh_word: u32,
+        eighth_word: u32
     )
-        requires i < 64
-        terminates by 64 - i
+        requires round_index < 64
+        terminates by 64 - round_index
     {
-        let sum1: u32 = ((e >> 6) | (e <<% 26)) ^ ((e >> 11) | (e <<% 21)) ^ ((e >> 25) | (e <<% 7));
-        let t1: u32 = h +% sum1 +% choose(e, f, g) +% k[i] +% w[i];
-        let sum0: u32 = ((a >> 2) | (a <<% 30)) ^ ((a >> 13) | (a <<% 19)) ^ ((a >> 22) | (a <<% 10));
-        let t2: u32 = sum0 +% majority(a, b, c);
-        rounds(state, w, k, i + 1, t1 +% t2, a, b, c, d +% t1, e, f, g)
+        let choice_rotations: u32 = ((fifth_word >> 6) | (fifth_word <<% 26)) ^ ((fifth_word >> 11) | (fifth_word <<% 21)) ^ ((fifth_word >> 25) | (fifth_word <<% 7));
+        let choice_term: u32 = eighth_word +% choice_rotations +% choose(fifth_word, sixth_word, seventh_word) +% round_constants[round_index] +% message_schedule[round_index];
+        let majority_rotations: u32 = ((first_word >> 2) | (first_word <<% 30)) ^ ((first_word >> 13) | (first_word <<% 19)) ^ ((first_word >> 22) | (first_word <<% 10));
+        let majority_term: u32 = majority_rotations +% majority(first_word, second_word, third_word);
+        rounds(
+            state,
+            message_schedule,
+            round_constants,
+            round_index + 1,
+            choice_term +% majority_term,
+            first_word,
+            second_word,
+            third_word,
+            fourth_word +% choice_term,
+            fifth_word,
+            sixth_word,
+            seventh_word
+        )
     }
 
     machine finish(
         state: @mutable [u32; 8],
-        a: u32,
-        b: u32,
-        c: u32,
-        d: u32,
-        e: u32,
-        f: u32,
-        g: u32,
-        h: u32
+        first_word: u32,
+        second_word: u32,
+        third_word: u32,
+        fourth_word: u32,
+        fifth_word: u32,
+        sixth_word: u32,
+        seventh_word: u32,
+        eighth_word: u32
     ) {
-        state[0] = state[0] +% a;
-        state[1] = state[1] +% b;
-        state[2] = state[2] +% c;
-        state[3] = state[3] +% d;
-        state[4] = state[4] +% e;
-        state[5] = state[5] +% f;
-        state[6] = state[6] +% g;
-        state[7] = state[7] +% h;
+        state[0] = state[0] +% first_word;
+        state[1] = state[1] +% second_word;
+        state[2] = state[2] +% third_word;
+        state[3] = state[3] +% fourth_word;
+        state[4] = state[4] +% fifth_word;
+        state[5] = state[5] +% sixth_word;
+        state[6] = state[6] +% seventh_word;
+        state[7] = state[7] +% eighth_word;
     }
 }
