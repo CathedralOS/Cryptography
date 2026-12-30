@@ -16,46 +16,129 @@ data Operation [copy] {
 machine main()
     crashes? Trap
 {
+    check_median();
     mutable data: [u8; 65536];
     |slice|::fill_bytes(@mutable data[..], 97);
     |console|::Console::write_line("algorithm,bytes_per_call,calls,ticks,ticks_per_second,checksum");
-    measure(Operation::Sha256, "sha256", @data);
-    measure(Operation::Sha512, "sha512", @data);
-    measure(Operation::Sha3, "sha3_256", @data);
-    measure(Operation::Hmac, "hmac_sha256", @data);
+    // Fixed workload checksums from the original x86-64 benchmark. They
+    // detect workload drift independently of clock rate and elapsed time.
+    measure(Operation::Sha256, "sha256", @data, [6418468, 345795, 17411]);
+    measure(Operation::Sha512, "sha512", @data, [5533632, 490802, 15244]);
+    measure(Operation::Sha3, "sha3_256", @data, [5952946, 481020, 18381]);
+    measure(Operation::Hmac, "hmac_sha256", @data, [7046578, 574749, 16546]);
+}
+
+machine check_median()
+    crashes? Trap
+{
+    let reversed: [u64; 5] = [5, 4, 3, 2, 1];
+    let outlier: [u64; 5] = [1, 2, 0xffffffffffffffff, 4, 3];
+    let ties: [u64; 5] = [1, 7, 7, 7, 9];
+    let equal: [u64; 5] = [2, 2, 2, 2, 2];
+    let ok: bool8 = median(@reversed, 0) == 3 && median(@outlier, 0) == 3 && median(@ties, 0) == 7 && median(@equal, 0) == 2;
+    transition {
+        ok -> {},
+        _ -> {
+            crash Trap;
+        }
+    }
 }
 
 machine measure(
     op: Operation,
     name: @[u8],
-    data: @[u8; 65536]
+    data: @[u8; 65536],
+    expected: [u64; 3]
 )
     crashes? Trap
 {
-    run(op, name, @data[..32], 50000);
-    run(op, name, @data[..1024], 4096);
-    run(op, name, @data[..], 128);
+    run(op, name, @data[..32], 50000, expected[0]);
+    run(op, name, @data[..1024], 4096, expected[1]);
+    run(op, name, @data[..], 128, expected[2]);
 }
 
 machine run(
     op: Operation,
     name: @[u8],
     input: @[u8],
-    calls: u64
+    calls: u64,
+    expected: u64
 )
     requires input.length >= 32 && input.length <= 65536
     crashes? Trap
 {
-    let warm: u64 = loop_calls(op, input, 8, 0);
     let hz: u64 = |time_host|::TimeHost::monotonic_ticks_per_second();
+    let samples: [u64; 5] = [
+        trial(op, input, calls, expected),
+        trial(op, input, calls, expected),
+        trial(op, input, calls, expected),
+        trial(op, input, calls, expected),
+        trial(op, input, calls, expected)
+    ];
+    let ticks: u64 = median(@samples, 0);
+    transition {
+        hz > 0 -> report(name, input.length, calls, ticks, hz, expected),
+        _ -> {
+            crash Trap;
+        }
+    }
+}
+
+machine trial(
+    op: Operation,
+    input: @[u8],
+    calls: u64,
+    expected: u64
+) -> u64
+    requires input.length >= 32 && input.length <= 65536
+    ensures result > 0
+    crashes? Trap
+{
+    let warm: u64 = loop_calls(op, input, 8, 0);
     let before: u64 = |time_host|::TimeHost::monotonic_ticks();
     let checksum: u64 = loop_calls(op, input, calls, warm);
     let after: u64 = |time_host|::TimeHost::monotonic_ticks();
     transition {
-        after > before && hz > 0 -> report(name, input.length, calls, after - before, hz, checksum),
+        after > before && checksum == expected -> after - before,
         _ -> {
             crash Trap;
         }
+    }
+}
+
+// The median is an observed sample with at most two strictly smaller
+// and at most two strictly larger samples. Ties need no special handling.
+machine median(
+    samples: @[u64; 5],
+    i: u64
+) -> u64
+    requires i < 5
+    crashes? Trap
+    terminates by 5 - i
+{
+    let x: u64 = samples[i];
+    let below: u64 = less(samples[0], x) + less(samples[1], x) + less(samples[2], x) + less(samples[3], x) + less(samples[4], x);
+    let above: u64 = less(x, samples[0]) + less(x, samples[1]) + less(x, samples[2]) + less(x, samples[3]) + less(x, samples[4]);
+    transition {
+        below <= 2 && above <= 2 -> x,
+        i < 4 -> median(samples, i + 1),
+        _ -> {
+            crash Trap;
+        }
+    }
+}
+
+machine less(
+    x: u64,
+    y: u64
+) -> u64
+    ensures result <= 1
+    ensures (result == 1 && x < y) || (result == 0 && x >= y)
+    reaches none
+{
+    transition x < y {
+        true -> 1,
+        false -> 0
     }
 }
 

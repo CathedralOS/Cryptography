@@ -60,6 +60,7 @@ jobs:
           git rev-parse --show-toplevel > build/source-root.txt
           realpath ../Omega/source/library > build/library-root.txt
           uname -m > build/host-architecture.txt
+          lscpu > build/host-cpu.txt
           sha256sum ../Omega/target/release/omega > build/compiler-sha256.txt
           openssl version -a > build/openssl.txt
           readelf -d build/aead/records > build/linked-libraries.txt
@@ -80,13 +81,14 @@ jobs:
           retention-days: 30
       - name: Record the ARM64 test hashes
         working-directory: Cryptography/build/arm64
-        run: sha256sum native/native_vectors long/million > SHA256SUMS
+        run: sha256sum native/native_vectors long/million benchmarks/measure > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: arm64-tests
           path: |
             Cryptography/build/arm64/native/native_vectors
             Cryptography/build/arm64/long/million
+            Cryptography/build/arm64/benchmarks/measure
             Cryptography/build/arm64/SHA256SUMS
           if-no-files-found: error
           retention-days: 1
@@ -105,15 +107,38 @@ jobs:
         with:
           name: qualification-evidence
           path: evidence
-      - name: Check the evidence against both ARM64 executables
+      - name: Check the evidence against the ARM64 executables
         run: |
           grep -F '  build/arm64/native/native_vectors' evidence/consumer-sha256.txt
           grep -F '  build/arm64/long/million' evidence/consumer-sha256.txt
           sha256sum --check --ignore-missing evidence/consumer-sha256.txt
+          grep -F '  build/arm64/benchmarks/measure' evidence/benchmark-sha256.txt
+          sha256sum --check --ignore-missing evidence/benchmark-sha256.txt
           grep -Fx "${{ github.sha }}" evidence/source.txt
           grep -Fx 'algorithm,bytes_per_call,calls,ticks,ticks_per_second,checksum' evidence/benchmarks/results.csv
       - working-directory: build/arm64
         run: sha256sum --check SHA256SUMS
-      - run: chmod +x build/arm64/native/native_vectors build/arm64/long/million
+      - run: chmod +x build/arm64/native/native_vectors build/arm64/long/million build/arm64/benchmarks/measure
       - run: timeout 20 build/arm64/native/native_vectors
       - run: timeout 20 build/arm64/long/million
+      - name: Measure on ARM64 and compare workloads with x86-64
+        run: |
+          lscpu > arm64-cpu.txt
+          timeout 60 build/arm64/benchmarks/measure > arm64-results.csv
+          cat arm64-results.csv
+          cut -d, -f1-3,6 evidence/benchmarks/results.csv > x86-workloads.csv
+          cut -d, -f1-3,6 arm64-results.csv > arm64-workloads.csv
+          cmp x86-workloads.csv arm64-workloads.csv
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: platform-benchmarks
+          path: |
+            arm64-cpu.txt
+            arm64-results.csv
+            evidence/host-cpu.txt
+            evidence/benchmarks/results.csv
+            evidence/benchmark-sha256.txt
+            evidence/compiler-source.txt
+            evidence/source.txt
+          if-no-files-found: error
+          retention-days: 30

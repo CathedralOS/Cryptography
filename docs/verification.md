@@ -107,20 +107,28 @@ byte for byte. These checks cover the selected consumers under the same
 toolchain, absolute source paths and host. They establish neither reproducibility across toolchains
 nor a proof of the compiler or foreign libraries.
 
-CI checks the two pure programs for Linux ARM64, then executes the
-cross-built binaries on a separate ARM64 runner. That job receives just
-the two executables and has no repository write permissions. OpenSSL
+CI checks the two pure programs and the benchmark for Linux ARM64, then
+executes the cross-built binaries on a separate ARM64 runner. That job
+checks the executable hashes, receives no repository write permissions
+and compares the benchmark workloads against the x86-64 CSV. OpenSSL
 bindings remain specific to Linux x86-64.
 
 `make benchmark` builds the Omega benchmark in the host environment.
-Run `build/benchmarks/measure` repeatedly on an otherwise idle host and
-compare median samples taken on the same hardware and compiler. Each
-sample performs eight warm-up calls outside the timed region. It times
-a fixed batch using a monotonic clock and accumulates a digest-byte
-checksum. Inputs and keys are public test data. Divide ticks by clock
-frequency for elapsed seconds, then divide total bytes by elapsed seconds
-for throughput. Timing is informational. CI makes no absolute performance
-claim on shared runners.
+Each CSV row reports one measured batch whose elapsed time is the median
+of five. Every batch begins with eight warm-up calls outside the timed
+region. The timed calls use a monotonic clock. The checksum includes
+warm-up results and must match the reference from revision c9e28f7 for
+each batch. This guards against changes to the workload. The algorithm
+tests check cryptographic correctness separately.
+
+Qualification runs the timed batches after the parallel build and test
+work finishes. Inputs and keys are public test data. Divide ticks by clock frequency for
+elapsed seconds, then divide `bytes_per_call × calls` by elapsed seconds
+for throughput. Compare repeated runs on the same idle hardware and
+compiler. Shared CI runners establish no absolute performance guarantee.
+Both targets run the benchmark with the same algorithm names, byte counts,
+call counts and checksums. CI compares those four columns and retains the
+timings and CPU descriptions in the `platform-benchmarks` artifact.
 
 ## Source paths
 
