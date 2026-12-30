@@ -7,7 +7,7 @@ also targets Linux ARM64.
 | Package path | Import root | Authority | Operations |
 | --- | --- | --- | --- |
 | [openssl](openssl/) | `{crypto_openssl}` | `ForeignCodeExecution` | OpenSSL 3 AES-256-GCM, ChaCha20-Poly1305, ephemeral keys, SHA-256, SHA-384, SHA-512, WebSocket challenge, HMAC and STUN/TURN credentials |
-| [native](native/) | `{crypto_native}` | `reaches none` | SHA-2, SHA-3, SHAKE, BLAKE3, HMAC-SHA-256, HKDF-SHA-256 and KMAC256 |
+| [native](native/) | `{crypto_native}` | `reaches none` | SHA-2, SHA-3, SHAKE, BLAKE3, HMAC-SHA-256, HMAC-SHA-512, HKDF-SHA-256 and KMAC256 |
 
 Use a maintained provider on hosted systems. A provider error must end the
 operation. No package automatically switches implementations. The new native
@@ -54,12 +54,14 @@ reserves space for the HMAC inner pad. Existing numeric bounds still work.
 | [hash/shake.omg](native/hash/shake.omg) | `expand(variant, input, output)` | SHAKE128 or SHAKE256, filling the caller's slice |
 | [hash/blake3.omg](native/hash/blake3.omg) | `hash(input)` | Unkeyed BLAKE3 with the default 32-byte output |
 | [mac/hmac_sha256.omg](native/mac/hmac_sha256.omg) | `sign(key, message)`, `accept(key, message, tag)` | Typed 32-byte tag or a Boolean |
+| [mac/hmac_sha512.omg](native/mac/hmac_sha512.omg) | `sign(key, message)`, `accept(key, message, tag)` | Typed 64-byte tag or a Boolean |
 | [mac/kmac256.omg](native/mac/kmac256.omg) | `sign(key, message, customization)`, `accept(key, message, customization, tag)` | Typed 64-byte tag or a Boolean |
 | [kdf/hkdf_sha256.omg](native/kdf/hkdf_sha256.omg) | `derive(salt, input_key_material, info, output)` | Fills a mutable slice of 1–8160 bytes. Other lengths return false and leave the destination untouched. |
 
 For new protocols prefer the fixed-width typed API. Each MAC module has
-its own `Key<'storage>` and `Tag`. A key borrows a 32-byte array for its
-lifetime and cannot be copied as a value. `sign` returns a tag and `accept`
+its own `Key<'storage>` and `Tag`. A key borrows a 64-byte array for HMAC-SHA-512
+or a 32-byte array for HMAC-SHA-256 and KMAC256. The key cannot be copied
+as a value. `sign` returns a tag and `accept`
 verifies it. KMAC takes the customization before the tag. Use
 `sha256.hash` (Omega spelling `|sha256|::hash`) for a distinct `Digest`.
 The raw byte APIs `authenticate` and `verify` remain available for protocol compatibility.
@@ -76,11 +78,13 @@ machine authentic(secret: @[u8; 32], message: @[u8], tag: @|hmac|::Tag) -> bool8
 }
 ```
 
-* SHA-256 accepts at most `MAX_BYTES` (2⁶¹ − 1 bytes). HMAC accepts keys up to
-  that limit and messages up to `MAX_MESSAGE` (64 fewer bytes). Choose a
-  random 32-byte HMAC key. Reject truncated or extended tags during parsing.
+* SHA-256 accepts at most `MAX_BYTES` (2⁶¹ − 1 bytes). HMAC-SHA-256 accepts keys up to
+  that limit and messages up to `MAX_MESSAGE` (64 fewer bytes).
+* HMAC-SHA-512 accepts any key slice and reserves 128 bytes of the SHA-512
+  byte count for the inner pad. Its `MAX_MESSAGE` is 2⁶⁴ − 129 bytes.
+  For both HMACs use random keys and reject truncated or extended tags during parsing.
 * HKDF always extracts before expanding. Its salt and input key material
-  have the HMAC key and message limits. The `MAX_INFO` bound reserves room
+  have the HMAC-SHA-256 key and message limits. The `MAX_INFO` bound reserves room
   for the previous block and counter. Empty salt implements the RFC 5869
   default. Use distinct, unambiguously encoded `info` values for distinct
   purposes, roles and output lengths. Derive only from high-entropy input.

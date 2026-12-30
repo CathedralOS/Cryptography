@@ -10,3 +10,21 @@ machine check(
         }
     };
 }
+
+machine hex<const Width: u64>(
+    bytes: @[u8; Width],
+    expected: @[u8],
+    index: u64
+)
+    requires (Width == 32 || Width == 64) && index < Width && expected.length == Width * 2
+    crashes? Trap
+    terminates by Width - index
+{
+    let digits: @[u8] = "0123456789abcdef";
+    check(digits[bytes[index] >> 4] == expected[index * 2]);
+    check(digits[bytes[index] & 15] == expected[index * 2 + 1]);
+    transition {
+        index + 1 == Width -> {},
+        _ -> hex::<Width>(bytes, expected, index + 1)
+    }
+}

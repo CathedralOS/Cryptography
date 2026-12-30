@@ -1,6 +1,7 @@
 use {crypto_openssl}/digest.omg;
 use {crypto_native}/hash/sha256.omg;
 use {crypto_native}/mac/hmac_sha256.omg as hmac;
+use {crypto_native}/mac/hmac_sha512.omg as wide_mac;
 use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
 use {omega}/language/core/collections/slice.omg;
 use oracle.omg;
@@ -46,6 +47,8 @@ machine sweep(
     let info: @[u8] = @data[701..701 + message_bytes];
     let tag: [u8; 32] = |oracle|::mac(key, message);
     |oracle|::check(|hmac|::verify(key, message, @tag));
+    let wide_tag: [u8; 64] = |oracle|::wide_mac(key, message);
+    |oracle|::check(|wide_mac|::verify(key, message, @wide_tag));
     mutable derived: [u8; 64];
     |oracle|::check(|hkdf|::derive(key, message, info, @mutable derived[..]));
     |oracle|::check_expand(@tag, info, @derived[..]);

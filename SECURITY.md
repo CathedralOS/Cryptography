@@ -33,7 +33,9 @@ package stretches passwords, verifies signatures or provides replay
 protection. A bare digest is useful only with an independently
 trusted expected value. Authenticate the complete framed message, including
 protocol version and context as appropriate. Reject malformed tag lengths
-before entering the fixed-size verification APIs.
+before entering the fixed-size verification APIs. Bind the algorithm to
+the protocol context. HMAC-SHA-512 and KMAC256 both use 64-byte tags.
+Their typed APIs distinguish them, but a byte string carries no algorithm ID.
 
 Treat input lengths and verification outcomes as observable. Tag comparisons
 read every byte and combine differences before deciding. There is no general

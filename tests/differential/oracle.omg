@@ -173,18 +173,42 @@ machine mac(
     requires key.length <= 256 && message.length <= 320
     crashes? Trap
 {
+    mutable tag: [u8; 32];
+    let output: [u8; 64] = full_mac(key, message, OpenSSL::sha256(), 32);
+    check(|slice|::copy_bytes_range(@output[..], @mutable tag[..], 0, 0, 32));
+    tag
+}
+
+machine wide_mac(
+    key: @[u8],
+    message: @[u8]
+) -> [u8; 64]
+    requires key.length <= 256 && message.length <= 320
+    crashes? Trap
+{
+    mutable id: [u8; 16];
+    check(|slice|::copy_bytes_range("SHA512", @mutable id[..], 0, 0, 6));
+    full_mac(key, message, OpenSSL::lookup(@id), 64)
+}
+
+machine full_mac(
+    key: @[u8],
+    message: @[u8],
+    md: u64,
+    width: u32
+) -> [u8; 64]
+    requires key.length <= 256 && message.length <= 320 && (width == 32 || width == 64)
+    crashes? Trap
+{
     mutable padded: [u8; 256];
     mutable data: [u8; 320];
     mutable output: [u8; 64];
     mutable size: u32;
-    mutable tag: [u8; 32];
     check(|slice|::copy_bytes_range(key, @mutable padded[..], 0, 0, key.length));
     check(|slice|::copy_bytes_range(message, @mutable data[..], 0, 0, message.length));
-    let md: u64 = OpenSSL::sha256();
     let success: bool8 = md != 0 && OpenSSL::hmac(md, @padded, key.length as i32, @data, message.length, @mutable output, @mutable size) != 0;
-    check(success && size == 32);
-    check(|slice|::copy_bytes_range(@output[..], @mutable tag[..], 0, 0, 32));
-    tag
+    check(success && size == width);
+    output
 }
 
 machine check_expand(

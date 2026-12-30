@@ -82,7 +82,7 @@ machine vector(
     crashes? Trap
 {
     let digest: |blake3|::Digest = |blake3|::hash(input);
-    compare(@digest.bytes, expected, 0);
+    |reference|::hex::<32>(@digest.bytes, expected, 0);
     mutable stream: |blake3|::Stream = |blake3|::start();
     chunks(@mutable stream, input, 0);
     |reference|::check(stream.total == input.length);
@@ -120,23 +120,5 @@ machine chunks(
         };
         |blake3|::update(stream, @input[start..end]);
         chunks(stream, input, end)
-    }
-}
-
-machine compare(
-    bytes: @[u8; 32],
-    expected: @[u8],
-    index: u64
-)
-    requires index < 32 && expected.length == 64
-    crashes? Trap
-    terminates by 32 - index
-{
-    let digits: @[u8] = "0123456789abcdef";
-    |reference|::check(digits[bytes[index] >> 4] == expected[index * 2]);
-    |reference|::check(digits[bytes[index] & 15] == expected[index * 2 + 1]);
-    transition {
-        index == 31 -> {},
-        _ -> compare(bytes, expected, index + 1)
     }
 }

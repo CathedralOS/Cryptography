@@ -1,0 +1,63 @@
+// RFC 2104 section 2. The hash-specific modules reduce long keys.
+// Expand each remaining octet into the two block-sized prefixes.
+domain u64::BlockLength requires self == 64 || self == 128;
+
+data PadBytes [copy] {
+    inner: u8;
+    outer: u8;
+}
+
+machine pad_bytes(
+    octet: u8
+) -> PadBytes
+    ensures result.inner == (octet ^ 0x36)
+    ensures result.outer == (octet ^ 0x5c)
+    ensures (result.inner ^ result.outer) == 0x6a
+{
+    PadBytes { inner: octet ^ 0x36, outer: octet ^ 0x5c }
+}
+
+machine prepare<const Block: u64>(
+    key: @[u8],
+    inner_pad: @mutable [u8; Block],
+    outer_pad: @mutable [u8; Block]
+)
+    requires Block in BlockLength && key.length <= Block
+    reaches none
+{
+    fill::<Block>(key, inner_pad, outer_pad, 0)
+}
+
+machine fill<const Block: u64>(
+    key: @[u8],
+    inner_pad: @mutable [u8; Block],
+    outer_pad: @mutable [u8; Block],
+    index: u64
+)
+    requires key.length <= Block && index <= Block
+    terminates by Block - index
+{
+    transition {
+        index < Block -> step(key, inner_pad, outer_pad, index),
+        _ -> {}
+    }
+
+    machine step(
+        key: @[u8],
+        inner_pad: @mutable [u8; Block],
+        outer_pad: @mutable [u8; Block],
+        index: u64
+    )
+        requires key.length <= Block && index < Block
+        terminates by Block - index
+    {
+        let octet: u8 = match index < key.length {
+            true -> key[index],
+            false -> 0
+        };
+        let pair: PadBytes = pad_bytes(octet);
+        inner_pad[index] = pair.inner;
+        outer_pad[index] = pair.outer;
+        fill::<Block>(key, inner_pad, outer_pad, index + 1)
+    }
+}

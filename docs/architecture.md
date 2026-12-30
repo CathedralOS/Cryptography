@@ -16,6 +16,11 @@ together to compare results.
   The input domains follow this same chain. SHA-256 sets the byte limit,
   HMAC reserves 64 bytes for the inner pad and HKDF reserves another
   33 bytes for the previous block and counter.
+* [HMAC-SHA-512](../native/mac/hmac_sha512.omg) uses the full SHA-512
+  digest. Both HMAC modules hash keys longer than their own block first,
+  then share the private [pad builder](../native/mac/hmac_pads.omg).
+  The block size is fixed at compile time. Each module owns its key and
+  tag types, input limits and choice of hash.
 * [SHA-224](../native/hash/sha224.omg) shares the SHA-256 stream and
   [32-bit block transform](../native/hash/sha2/compress32.omg).
   [SHA-512 and its variants](../native/hash/sha512.omg) share a
