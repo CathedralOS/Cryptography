@@ -3,9 +3,9 @@
 use hash/sha2/compress64.omg as compression64;
 use hash/domains.omg;
 use {omega}/language/core/proof/foundation.omg as proof;
-use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {omega}/language/core/collections/slice.omg;
-use {omega}/language/core/numeric/integer.omg as int_ops;
+
+domain u64::PendingBytes requires self < 128;
 
 public data Variant [copy] {
     case Sha384;
@@ -86,6 +86,14 @@ public machine update(
     stream.total = feed(@mutable stream.h, @mutable stream.tail, prior_bytes, input, 0);
 }
 
+machine pending(
+    total: u64
+) -> u64
+    ensures result in PendingBytes && result == total % 128
+{
+    total % 128
+}
+
 machine feed(
     chaining_words: @mutable [u64; 8],
     tail: @mutable [u8; 128],
@@ -97,7 +105,7 @@ machine feed(
     ensures result == prior_bytes + input.length
     terminates by input.length - offset
 {
-    let pending_bytes: u64 = (prior_bytes + offset) % 128;
+    let pending_bytes: u64 = pending(prior_bytes + offset);
     transition {
         pending_bytes == 0 && input.length - offset >= 128 -> block(chaining_words, tail, prior_bytes, input, offset),
         offset < input.length -> byte(chaining_words, tail, prior_bytes, pending_bytes, input, offset),
@@ -112,6 +120,7 @@ machine feed(
         offset: u64
     ) -> u64
         requires offset <= input.length && can_append(prior_bytes, input.length) && input.length - offset >= 128
+        requires (prior_bytes + offset) % 128 == 0
         ensures result == prior_bytes + input.length
         terminates by input.length - offset
     {
@@ -127,7 +136,8 @@ machine feed(
         input: @[u8],
         offset: u64
     ) -> u64
-        requires pending_bytes < 128 && offset < input.length && can_append(prior_bytes, input.length)
+        requires offset < input.length && can_append(prior_bytes, input.length)
+        requires pending_bytes in PendingBytes && pending_bytes == (prior_bytes + offset) % 128
         ensures result == prior_bytes + input.length
         terminates by input.length - offset
     {
@@ -145,7 +155,7 @@ machine feed(
 machine padding_bytes(
     pending_bytes: u64
 ) -> u64
-    requires pending_bytes < 128
+    requires pending_bytes in PendingBytes
     ensures result >= 1 && result <= 128
     ensures pending_bytes + result + 16 == 128 || pending_bytes + result + 16 == 256
 {
@@ -186,7 +196,7 @@ public machine finish(
     let Stream { variant, h as chaining_words, tail, total } = move stream;
     mutable words: [u64; 8] = chaining_words;
     mutable last: [u8; 128] = tail;
-    let pending_bytes: u64 = total % 128;
+    let pending_bytes: u64 = pending(total);
     last[pending_bytes] = 0x80;
     |slice|::fill_bytes(@mutable last[pending_bytes + 1..], 0);
     match pending_bytes + padding_bytes(pending_bytes) > 128 {
@@ -198,8 +208,7 @@ public machine finish(
     };
     // Encode the u64 byte count as a 128-bit, big-endian bit count.
     let bits: BitCount = bit_count(total);
-    |bytes|::store_u64_le(@mutable last[..], 112, |int_ops|::swap_bytes_u64(bits.high));
-    |bytes|::store_u64_le(@mutable last[..], 120, |int_ops|::swap_bytes_u64(bits.low));
+    write_length(@mutable last, bits.high, bits.low);
     |compression64|::compress(@mutable words, @last[..]);
     let length: u64 = match variant {
         Variant::Sha384 -> 48,
@@ -211,6 +220,44 @@ public machine finish(
     encode(@words, @mutable output.bytes, 0);
     |slice|::fill_bytes(@mutable output.bytes[length..], 0);
     output
+}
+
+// The byte count fits in u64. Only the last three bits of the high
+// word can be set after converting the count to bits.
+machine write_length(
+    last: @mutable [u8; 128],
+    high: u64,
+    low: u64
+)
+    requires high <= 7
+    ensures last[112] == 0 && last[113] == 0 && last[114] == 0 && last[115] == 0
+    ensures last[116] == 0 && last[117] == 0 && last[118] == 0 && last[119] == (high as u8)
+    ensures last[120] == (((low >> 56) & 255) as u8)
+    ensures last[121] == (((low >> 48) & 255) as u8)
+    ensures last[122] == (((low >> 40) & 255) as u8)
+    ensures last[123] == (((low >> 32) & 255) as u8)
+    ensures last[124] == (((low >> 24) & 255) as u8)
+    ensures last[125] == (((low >> 16) & 255) as u8)
+    ensures last[126] == (((low >> 8) & 255) as u8)
+    ensures last[127] == ((low & 255) as u8)
+{
+    last[112] = 0;
+    last[113] = 0;
+    last[114] = 0;
+    last[115] = 0;
+    last[116] = 0;
+    last[117] = 0;
+    last[118] = 0;
+    last[119] = high as u8;
+    let bytes: [u8; 8] = encode_word(low);
+    last[120] = bytes[0];
+    last[121] = bytes[1];
+    last[122] = bytes[2];
+    last[123] = bytes[3];
+    last[124] = bytes[4];
+    last[125] = bytes[5];
+    last[126] = bytes[6];
+    last[127] = bytes[7];
 }
 
 machine encode(
@@ -234,9 +281,42 @@ machine encode(
         requires word_index < 8
         terminates by 8 - word_index
     {
-        |bytes|::store_u64_le(@mutable destination[..], word_index * 8, |int_ops|::swap_bytes_u64(chaining_words[word_index]));
+        let start: u64 = word_index * 8;
+        let bytes: [u8; 8] = encode_word(chaining_words[word_index]);
+        destination[start] = bytes[0];
+        destination[start + 1] = bytes[1];
+        destination[start + 2] = bytes[2];
+        destination[start + 3] = bytes[3];
+        destination[start + 4] = bytes[4];
+        destination[start + 5] = bytes[5];
+        destination[start + 6] = bytes[6];
+        destination[start + 7] = bytes[7];
         encode(chaining_words, destination, word_index + 1)
     }
+}
+
+machine encode_word(
+    word: u64
+) -> [u8; 8]
+    ensures result[0] == (((word >> 56) & 255) as u8)
+    ensures result[1] == (((word >> 48) & 255) as u8)
+    ensures result[2] == (((word >> 40) & 255) as u8)
+    ensures result[3] == (((word >> 32) & 255) as u8)
+    ensures result[4] == (((word >> 24) & 255) as u8)
+    ensures result[5] == (((word >> 16) & 255) as u8)
+    ensures result[6] == (((word >> 8) & 255) as u8)
+    ensures result[7] == ((word & 255) as u8)
+{
+    [
+        ((word >> 56) & 255) as u8,
+        ((word >> 48) & 255) as u8,
+        ((word >> 40) & 255) as u8,
+        ((word >> 32) & 255) as u8,
+        ((word >> 24) & 255) as u8,
+        ((word >> 16) & 255) as u8,
+        ((word >> 8) & 255) as u8,
+        (word & 255) as u8
+    ]
 }
 
 public machine discard(
