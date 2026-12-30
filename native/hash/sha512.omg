@@ -136,6 +136,28 @@ machine padding_bytes(
     }
 }
 
+// The two words together preserve the entire input byte count and
+// append three low zero bits, including above the 2^61-byte boundary.
+const BYTES_PER_CARRY: u64 = 2305843009213693952;
+
+data BitCount {
+    high: u64;
+    low: u64;
+}
+
+machine bit_count(
+    total: u64
+) -> BitCount
+    ensures result.high == total / BYTES_PER_CARRY && result.high <= 7
+    ensures result.low == (total % BYTES_PER_CARRY) * 8
+    reaches none
+{
+    BitCount {
+        high: total / BYTES_PER_CARRY,
+        low: (total % BYTES_PER_CARRY) * 8
+    }
+}
+
 public machine finish(
     stream: Stream
 ) -> Digest
@@ -156,8 +178,9 @@ public machine finish(
         false -> {}
     };
     // Encode the u64 byte count as a 128-bit, big-endian bit count.
-    |bytes|::store_u64_le(@mutable last[..], 112, |int_ops|::swap_bytes_u64(total >> 61));
-    |bytes|::store_u64_le(@mutable last[..], 120, |int_ops|::swap_bytes_u64(total <<% 3));
+    let bits: BitCount = bit_count(total);
+    |bytes|::store_u64_le(@mutable last[..], 112, |int_ops|::swap_bytes_u64(bits.high));
+    |bytes|::store_u64_le(@mutable last[..], 120, |int_ops|::swap_bytes_u64(bits.low));
     |compression64|::compress(@mutable words, @last[..]);
     mutable output: Digest;
     encode(@words, @mutable output.bytes, 0);

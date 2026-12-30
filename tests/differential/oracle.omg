@@ -1,9 +1,60 @@
-// Independent, test-only OpenSSL HMAC. Stage each complete message in
+// Independent, test-only OpenSSL calls. Stage each complete message in
 // one contiguous buffer so that the native part boundaries are tested.
 use {omega}/language/core/memory/unsafe.omg as trust;
 use {omega}/language/core/collections/slice.omg;
 
 boundary trait OpenSSL {
+    machine kmac(
+        lib: u64,
+        name: @[u8; 9],
+        prop: u64,
+        sub: u64,
+        params: u64,
+        key: @[u8; 32],
+        key_size: u64,
+        data: @[u8; 4096],
+        length: u64,
+        output: @mutable [u8; 64],
+        size: u64,
+        written: @mutable u64
+    ) -> u64
+        requires lib == 0 && prop == 0 && sub == 0 && params == 0 && key_size == 32 && length <= 4096 && size == 64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine create(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine release(
+        ctx: u64
+    )
+        requires ctx != 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine init(
+        ctx: u64,
+        md: u64,
+        engine: u64
+    ) -> i32
+        requires ctx != 0 && md != 0 && engine == 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine update(
+        ctx: u64,
+        data: @[u8; 4096],
+        length: u64
+    ) -> i32
+        requires ctx != 0 && length <= 4096
+        reaches |trust|::ForeignCodeExecution;
+
+    machine xof(
+        ctx: u64,
+        output: @mutable [u8; 512],
+        size: u64
+    ) -> i32
+        requires ctx != 0 && size <= 512
+        reaches |trust|::ForeignCodeExecution;
+
     machine lookup(
         name: @[u8; 16]
     ) -> u64
@@ -35,6 +86,51 @@ boundary trait OpenSSL {
     ) -> u64
         requires md != 0 && key_len >= 0 && key_len <= 256 && n <= 320
         reaches |trust|::ForeignCodeExecution;
+}
+
+machine check_kmac(
+    key: @[u8; 32],
+    message: @[u8],
+    actual: @[u8; 64]
+)
+    requires message.length <= 4096
+    crashes? Trap
+{
+    mutable name: [u8; 9];
+    mutable data: [u8; 4096];
+    mutable expected: [u8; 64];
+    mutable written: u64;
+    check(|slice|::copy_bytes_range("KMAC-256", @mutable name[..], 0, 0, 8));
+    check(|slice|::copy_bytes_range(message, @mutable data[..], 0, 0, message.length));
+    check(OpenSSL::kmac(0, @name, 0, 0, 0, key, 32, @data, message.length, @mutable expected, 64, @mutable written) != 0);
+    check(written == 64 && |slice|::bytes_equal(@expected[..], @actual[..]));
+}
+
+machine check_shake(
+    name: @[u8],
+    message: @[u8],
+    actual: @[u8]
+)
+    requires name.length < 16 && message.length <= 4096 && actual.length <= 512
+    crashes? Trap
+{
+    mutable id: [u8; 16];
+    mutable data: [u8; 4096];
+    mutable expected: [u8; 512];
+    check(|slice|::copy_bytes_range(name, @mutable id[..], 0, 0, name.length));
+    check(|slice|::copy_bytes_range(message, @mutable data[..], 0, 0, message.length));
+    let md: u64 = OpenSSL::lookup(@id);
+    let ctx: u64 = OpenSSL::create();
+    let ok: bool8 = ctx != 0 && md != 0 && OpenSSL::init(ctx, md, 0) == 1 && OpenSSL::update(ctx, @data, message.length) == 1 && OpenSSL::xof(
+        ctx,
+        @mutable expected,
+        actual.length
+    ) == 1;
+    match ctx != 0 {
+        true -> OpenSSL::release(ctx),
+        false -> {}
+    };
+    check(ok && |slice|::bytes_equal(@expected[..actual.length], actual));
 }
 
 // Test-only algorithm names are ASCII literals. Reserve a trailing NUL.
