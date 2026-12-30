@@ -6,18 +6,21 @@ machine main()
     crashes? Trap
 {
     gcm();
-    lifecycle();
+    lifecycle(|aead|::Algorithm::Aes256Gcm);
+    lifecycle(|aead|::Algorithm::ChaCha20Poly1305);
     chacha();
     limits(|aead|::Algorithm::Aes256Gcm);
     limits(|aead|::Algorithm::ChaCha20Poly1305);
 }
 
-machine lifecycle()
+machine lifecycle(
+    algorithm: |aead|::Algorithm
+)
     crashes? Trap
 {
     mutable storage: [u8; 32];
     mutable zero: [u8; 4096];
-    let generated: |session|::Generation<'_> = |session|::start(@mutable storage, |aead|::Algorithm::Aes256Gcm, 3);
+    let generated: |session|::Generation<'_> = |session|::start(@mutable storage, algorithm, 3);
     match move generated {
         |session|::Generation::Unavailable -> check(false),
         |session|::Generation::Ready { sender } -> {
@@ -27,15 +30,29 @@ machine lifecycle()
             mutable ciphertext: [u8; 4096];
             mutable plain: [u8; 4096];
             mutable large: [u8; 4097];
+            |slice|::fill_bytes(@mutable ciphertext[..], 0xf1);
+            |slice|::fill_bytes(@mutable plain[..], 0xf2);
             check(|session|::seal(@mutable active, "context", "data", @mutable ciphertext, @mutable nonce, @mutable tag) in |aead|::Status::Success);
             check(|slice|::bytes_equal(@nonce.bytes[..], @zero[..12]));
+            check(|slice|::bytes_equal(@ciphertext[4..], @zero[4..]));
             check(|session|::open(@active, @nonce, "context", @ciphertext[..4], @tag, @mutable plain) in |aead|::Status::Success);
             check(|slice|::bytes_equal(@plain[..4], "data"));
+            check(|slice|::bytes_equal(@plain[4..], @zero[4..]));
+            |slice|::fill_bytes(@mutable nonce.bytes[..], 0xf3);
             check(|session|::seal(@mutable active, "", @large[..], @mutable ciphertext, @mutable nonce, @mutable tag) in |aead|::Status::TooLong);
+            check(|slice|::bytes_equal(@nonce.bytes[..], @zero[..12]));
+            check(|slice|::bytes_equal(@ciphertext[..], @zero[..]) && |slice|::bytes_equal(@tag.bytes[..], @zero[..16]));
             check(|session|::seal(@mutable active, "", "another", @mutable ciphertext, @mutable nonce, @mutable tag) in |aead|::Status::Success);
             check(nonce.bytes[11] == 2 && |slice|::bytes_equal(@nonce.bytes[..11], @zero[..11]));
+            let saved_nonce: |aead|::Nonce = nonce;
+            let saved_tag: |aead|::Tag = tag;
+            mutable saved: [u8; 7];
+            check(|slice|::copy_bytes_range(@ciphertext[..], @mutable saved[..], 0, 0, 7));
             check(|session|::seal(@mutable active, "", "data", @mutable ciphertext, @mutable nonce, @mutable tag) in |aead|::Status::Exhausted);
+            check(|slice|::bytes_equal(@nonce.bytes[..], @zero[..12]));
             check(|slice|::bytes_equal(@ciphertext[..], @zero[..]) && |slice|::bytes_equal(@tag.bytes[..], @zero[..16]));
+            check(|session|::open(@active, @saved_nonce, "", @saved[..], @saved_tag, @mutable plain) in |aead|::Status::Success);
+            check(|slice|::bytes_equal(@plain[..7], "another"));
             |session|::close(move active);
         }
     };

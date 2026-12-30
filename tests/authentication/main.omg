@@ -93,7 +93,12 @@ machine credentials()
     check(|stun|::derive_sha256("bad:user", "relay.test", "x", @mutable key) == 0 && |slice|::bytes_equal(@key[..], @zero[..]));
     check(|stun|::derive_legacy("u", "bad realm", "x", @mutable key) == 0);
     check(|stun|::derive_sha256("u", "r", "", @mutable key) == 0);
-    check(|stun|::derive_sha256("u", "r", @zero[..], @mutable key) == 0);
+    mutable password: [u8; 509];
+    |slice|::fill_bytes(@mutable password[..], 0x61);
+    check(|stun|::derive_sha256("u", "r", @password[..508], @mutable key) == 32);
+    |slice|::fill_bytes(@mutable key[..], 0xa5);
+    check(|stun|::derive_sha256("u", "r", @password[..], @mutable key) == 0);
+    check(|slice|::bytes_equal(@key[..], @zero[..]));
     check(|stun|::derive_sha256("u", "r", "a:b", @mutable key) == 32);
     |stun|::clear(@mutable key);
     check(|slice|::bytes_equal(@key[..], @zero[..]));

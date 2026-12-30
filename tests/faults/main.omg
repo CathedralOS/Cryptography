@@ -41,6 +41,9 @@ machine records()
     mutable storage: [u8; 32];
     generation(@mutable storage);
     check(|slice|::bytes_equal(@storage[..], @zero[..32]));
+    storage[0] = 0x42;
+    failed_sender(@mutable storage);
+    check(|slice|::bytes_equal(@storage[..], @zero[..32]));
     let key: |aead|::Key<'_> = |aead|::Key { bytes: @storage };
     mutable out: [u8; 4096];
     mutable nonce: |aead|::Nonce;
@@ -50,7 +53,7 @@ machine records()
     check(|aead|::seal_with_nonce(|aead|::Algorithm::Aes256Gcm, @key, @nonce, "", "payload", @mutable out, @mutable tag) in |aead|::Status::ProviderFailure);
     check(|slice|::bytes_equal(@out[..], @zero[..]) && |slice|::bytes_equal(@tag.bytes[..], @zero[..16]));
     check(|aead|::open(|aead|::Algorithm::ChaCha20Poly1305, @key, @nonce, "", "data", @tag, @mutable out) in |aead|::Status::ProviderFailure);
-    check(|aead|::run(10, "", "data", @mutable out, @mutable tag, 0) in |aead|::Status::Success);
+    check(|aead|::run(10, "aad", "data", @mutable out, @mutable tag, |aead|::Direction::Open) in |aead|::Status::Success);
     check(out[0] == 0xa5 && out[3] == 0xa5 && out[4] == 0);
     failed_record(2);
     failed_record(3);
@@ -60,6 +63,50 @@ machine records()
     failed_record(7);
     failed_record(8);
     failed_record(9);
+    failed_record(11);
+    failed_record(12);
+    failed_record(13);
+    failed_record(14);
+}
+
+machine failed_sender(
+    storage: @mutable [u8; 32]
+)
+    crashes? Trap
+{
+    let generated: |session|::Generation<'_> = |session|::start(storage, |aead|::Algorithm::Aes256Gcm, 2);
+    match move generated {
+        |session|::Generation::Unavailable -> check(false),
+        |session|::Generation::Ready { sender } -> {
+            mutable active: |session|::Sender<'_> = move sender;
+            failed_attempt(@mutable active, false);
+            failed_attempt(@mutable active, false);
+            failed_attempt(@mutable active, true);
+            |session|::close(move active);
+        }
+    };
+}
+
+machine failed_attempt<'storage>(
+    sender: @mutable |session|::Sender<'storage>,
+    exhausted: bool8
+)
+    crashes? Trap
+{
+    mutable zero: [u8; 4096];
+    mutable ciphertext: [u8; 4096];
+    mutable nonce: |aead|::Nonce;
+    mutable tag: |aead|::Tag;
+    |slice|::fill_bytes(@mutable ciphertext[..], 0xf1);
+    |slice|::fill_bytes(@mutable nonce.bytes[..], 0xf2);
+    |slice|::fill_bytes(@mutable tag.bytes[..], 0xf3);
+    let status: |aead|::Status = |session|::seal(sender, "aad", "test", @mutable ciphertext, @mutable nonce, @mutable tag);
+    match exhausted {
+        true -> check(status in |aead|::Status::Exhausted),
+        false -> check(status in |aead|::Status::ProviderFailure)
+    };
+    check(|slice|::bytes_equal(@nonce.bytes[..], @zero[..12]) && |slice|::bytes_equal(@tag.bytes[..], @zero[..16]));
+    check(|slice|::bytes_equal(@ciphertext[..], @zero[..]));
 }
 
 machine generation(
@@ -86,7 +133,7 @@ machine failed_record(
     mutable tag: |aead|::Tag;
     mutable out: [u8; 4096];
     mutable zero: [u8; 4096];
-    let status: |aead|::Status = |aead|::run(ctx, "aad", "data", @mutable out, @mutable tag, 0);
+    let status: |aead|::Status = |aead|::run(ctx, "aad", "data", @mutable out, @mutable tag, |aead|::Direction::Open);
     match ctx == 9 {
         true -> check(status in |aead|::Status::Rejected),
         false -> check(status in |aead|::Status::ProviderFailure)

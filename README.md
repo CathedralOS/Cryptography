@@ -124,8 +124,9 @@ See the [working consumer](tests/aead/main.omg) for the full sequence.
    ciphertext slice and tag. Use only the original length of the output
    and only on `Success`. The sender can still open records after
    exhausting its encryption budget.
-4. Consume the sender with `close` to cleanse the borrowed key. Its records
-   then become unreadable. Never fork, clone or roll back an active sender.
+4. Consume the sender with `close` to cleanse the borrowed key. The sender
+   can no longer open records. Protect any other copies of key material.
+   Never fork, clone or roll back an active sender.
 
 For externally provisioned protocol keys, [aead](openssl/aead.omg) exposes
 `Key`, `Nonce`, `Tag`, `seal_with_nonce` and `open`. Only use the explicit
@@ -135,8 +136,10 @@ under that key, including across processes and restarts. Call
 
 Both APIs support AES-256-GCM and ChaCha20-Poly1305. Each record accepts
 up to 4096 bytes of associated data and 4096 bytes of payload, including
-empty inputs. Output buffers are 4096 bytes. Unused output bytes and
-failed outputs are zero. Reject every status other than `Success` and
+empty inputs. Output buffers are 4096 bytes. Unused output bytes are
+zero. On failure, `open` clears the plaintext and sealing clears the
+ciphertext and tag. Managed sealing also clears the output nonce.
+Reject every status other than `Success` and
 avoid returning detailed error distinctions to an untrusted peer.
 Read [key and record handling](SECURITY.md#authenticated-records) before use.
 

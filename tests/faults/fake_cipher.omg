@@ -45,7 +45,21 @@ Cipher satisfies |cipher|::Provider {
         input: @[u8; 4096],
         n: i32
     ) -> i32 {
-        $written = n;
+        match ctx {
+            11 -> {
+                $written = 0;
+            },
+            12 -> {
+                $written = -1;
+            },
+            13 -> {},
+            14 -> {
+                $written = 4097;
+            },
+            _ -> {
+                $written = n;
+            }
+        };
         transition ctx == 2 {
             true -> 0,
             false -> 1
@@ -112,8 +126,14 @@ Cipher satisfies |cipher|::Provider {
         bytes: @mutable [u8; 32],
         n: i32
     ) -> i32 {
+        // An explicit sentinel selects successful generation for the
+        // managed-sender fault test. The synthetic GET_TAG still fails.
+        let succeed: bool8 = bytes[0] == 0x42;
         |slice|::fill_bytes(@mutable bytes[..], 0xa5);
-        -1
+        transition succeed {
+            true -> 1,
+            false -> -1
+        }
     }
 
     machine wipe_key(
