@@ -1,102 +1,128 @@
-use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/proof/foundation.omg as proof;
 
-machine equal32(
-    expected: @[u8; 32],
-    tag: @[u8; 32]
-) -> bool8 {
-    let block: Block<0> = block_difference::<0>(@expected[..], @tag[..]);
-    block.delta == 0
-}
+// These predicates describe byte equality on the original arrays. Only
+// the machines below run. Their XOR and OR reductions have no early exit.
 
-machine equal64(
-    expected: @[u8; 64],
-    tag: @[u8; 64]
-) -> bool8 {
-    let first_half: Block<0> = block_difference::<0>(@expected[..], @tag[..]);
-    let second_half: Block<32> = block_difference::<32>(@expected[..], @tag[..]);
-    no_difference(first_half, second_half)
-}
+let matches2 < const Size: u64 >(first: @[u8; Size], second: @[u8; Size], start: u64): |proof|::Strict<0> = first[start] == second[start] && first[start + 1] == second[start + 1];
 
-// The offset is a type index. The reduction needs one pair at each
-// position, and both loads use that same index.
-data Pair<const Offset: u64> [copy] {
-    left: u64;
-    right: u64;
-}
+let matches4 < const Size: u64 >(first: @[u8; Size], second: @[u8; Size], start: u64): |proof|::Strict<0> = matches2::<Size>(first, second, start)
+    && matches2::<Size>(first, second, start + 2);
 
-machine read_pair<const Offset: u64>(
-    left: @[u8],
-    right: @[u8]
-) -> Pair<Offset>
-    requires embed(Offset) + 8 <= embed(left.length) && embed(Offset) + 8 <= embed(right.length)
+let matches8 < const Size: u64 >(first: @[u8; Size], second: @[u8; Size], start: u64): |proof|::Strict<0> = matches4::<Size>(first, second, start)
+    && matches4::<Size>(first, second, start + 4);
+
+let matches16 < const Size: u64 >(first: @[u8; Size], second: @[u8; Size], start: u64): |proof|::Strict<0> = matches8::<Size>(first, second, start)
+    && matches8::<Size>(first, second, start + 8);
+
+let matches32 < const Size: u64 >(first: @[u8; Size], second: @[u8; Size], start: u64): |proof|::Strict<0> = matches16::<Size>(first, second, start)
+    && matches16::<Size>(first, second, start + 16);
+
+machine byte_difference(
+    left: u8,
+    right: u8
+) -> u8
+    ensures (result == 0) == (left == right)
 {
-    Pair::<Offset> {
-        left: |bytes|::load_u64_le(left, Offset),
-        right: |bytes|::load_u64_le(right, Offset)
-    }
+    left ^ right
 }
 
-// Keep the two halves distinct until the final OR. A second copy of
-// the first half cannot satisfy the Block<32> parameter.
-data Block<const Start: u64> [copy] {
-    delta: u64;
-}
-
-machine block_difference<const Start: u64>(
-    expected: @[u8],
-    tag: @[u8]
-) -> Block<Start>
-    requires embed(Start) + 32 <= embed(expected.length) && embed(Start) + 32 <= embed(tag.length)
-{
-    let left: @[u8] = @expected[Start..Start + 32];
-    let right: @[u8] = @tag[Start..Start + 32];
-    let first: Pair<0> = read_pair::<0>(left, right);
-    let second: Pair<8> = read_pair::<8>(left, right);
-    let third: Pair<16> = read_pair::<16>(left, right);
-    let fourth: Pair<24> = read_pair::<24>(left, right);
-    Block::<Start> { delta: reduce_words(first, second, third, fourth) }
-}
-
-machine reduce_words(
-    first: Pair<0>,
-    second: Pair<8>,
-    third: Pair<16>,
-    fourth: Pair<24>
-) -> u64
-    ensures (result == 0) == (first.left == first.right && second.left == second.right && third.left == third.right && fourth.left == fourth.right)
-{
-    let low: u64 = combined(pair_difference(first), pair_difference(second));
-    let high: u64 = combined(pair_difference(third), pair_difference(fourth));
-    combined(low, high)
-}
-
-machine pair_difference<const Offset: u64>(
-    pair: Pair<Offset>
-) -> u64
-    ensures result == (pair.left ^ pair.right)
-    ensures (result ^ pair.right) == pair.left
-    ensures (result == 0) == (pair.left == pair.right)
-{
-    pair.left ^ pair.right
-}
-
-// No nonzero difference can be lost in the reduction.
-machine combined(
-    left: u64,
-    right: u64
-) -> u64
+machine combine(
+    left: u8,
+    right: u8
+) -> u8
     ensures result == (left | right)
     ensures result >= left && result >= right
 {
     left | right
 }
 
-machine no_difference(
-    first_half: Block<0>,
-    second_half: Block<32>
-) -> bool8
-    ensures result == (first_half.delta == 0 && second_half.delta == 0)
+// Give the caller both directions of the zero test. The OR bounds in
+// combine prove that no nonzero difference can disappear.
+machine merge(
+    low: u8,
+    high: u8
+) -> u8
+    ensures (result == 0) == (low == 0 && high == 0)
 {
-    let delta: u64 = combined(first_half.delta, second_half.delta);
-    delta == 0
+    combine(low, high)
+}
+
+machine difference2<const Size: u64, const Start: u64>(
+    first: @[u8; Size],
+    second: @[u8; Size]
+) -> u8
+    requires embed(Start) + 2 <= embed(Size)
+    ensures (result == 0) == matches2::<Size>(first, second, Start)
+{
+    let low: u8 = byte_difference(first[Start], second[Start]);
+    let high: u8 = byte_difference(first[Start + 1], second[Start + 1]);
+    merge(low, high)
+}
+
+machine difference4<const Size: u64, const Start: u64>(
+    first: @[u8; Size],
+    second: @[u8; Size]
+) -> u8
+    requires embed(Start) + 4 <= embed(Size)
+    ensures (result == 0) == matches4::<Size>(first, second, Start)
+{
+    let low: u8 = difference2::<Size, Start>(first, second);
+    let high: u8 = difference2::<Size, Start + 2>(first, second);
+    merge(low, high)
+}
+
+machine difference8<const Size: u64, const Start: u64>(
+    first: @[u8; Size],
+    second: @[u8; Size]
+) -> u8
+    requires embed(Start) + 8 <= embed(Size)
+    ensures (result == 0) == matches8::<Size>(first, second, Start)
+{
+    let low: u8 = difference4::<Size, Start>(first, second);
+    let high: u8 = difference4::<Size, Start + 4>(first, second);
+    merge(low, high)
+}
+
+machine difference16<const Size: u64, const Start: u64>(
+    first: @[u8; Size],
+    second: @[u8; Size]
+) -> u8
+    requires embed(Start) + 16 <= embed(Size)
+    ensures (result == 0) == matches16::<Size>(first, second, Start)
+{
+    let low: u8 = difference8::<Size, Start>(first, second);
+    let high: u8 = difference8::<Size, Start + 8>(first, second);
+    merge(low, high)
+}
+
+machine difference32<const Size: u64, const Start: u64>(
+    first: @[u8; Size],
+    second: @[u8; Size]
+) -> u8
+    requires embed(Start) + 32 <= embed(Size)
+    ensures (result == 0) == matches32::<Size>(first, second, Start)
+{
+    let low: u8 = difference16::<Size, Start>(first, second);
+    let high: u8 = difference16::<Size, Start + 16>(first, second);
+    merge(low, high)
+}
+
+machine equal32(
+    first: @[u8; 32],
+    second: @[u8; 32]
+) -> bool8
+    ensures (result == true) == matches32::<32>(first, second, 0)
+{
+    difference32::<32, 0>(first, second) == 0
+}
+
+machine equal64(
+    first: @[u8; 64],
+    second: @[u8; 64]
+) -> bool8
+    ensures (result == true) == (matches32::<64>(first, second, 0) && matches32::<64>(first, second, 32))
+{
+    let low: u8 = difference32::<64, 0>(first, second);
+    let high: u8 = difference32::<64, 32>(first, second);
+    merge(low, high) == 0
 }

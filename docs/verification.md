@@ -18,7 +18,7 @@ proof search.
 | [SHA-224 and SHA-256 input](../native/hash/sha256.omg) | An update adds the exact input length to the previous total. The combined input fits the 64-bit bit count. The pending count is the absolute byte position modulo 64. Padding including the marker takes 1–64 bytes and leaves exactly eight length bytes in one or two blocks. |
 | [Wide SHA-2](../native/hash/sha512.omg) | Exact byte counts, padding with room for the 16-byte length, allowed digest widths, and the 64-bit Ch and Maj identities in [64-bit compression](../native/hash/sha2/compress64.omg). For a byte count n the high word is floor(n / 2⁶¹) ≤ 7 and the low word is 8 × (n mod 2⁶¹). |
 | [SHA-3](../native/hash/sha3.omg) and [SHAKE](../native/hash/shake.omg) | SHA-3 rate plus twice the output width is 200 bytes. Sponge operations respect phase and cursor bounds. Linear SHAKE readers are consumed on close. |
-| [MAC comparison](../native/mac/comparison.omg) | Each XOR is zero exactly when the words match. The reduction of four pairs is zero exactly when all four pairs match. For 64-byte tags the final decision accepts exactly when both 32-byte reductions are zero. |
+| [MAC comparison](../native/mac/comparison.omg) | For arbitrary fixed arrays, `equal32` and `equal64` return true exactly when every corresponding byte is equal. |
 | [KMAC256](../native/mac/kmac256.omg) | The encoded customization bit count fits in 64 bits and uses the minimal positive byte width. Padding ends on the sponge rate boundary, adding less than one block. |
 | [HKDF](../native/kdf/hkdf_sha256.omg) | The accepted output length is exactly 1–8160. The block index stays below 255, the one-based counter fits in a byte and the returned end offset equals the output length. Writes are bounded. |
 | [OpenSSL](../openssl/digest.omg) | Context operations require nonzero handles, updates fit the 4096-byte buffer and API results have either zero length or exactly the algorithm's width. |
@@ -33,15 +33,14 @@ words, or that imported code obeys its ABI. A test changing XOR
 to OR in Ch failed verification. Reducing the HKDF loop limit by one also
 failed the end-offset proof. Both mutations were reverted.
 
-The comparison proof starts with the words in each `Pair<Offset>`.
-Both loads use the same offset. Omega checks their bounds and requires
-the four pair types at offsets 0, 8, 16 and 24 in `reduce_words`.
-For KMAC, `no_difference` requires both `Block<0>` and `Block<32>`.
-Passing the third pair in the fourth position failed type checking.
-Using the third pair twice inside the reduction failed its postcondition.
-The indices describe the requested positions. They cannot prove the
-contents of the views or the values returned by the loader. Whole-slice
-equality and constant execution time remain outside the proof.
+The comparison predicates expand down to indexed bytes in both input arrays.
+The proof starts with the equivalence between zero XOR and byte equality.
+Each OR is zero exactly when both inputs are zero. The checker composes
+these facts through consecutive groups of 2, 4, 8, 16 and 32 bytes and
+through both halves of a 64-byte tag. Reading one array twice, overlapping
+two groups by one byte or duplicating the first half failed verification in
+isolated copies. The result covers comparison of the supplied arrays.
+It gives no guarantee about the calculation of a tag or execution time.
 
 ## Independent checks
 
