@@ -3,6 +3,7 @@ use {crypto_native}/mac/hmac_sha256.omg as hmac;
 use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
 use {omega}/language/core/collections/slice.omg;
 use kmac_vectors.omg;
+use stream.omg;
 
 machine main()
     crashes? Trap
@@ -24,6 +25,7 @@ machine main()
     hmac_vectors();
     hkdf_vectors();
     |kmac_vectors|::run();
+    |stream|::run();
 }
 
 machine hkdf_vectors()
