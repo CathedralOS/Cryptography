@@ -1,0 +1,25 @@
+use {crypto_openssl}/digest.omg;
+use {omega}/language/core/collections/slice.omg;
+
+machine main()
+    crashes? Trap
+{
+    mutable empty: [u8; 64];
+    mutable challenge: [u8; 60];
+    let d: |digest|::Digest = |digest|::sha256(@empty[..]);
+    let accept: |digest|::Digest = |digest|::websocket_challenge(@challenge);
+    let valid: bool8 = d.length == 0 && accept.length == 0 && |slice|::bytes_equal(@d.bytes[..], @empty[..]) && |slice|::bytes_equal(
+        @accept.bytes[..],
+        @empty[..]
+    );
+    match valid {
+        true -> {},
+        false -> fail()
+    };
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}

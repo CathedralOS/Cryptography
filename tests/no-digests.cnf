@@ -1,0 +1,7 @@
+openssl_conf = test_config
+[test_config]
+providers = test_providers
+[test_providers]
+null = nothing
+[nothing]
+activate = 1

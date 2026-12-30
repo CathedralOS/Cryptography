@@ -1,0 +1,121 @@
+use {omega}/language/core/memory/unsafe.omg as trust;
+use {omega}/language/core/collections/slice.omg;
+
+boundary trait Provider {
+    machine create(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine release(
+        ctx: u64
+    )
+        reaches |trust|::ForeignCodeExecution;
+
+    machine sha1(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine sha256(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine sha384(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine sha512(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine init(
+        ctx: u64,
+        algorithm: u64,
+        engine: u64
+    ) -> i32
+        reaches |trust|::ForeignCodeExecution;
+
+    machine update(
+        ctx: u64,
+        input: @[u8; 4096],
+        size: u64
+    ) -> i32
+        reaches |trust|::ForeignCodeExecution;
+
+    machine finish(
+        ctx: u64,
+        output: @mutable [u8; 64],
+        size: @mutable u32
+    ) -> i32
+        reaches |trust|::ForeignCodeExecution;
+}
+
+public data Digest [copy] {
+    bytes: [u8; 64];
+    length: u32;
+}
+
+public machine sha256(
+    input: @[u8]
+) -> Digest {
+    calculate(input, Provider::sha256(), 32)
+}
+
+public machine sha384(
+    input: @[u8]
+) -> Digest {
+    calculate(input, Provider::sha384(), 48)
+}
+
+public machine sha512(
+    input: @[u8]
+) -> Digest {
+    calculate(input, Provider::sha512(), 64)
+}
+
+// Only for the RFC 6455 opening challenge. This is not an authenticator.
+public machine websocket_challenge(
+    input: @[u8; 60]
+) -> Digest {
+    calculate(@input[..], Provider::sha1(), 20)
+}
+
+machine calculate(
+    input: @[u8],
+    algorithm: u64,
+    expected: u32
+) -> Digest {
+    mutable output: Digest;
+    let ctx: u64 = Provider::create();
+    let ok: bool8 = ctx != 0 && algorithm != 0 && Provider::init(ctx, algorithm, 0) == 1 && feed(ctx, input, 0) && Provider::finish(
+        ctx,
+        @mutable output.bytes,
+        @mutable output.length
+    ) == 1;
+    Provider::release(ctx);
+    mutable failed: Digest;
+    transition ok && output.length == expected {
+        true -> output,
+        false -> failed
+    }
+}
+
+machine feed(
+    ctx: u64,
+    input: @[u8],
+    at: u64
+) -> bool8
+    requires at <= input.length
+    terminates by input.length - at
+{
+    mutable block: [u8; 4096];
+    let n: u64 = match input.length - at > 4096 {
+        true -> 4096,
+        false -> input.length - at
+    };
+    let success: bool8 = |slice|::copy_bytes_range(input, @mutable block[..], at, 0, n) && Provider::update(ctx, @block, n) == 1;
+    transition {
+        !success -> false,
+        input.length - at <= 4096 -> true,
+        _ -> feed(ctx, input, at + 4096)
+    }
+}
