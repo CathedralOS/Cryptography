@@ -137,13 +137,20 @@ indices so callers can select a byte without adding a runtime read.
 byte before it retains its original value, and any selected byte after
 it is zero. Starting `clear_prefix` at zero establishes a zero at any
 selected position below 56. The [length writer](../native/hash/sha256.omg)
-preserves any selected byte below 56 while writing bytes 56 through 63.
+preserves three selected positions below 56 while writing the length.
 
-The production caller uses 0 and 63 for the first helper and 0 for the
-other two. In isolated checks, changing the marker to 0x81 or stopping
-either clearing loop one byte early failed verification. The proof
-still needs to relate each complete block consumed by compression to
-the original message, including its pending bytes.
+With fewer than 56 pending bytes, `single_block` carries the three
+observations through the length write. Its caller selects byte 0,
+the marker and byte 55. For 56 through 63 pending bytes, the caller
+selects bytes 0 and 63 in the first block and byte 0 in `second_block`.
+Both final block contracts include all eight big-endian bytes of the
+original byte count multiplied by eight.
+
+In isolated checks, changing the marker to 0x81 or stopping either
+clearing loop one byte early failed verification. Passing a zero count
+to the length writer blocked both final block proofs with incomplete
+code 36. The proof still needs to relate the pending bytes on entry to
+the original message and carry the block guarantees into compression.
 
 ## Native placement of a borrowed view
 

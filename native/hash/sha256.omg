@@ -237,6 +237,7 @@ machine padding_bytes(
     requires pending_bytes in PendingBytes
     ensures result >= 1 && result <= 64
     ensures (pending_bytes + result == 56) == (pending_bytes < 56)
+    ensures pending_bytes + result <= 64 || pending_bytes >= 56
     ensures pending_bytes + result + 8 == 64 || pending_bytes + result + 8 == 128
 {
     transition {
@@ -253,33 +254,71 @@ machine pad(
 )
     requires total in InputLength && pending_bytes in PendingBytes && pending_bytes == total % 64
 {
-    |padding|::begin(tail, pending_bytes, 0, 63);
     match pending_bytes + padding_bytes(pending_bytes) > 64 {
         true -> {
+            |padding|::begin(tail, pending_bytes, 0, 63);
             |compression|::compress(chaining_words, @tail[..]);
-            |padding|::clear_prefix(tail, 0, 0);
+            second_block(tail, total, pending_bytes, 0);
         },
-        false -> {}
+        false -> single_block(tail, total, pending_bytes, 0, 55)
     };
-    write_length(tail, total, 0);
     |compression|::compress(chaining_words, @tail[..]);
 }
+
+// A short suffix leaves room for the bit count after the marker.
+machine single_block(
+    tail: @mutable [u8; 64],
+    total: u64,
+    pending_bytes: u64,
+    earlier [erased]: u64,
+    selected [erased]: u64
+)
+    requires total in InputLength && pending_bytes == total % 64
+    requires pending_bytes in |padding|::BeforeLength && earlier <= pending_bytes
+    requires selected in |padding|::BeforeLength
+    ensures earlier == pending_bytes || tail[earlier] == old(tail[earlier])
+    ensures tail[pending_bytes] == 0x80
+    ensures selected <= pending_bytes || tail[selected] == 0
+    ensures length_at_end(tail, total * 8)
+{
+    |padding|::begin(tail, pending_bytes, earlier, selected);
+    write_length(tail, total, earlier, pending_bytes, selected);
+}
+
+// The preceding block already carried the marker.
+machine second_block(
+    tail: @mutable [u8; 64],
+    total: u64,
+    pending_bytes [erased]: u64,
+    selected [erased]: u64
+)
+    requires total in InputLength && pending_bytes == total % 64
+    requires pending_bytes >= 56
+    requires selected in |padding|::BeforeLength
+    ensures tail[selected] == 0
+    ensures length_at_end(tail, total * 8)
+{
+    |padding|::clear_prefix(tail, 0, selected);
+    write_length(tail, total, selected, selected, selected);
+}
+
+let length_at_end(tail: @[u8; 64], bits: u64): |proof|::Strict<0> = tail[56] == (((bits >> 56) & 255) as u8) && tail[57] == (((bits >> 48) & 255) as u8)
+    && tail[58] == (((bits >> 40) & 255) as u8) && tail[59] == (((bits >> 32) & 255) as u8) && tail[60] == (((bits >> 24) & 255) as u8) && tail[61] == (((bits >> 16) & 255) as u8)
+    && tail[62] == (((bits >> 8) & 255) as u8) && tail[63] == ((bits & 255) as u8);
 
 machine write_length(
     tail: @mutable [u8; 64],
     total: u64,
-    earlier [erased]: u64
+    earlier [erased]: u64,
+    marker [erased]: u64,
+    selected [erased]: u64
 )
-    requires total in InputLength && earlier < 56
+    requires total in InputLength && earlier in |padding|::BeforeLength
+    requires marker in |padding|::BeforeLength && selected in |padding|::BeforeLength
     ensures tail[earlier] == old(tail[earlier])
-    ensures tail[56] == ((((total * 8) >> 56) & 255) as u8)
-    ensures tail[57] == ((((total * 8) >> 48) & 255) as u8)
-    ensures tail[58] == ((((total * 8) >> 40) & 255) as u8)
-    ensures tail[59] == ((((total * 8) >> 32) & 255) as u8)
-    ensures tail[60] == ((((total * 8) >> 24) & 255) as u8)
-    ensures tail[61] == ((((total * 8) >> 16) & 255) as u8)
-    ensures tail[62] == ((((total * 8) >> 8) & 255) as u8)
-    ensures tail[63] == (((total * 8) & 255) as u8)
+    ensures tail[marker] == old(tail[marker])
+    ensures tail[selected] == old(tail[selected])
+    ensures length_at_end(tail, total * 8)
 {
     let bits: u64 = total * 8;
     tail[56] = ((bits >> 56) & 255) as u8;
