@@ -1,0 +1,25 @@
+use {crypto_native}/mac/hmac_sha256.omg as hmac;
+use {omega}/language/core/collections/slice.omg;
+
+machine main()
+    crashes? Trap
+    reaches none
+{
+    // Public example bytes only. Applications supply a random, secret key.
+    mutable storage: [u8; 32];
+    |slice|::fill_bytes(@mutable storage[..], 0x0b);
+    let key: |hmac|::Key<'_> = |hmac|::Key { bytes: @storage };
+    let tag: |hmac|::Tag = |hmac|::sign(@key, "record 1");
+    let original: bool8 = |hmac|::accept(@key, "record 1", @tag);
+    let changed: bool8 = |hmac|::accept(@key, "record 2", @tag);
+    match original && !changed {
+        true -> {},
+        false -> fail()
+    };
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}

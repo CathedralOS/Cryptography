@@ -1,9 +1,17 @@
 OMEGA ?= omega
-SOURCES := openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg tests/*/*.omg benchmarks/*.omg
+SOURCES := openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg native/hash/sha2/*.omg examples/*/*.omg tests/*/*.omg benchmarks/*.omg
 SUITES := digests authentication aead unavailable native long differential
+EXAMPLES := native_mac hosted_records
 
 .PHONY: verify format-check verify-native verify-openssl verify-differential verify-faults interpreted $(SUITES)
-verify: verify-native verify-openssl verify-differential verify-faults verify-rejections
+verify: verify-native verify-openssl verify-differential verify-faults verify-rejections verify-examples
+
+.PHONY: verify-examples $(EXAMPLES)
+verify-examples: $(EXAMPLES)
+$(EXAMPLES): format-check
+	timeout 120 $(OMEGA) --check --verify examples/$@/build.omg </dev/null
+	timeout 120 $(OMEGA) build --build-dir build/examples/$@ examples/$@/build.omg </dev/null
+	timeout 10 build/examples/$@/$@ </dev/null
 
 # An unrelated rejection (including a parser or build failure) is not a pass.
 # Use the ordinary consumer plans and require the pinned compiler diagnostic.
@@ -54,7 +62,7 @@ verify-differential: differential
 verify-faults: format-check
 	mkdir -p build/fault-fixture/ffi
 	cp tests/faults/*.omg openssl/digest.omg openssl/mac.omg openssl/stun.omg openssl/aead.omg openssl/session.omg build/fault-fixture/
-	cp openssl/ffi/*.omg build/fault-fixture/ffi/
+	cp openssl/ffi/evp.omg openssl/ffi/authentication.omg openssl/ffi/cipher.omg build/fault-fixture/ffi/
 	timeout 120 $(OMEGA) --check --verify build/fault-fixture/build.omg </dev/null
 	timeout 120 $(OMEGA) build --build-dir build/faults build/fault-fixture/build.omg </dev/null
 	timeout 10 build/faults/faults </dev/null

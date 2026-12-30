@@ -1,0 +1,14 @@
+use {omega}/language/core/memory/unsafe.omg as trust;
+use {omega}/build/dependency.omg;
+use main.omg as app;
+
+machine build(
+    plan: @mutable BuildPlan
+) {
+    plan.product = BuildProduct::Application { name: "hosted_records" };
+    Build::enable_unsafe::<|trust|::ForeignCodeExecution>(plan);
+    let package: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../openssl" });
+    let services: [BoundaryServiceReference; 1] = [Build::service::<|trust|::ForeignCodeExecution>(plan)];
+    _ = |dependency|::add(plan, package, @services[..]);
+    Build::bind(plan, linux_x86_64::ProgramEntry, |app|::main);
+}

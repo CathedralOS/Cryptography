@@ -1,0 +1,56 @@
+use {crypto_openssl}/aead.omg;
+use {crypto_openssl}/session.omg;
+use {omega}/language/core/collections/slice.omg;
+
+machine main()
+    crashes? Trap
+{
+    mutable storage: [u8; 32];
+    let generated: |session|::Generation<'_> = |session|::start(@mutable storage, |aead|::Algorithm::Aes256Gcm, 1);
+    let accepted: bool8 = match move generated {
+        |session|::Generation::Unavailable -> false,
+        |session|::Generation::Ready { sender } -> {
+            mutable active: |session|::Sender<'_> = move sender;
+            let success: bool8 = round_trip(@mutable active, "record 1");
+            // Close the sender even if sealing or opening failed.
+            |session|::close(move active);
+            success
+        }
+    };
+    match accepted {
+        true -> {},
+        false -> fail()
+    };
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+machine round_trip<'s>(
+    sender: @mutable |session|::Sender<'s>,
+    message: @[u8]
+) -> bool8
+    requires message.length <= 4096
+{
+    mutable nonce: |aead|::Nonce;
+    mutable tag: |aead|::Tag;
+    mutable ciphertext: [u8; 4096];
+    mutable plaintext: [u8; 4096];
+    let header: @[u8] = "example/v1";
+    let sealed: |aead|::Status = |session|::seal(sender, header, message, @mutable ciphertext, @mutable nonce, @mutable tag);
+    let success: bool8 = match sealed {
+        |aead|::Status::Success -> {
+            let opened: |aead|::Status = |session|::open(@$sender, @nonce, header, @ciphertext[..message.length], @tag, @mutable plaintext);
+            let authentic: bool8 = match opened {
+                |aead|::Status::Success -> |slice|::bytes_equal(@plaintext[..message.length], message),
+                _ -> false
+            };
+            authentic
+        },
+        _ -> false
+    };
+    success
+}

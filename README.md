@@ -19,9 +19,25 @@ before using it with secrets.
 The [qualification checklist](docs/qualification.md) identifies the evidence
 needed to designate a production release and the scope of the automated tests.
 
+## Start with a working consumer
+
+| Task | Example | Build plan | Run from the repository root |
+| --- | --- | --- | --- |
+| Sign a message and reject an altered one | [Native HMAC](examples/native_mac/main.omg) | [No delegated services](examples/native_mac/build.omg) | `make native_mac` |
+| Encrypt and authenticate one in-memory record | [Managed AES-GCM](examples/hosted_records/main.omg) | [OpenSSL 3](examples/hosted_records/build.omg) | `make hosted_records` |
+
+Follow the [toolchain setup](#verification) first. Both examples exit
+silently on success and trap on a failed check. When copying a build
+plan, adjust its dependency path relative to the new consumer directory.
+The HMAC example uses public fixture bytes. Provision a secret key for
+real messages.
+
+See the [source guide](docs/architecture.md) to trace an operation, find
+the corresponding tests or change a provider binding.
+
 ## Native Omega
 
-Register the [native package with no delegated services](tests/native/build.omg).
+Register the [native package with no delegated services](examples/native_mac/build.omg).
 The APIs take borrowed byte slices and use fixed local storage. They require
 no foreign libraries, entropy source, allocator or process configuration.
 The caller must establish the input bounds in each machine's `requires` clause.
@@ -33,8 +49,8 @@ The caller must establish the input bounds in each machine's `requires` clause.
 | [hash/sha512.omg](native/hash/sha512.omg) | `hash(variant, input)` | SHA-384, SHA-512, SHA-512/224 or SHA-512/256 |
 | [hash/sha3.omg](native/hash/sha3.omg) | `hash(variant, input)` | SHA3-224, SHA3-256, SHA3-384 or SHA3-512 |
 | [hash/shake.omg](native/hash/shake.omg) | `expand(variant, input, output)` | SHAKE128 or SHAKE256, filling the caller's slice |
-| [mac/hmac_sha256.omg](native/mac/hmac_sha256.omg) | `authenticate(key, message)`, `verify(key, message, tag)` | 32-byte tag or a Boolean |
-| [mac/kmac256.omg](native/mac/kmac256.omg) | `authenticate(key, message, customization)`, `verify(key, message, customization, tag)` | 64-byte tag or a Boolean, with a 32-byte key |
+| [mac/hmac_sha256.omg](native/mac/hmac_sha256.omg) | `sign(key, message)`, `accept(key, message, tag)` | Typed 32-byte tag or a Boolean |
+| [mac/kmac256.omg](native/mac/kmac256.omg) | `sign(key, message, customization)`, `accept(key, message, customization, tag)` | Typed 64-byte tag or a Boolean |
 | [kdf/hkdf_sha256.omg](native/kdf/hkdf_sha256.omg) | `derive(salt, input_key_material, info, output)` | Fills a mutable slice of 1–8160 bytes. Other lengths return false and leave the destination untouched. |
 
 For new protocols prefer the fixed-width typed API. Each MAC module has
@@ -42,7 +58,7 @@ its own `Key<'storage>` and `Tag`. A key borrows a 32-byte array for its
 lifetime and cannot be copied as a value. `sign` returns a tag and `accept`
 verifies it. KMAC takes the customization before the tag. Use
 `sha256.hash` (Omega spelling `|sha256|::hash`) for a distinct `Digest`.
-Raw byte APIs remain available for protocol compatibility.
+The raw byte APIs `authenticate` and `verify` remain available for protocol compatibility.
 
 ```omega
 use {crypto_native}/mac/hmac_sha256.omg as hmac;
@@ -110,7 +126,8 @@ versioned `OPENSSL_3.0.0` symbols.
 ## Hosted authenticated encryption
 
 For temporary records within a single process use [session](openssl/session.omg).
-See the [working consumer](tests/aead/main.omg) for the full sequence.
+See the [working consumer](examples/hosted_records/main.omg) for the full
+sequence and the [record tests](tests/aead/main.omg) for error handling.
 
 1. Provide exclusive 32-byte storage, an algorithm and a record budget
    between 1 and 2²⁴ to `start`. It generates a fresh key using
@@ -142,36 +159,6 @@ ciphertext and tag. Managed sealing also clears the output nonce.
 Reject every status other than `Success` and
 avoid returning detailed error distinctions to an untrusted peer.
 Read [key and record handling](SECURITY.md#authenticated-records) before use.
-
-## Verification
-
-Use [Omega 91593256d64](https://github.com/CathedralOS/Omega/tree/91593256d64b05e3d3ddcf10c75e6e240e1c533f)
-with its matching core library, GNU Make and GNU `timeout`. Omega 0.1.0
-lacks the required slice helpers. For sibling source checkouts, build
-`cargo build --locked --release -p omega` from Omega, then run the following
-from Cryptography.
-
-```console
-OMEGA_LIBRARY_ROOT="$PWD/../Omega/source/library" make verify OMEGA="$PWD/../Omega/target/release/omega"
-```
-
-With the matching compiler and library already configured, use `make verify`.
-The [workflow](.github/workflows/verify.yml) pins the compiler revision.
-Each target checks formatting, verifies contracts and rebuilds its programs.
-
-| Target | Coverage |
-| --- | --- |
-| `make verify-native` | Native and interpreted vectors, tag rejection, HKDF limits and native million-byte SHA-256 workload |
-| `make verify-openssl` | Digest, WebSocket, HMAC, credentials, authenticated encryption, key lifecycle, staging boundaries and a separate null-provider process |
-| `make verify-differential` | Native results against OpenSSL for 257 short cases, 4097 seeded cases and large staging boundaries |
-| `make verify-rejections` | Expected compiler errors for invalid hash states and widths, forged senders, key reads, counter resets and double finalization |
-| `make verify-faults` | Isolated Omega providers simulate initialization, update, finalization, return-value and size errors |
-| `make build-arm64` | Cross-compile the native vectors, million-byte test and benchmark for the ARM64 CI runner |
-| `make benchmark` | Run the [Omega benchmark](benchmarks/main.omg) and report the median of five batches per workload as CSV |
-| `make qualify` | Run all checks, repeat builds with compiler stage validators, compare binaries and emit SHA-256 checksums |
-
-See [the verification notes](docs/verification.md) for the evidence,
-performance measurement and scope of each proof.
 
 ## Protocol authentication
 
@@ -230,3 +217,34 @@ The [authentication tests](tests/authentication/main.omg) use synthetic
 credentials. The classic result agrees with coturn's turnadmin key for
 the same three inputs. The SHA-256 result agrees with the OpenSSL CLI.
 The unavailable-provider test checks both calls with the null provider.
+
+## Verification
+
+Use [Omega 91593256d64](https://github.com/CathedralOS/Omega/tree/91593256d64b05e3d3ddcf10c75e6e240e1c533f)
+with its matching core library, GNU Make and GNU `timeout`. Omega 0.1.0
+lacks the required slice helpers. For sibling source checkouts, build
+`cargo build --locked --release -p omega` from Omega, then run the following
+from Cryptography.
+
+```console
+OMEGA_LIBRARY_ROOT="$PWD/../Omega/source/library" make verify OMEGA="$PWD/../Omega/target/release/omega"
+```
+
+With the matching compiler and library already configured, use `make verify`.
+The [workflow](.github/workflows/verify.yml) pins the compiler revision.
+Each target checks formatting, verifies contracts and rebuilds its programs.
+
+| Target | Coverage |
+| --- | --- |
+| `make verify-examples` | Check, build and run both consumer examples |
+| `make verify-native` | Native and interpreted vectors, tag rejection, HKDF limits and native million-byte SHA-256 workload |
+| `make verify-openssl` | Digest, WebSocket, HMAC, credentials, authenticated encryption, key lifecycle, staging boundaries and a separate null-provider process |
+| `make verify-differential` | Native results against OpenSSL for 257 short cases, 4097 seeded cases and large staging boundaries |
+| `make verify-rejections` | Expected compiler errors for invalid hash states and widths, forged senders, key reads, counter resets and double finalization |
+| `make verify-faults` | Isolated Omega providers simulate initialization, update, finalization, return-value and size errors |
+| `make build-arm64` | Cross-compile the native vectors, million-byte test and benchmark for the ARM64 CI runner |
+| `make benchmark` | Run the [Omega benchmark](benchmarks/main.omg) and report the median of five batches per workload as CSV |
+| `make qualify` | Run all checks, repeat builds with compiler stage validators, compare binaries and emit SHA-256 checksums |
+
+See [the verification notes](docs/verification.md) for the evidence,
+performance measurement and scope of each proof.

@@ -1,4 +1,4 @@
-use hash/compression.omg;
+use hash/sha2/compress32.omg as compression;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {omega}/language/core/collections/slice.omg;
 use {omega}/language/core/numeric/integer.omg as int_ops;
