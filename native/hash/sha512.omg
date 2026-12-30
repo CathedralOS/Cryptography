@@ -4,6 +4,9 @@ use hash/sha2/compress64.omg as compression64;
 use hash/domains.omg;
 use {omega}/language/core/proof/foundation.omg as proof;
 use {omega}/language/core/collections/slice.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
 
 domain u64::PendingBytes requires self < 128;
 
@@ -20,12 +23,27 @@ public let has_width(variant: Variant, length: u64): |proof|::Strict<0> = ((vari
 
 public let can_append(prior_bytes: u64, additional_bytes: u64): |proof|::Strict<0> = additional_bytes <= 0xffffffffffffffffu64 - prior_bytes;
 
-public data Stream [linear] {
+public data Stream [linear]
+    access StreamAccess
+{
     variant: Variant;
     // Preserve the original public field name for existing consumers.
     h: [u64; 8];
     tail: [u8; 128];
     total: u64;
+}
+
+StreamAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(start)] });
+        |access|::allow_writers(@mutable plan, schema, [|reflect|::callable(update)]);
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(finish), |reflect|::callable(discard)]);
+        plan
+    }
 }
 
 public data Digest [copy]

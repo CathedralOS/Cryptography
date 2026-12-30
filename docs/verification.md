@@ -15,7 +15,7 @@ proof search.
 | Implementation | Checked properties |
 | --- | --- |
 | [SHA-256 compression](../native/hash/sha2/compress32.omg) | Four supplied bytes form a big-endian word. Each expansion word satisfies the FIPS 180-4 recurrence over the four indexed inputs. All eight round outputs satisfy the working-word equations with the selected schedule entry and constant. The reduced Ch and Maj expressions equal the direct Boolean definitions. Each of the eight final additions uses the corresponding incoming word. |
-| [SHA-224 and SHA-256 streams](../native/hash/sha256.omg) | SHA-256 starts at the eight IV words. Updates advance the total by the input length. Direct blocks start at aligned positions. A staged byte uses the absolute position modulo 64. The marker and padding leave exactly eight length bytes in one or two blocks. All eight stores encode the bit length, and each word encoder returns four big-endian bytes. |
+| [SHA-224 and SHA-256 streams](../native/hash/sha256.omg) | Both initializers return their respective eight IV words. Updates advance the total by the input length. Direct blocks start at aligned positions. A staged byte uses the absolute position modulo 64. The marker and padding leave exactly eight length bytes in one or two blocks. All eight stores encode the bit length, and each word encoder returns four big-endian bytes. |
 | [SHA-512 compression](../native/hash/sha2/compress64.omg) | Eight supplied bytes form a big-endian word. The four indexed schedule inputs, 64-bit Ch and Maj identities, eight working-word equations and eight final additions are checked as in the 32-bit transform. |
 | [Wide SHA-2 streams](../native/hash/sha512.omg) | Exact byte counts, aligned direct blocks, staged byte position modulo 128, padding with room for the 16-byte length and allowed digest widths. For a byte count n the high word is floor(n / 2⁶¹) ≤ 7 and the low word is 8 × (n mod 2⁶¹). All 16 stores encode the supplied high and low words. Each word encoder returns eight big-endian bytes. |
 | [SHA-3](../native/hash/sha3.omg) and [SHAKE](../native/hash/shake.omg) | SHA-3 rate plus twice the output width is 200 bytes. Sponge operations respect phase and cursor bounds. Linear SHAKE readers are consumed on close. |
@@ -135,8 +135,12 @@ It gives no guarantee about the calculation of a tag or execution time.
   sender issuance, secret reads, counter writes, reading or erasing key
   storage during an exclusive borrow, missing or repeated close, and budgets of zero or one above
   the maximum. Native cases cover double finalization, closing a SHAKE
-  reader twice, creating a reader from an unfinalized sponge, a 31-byte
+  reader twice, the squeezing phase requirement, a 31-byte
   digest and an incorrect 28-byte postcondition for streamed SHA-512/256.
+  Separate tests attempt to wrap SHA-256 as SHA-224, reset the SHA-256
+  count and switch SHA-512 or SHA-3 variants. SHAKE rejects changing
+  the domain separator, rewinding the cursor and constructing a reader
+  directly from an otherwise valid finalized sponge.
   BLAKE3 consumers cannot reset the total or inspect the internal state.
   Review any diagnostic change before updating the expected wording.
 * [Streaming vectors](../tests/native/stream.omg) check the complete

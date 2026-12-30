@@ -1,0 +1,7 @@
+use {crypto_native}/hash/sha512.omg;
+
+machine main() {
+    mutable stream: |sha512|::Stream = |sha512|::start(|sha512|::Variant::Sha512);
+    stream.variant = |sha512|::Variant::Sha384;
+    |sha512|::discard(move stream);
+}

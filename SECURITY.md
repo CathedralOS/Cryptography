@@ -46,6 +46,11 @@ guaranteed erasure here. If a deployment requires secure erasure, hardware
 key isolation or certified side-channel resistance, use a provider that
 meets those requirements. Do not use production secrets in test programs.
 
+Treat live hash state as sensitive. SHA-2, SHA-3 and SHAKE access policies
+restrict issuance, mutation and consumption. Callers can still read
+buffered input and intermediate words. Never log a stream or accept a
+serialized stream as a substitute for hashing the original data.
+
 The fixed-size MAC key wrappers borrow existing storage. They prevent
 accidental exchange of typed keys and tags across algorithms but permit
 explicit access to their bytes. The owner must manage the original

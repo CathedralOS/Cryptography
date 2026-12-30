@@ -101,8 +101,10 @@ are valid. The sum of all slice lengths must be at most 2⁶¹ − 1 bytes.
 The `sha256` module's `can_append(prior_bytes, additional_bytes)` proof
 predicate expresses this limit for either algorithm. It can appear in
 contracts that forward a slice to an existing stream.
-Use the state as issued. Never load chaining words or counters from untrusted
-storage. Discard consumes the handle without promising memory erasure.
+Use the state as issued. SHA-2, SHA-3 and SHAKE permit inspection but
+reserve construction, field writes and consumption for their API operations.
+Code that used struct literals or changed fields directly must switch to
+the streaming calls. Discard consumes the handle without promising memory erasure.
 See [the streaming consumer](tests/native/stream.omg).
 
 ### Wider digests and extendable output

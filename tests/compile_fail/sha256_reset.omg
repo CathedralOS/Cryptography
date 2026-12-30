@@ -1,0 +1,8 @@
+use {crypto_native}/hash/sha256.omg;
+
+machine main() {
+    mutable stream: |sha256|::Stream = |sha256|::start();
+    |sha256|::update(@mutable stream, "prefix");
+    stream.total = 0;
+    |sha256|::discard(move stream);
+}

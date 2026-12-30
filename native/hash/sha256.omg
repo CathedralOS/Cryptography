@@ -1,6 +1,9 @@
 use hash/sha2/compress32.omg as compression;
 use {omega}/language/core/collections/slice.omg;
 use {omega}/language/core/proof/foundation.omg as proof;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
 
 // FIPS 180-4 limits SHA-256 to messages shorter than 2^64 bits.
 public const MAX_BYTES: u64 = 2305843009213693951;
@@ -40,11 +43,50 @@ public machine digest(
 // initialize and update() to append. Do not import an untrusted state.
 public data Stream [linear]
     requires self.total in InputLength
+    access StreamAccess
 {
     // Preserve the original public field name for existing consumers.
     h: [u32; 8];
     tail: [u8; 64];
     total: u64;
+}
+
+StreamAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(
+            @schema,
+            |layout|::Issuance::Only {
+                routes: [|reflect|::callable(start), |reflect|::callable(start_sha224)]
+            }
+        );
+        |access|::allow_writers(@mutable plan, schema, [|reflect|::callable(update)]);
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(finish), |reflect|::callable(discard)]);
+        plan
+    }
+}
+
+// The SHA-224 wrapper shares this representation, but only this module
+// constructs it. The alternate initial state stays package-private.
+machine start_sha224(
+) -> Stream
+    ensures result.total == 0
+    ensures result.h[0] == 0xc1059ed8 && result.h[1] == 0x367cd507
+    ensures result.h[2] == 0x3070dd17 && result.h[3] == 0xf70e5939
+    ensures result.h[4] == 0xffc00b31 && result.h[5] == 0x68581511
+    ensures result.h[6] == 0x64f98fa7 && result.h[7] == 0xbefa4fa4
+    reaches none
+{
+    Stream {
+        h: [
+            0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4
+        ],
+        total: 0,
+        ..
+    }
 }
 
 public machine start(

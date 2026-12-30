@@ -1,8 +1,13 @@
-use {crypto_native}/hash/shake.omg;
+use {crypto_native}/hash/domains.omg;
 use {omega}/language/core/cryptography/sha3.omg as core;
 
-// An unfinalized sponge must never be usable as a SHAKE output reader.
+// Isolate the phase check from the reader's separate issuance policy.
+data OutputPhase
+    requires self.sponge in |domains|::Squeezing
+{
+    sponge: |core|::Sponge;
+}
+
 machine main() {
-    let reader: |shake|::Reader = |shake|::Reader { sponge: |core|::init_shake128() };
-    |shake|::close(move reader);
+    let invalid: OutputPhase = OutputPhase { sponge: |core|::init_shake128() };
 }
