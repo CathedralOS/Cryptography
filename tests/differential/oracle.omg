@@ -1,0 +1,76 @@
+// Independent, test-only OpenSSL HMAC. Stage each complete message in
+// one contiguous buffer so that the native part boundaries are tested.
+use {omega}/language/core/memory/unsafe.omg as trust;
+use {omega}/language/core/collections/slice.omg;
+
+boundary trait OpenSSL {
+    machine sha256(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine hmac(
+        md: u64,
+        key: @[u8; 256],
+        key_len: i32,
+        message: @[u8; 320],
+        n: u64,
+        output: @mutable [u8; 64],
+        size: @mutable u32
+    ) -> u64
+        requires md != 0 && key_len >= 0 && key_len <= 256 && n <= 320
+        reaches |trust|::ForeignCodeExecution;
+}
+
+machine check(
+    ok: bool8
+)
+    crashes? Trap
+{
+    transition ok {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    }
+}
+
+machine mac(
+    key: @[u8],
+    message: @[u8]
+) -> [u8; 32]
+    requires key.length <= 256 && message.length <= 320
+    crashes? Trap
+{
+    mutable padded: [u8; 256];
+    mutable data: [u8; 320];
+    mutable output: [u8; 64];
+    mutable size: u32;
+    mutable tag: [u8; 32];
+    check(|slice|::copy_bytes_range(key, @mutable padded[..], 0, 0, key.length));
+    check(|slice|::copy_bytes_range(message, @mutable data[..], 0, 0, message.length));
+    let md: u64 = OpenSSL::sha256();
+    let success: bool8 = md != 0 && OpenSSL::hmac(md, @padded, key.length as i32, @data, message.length, @mutable output, @mutable size) != 0;
+    check(success && size == 32);
+    check(|slice|::copy_bytes_range(@output[..], @mutable tag[..], 0, 0, 32));
+    tag
+}
+
+machine check_expand(
+    prk: @[u8; 32],
+    info: @[u8],
+    actual: @[u8; 64]
+)
+    requires info.length <= 256
+    crashes? Trap
+{
+    mutable data: [u8; 320];
+    check(|slice|::copy_bytes_range(info, @mutable data[..], 0, 0, info.length));
+    data[info.length] = 1;
+    let first: [u8; 32] = mac(@prk[..], @data[..info.length + 1]);
+    check(|slice|::bytes_equal(@first[..], @actual[..32]));
+    check(|slice|::copy_bytes_range(@first[..], @mutable data[..], 0, 0, 32));
+    check(|slice|::copy_bytes_range(info, @mutable data[..], 0, 32, info.length));
+    data[32 + info.length] = 2;
+    let second: [u8; 32] = mac(@prk[..], @data[..33 + info.length]);
+    check(|slice|::bytes_equal(@second[..], @actual[32..]));
+}

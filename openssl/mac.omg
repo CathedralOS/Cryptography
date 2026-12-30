@@ -1,34 +1,8 @@
 // One-shot HMAC for bounded protocol messages. Require an explicit key,
 // caller-selected algorithm and full-length tag. Never use a shared output.
-use {omega}/language/core/memory/unsafe.omg as trust;
 use {omega}/language/core/collections/slice.omg;
-use digest.omg;
-
-boundary trait Provider {
-    machine sign(
-        algorithm: u64,
-        key: @[u8; 512],
-        size: i32,
-        data_bytes: @[u8; 4096],
-        length: u64,
-        output: @mutable [u8; 64],
-        written: @mutable u32
-    ) -> u64
-        reaches |trust|::ForeignCodeExecution;
-
-    machine compare(
-        left: @[u8; 64],
-        right: @[u8; 64],
-        size: u64
-    ) -> i32
-        reaches |trust|::ForeignCodeExecution;
-
-    machine wipe(
-        key: @mutable [u8; 512],
-        size: u64
-    )
-        reaches |trust|::ForeignCodeExecution;
-}
+use ffi/evp.omg;
+use ffi/authentication.omg as auth;
 
 public data Tag [copy] {
     bytes: [u8; 64];
@@ -39,7 +13,7 @@ public machine sha256(
     key: @[u8],
     message: @[u8]
 ) -> Tag {
-    sign(key, message, |digest|::Provider::sha256(), 32)
+    sign(key, message, |evp|::Provider::sha256(), 32)
 }
 
 public machine verify_sha256(
@@ -56,7 +30,7 @@ public machine stun_integrity(
     key: @[u8],
     message: @[u8]
 ) -> Tag {
-    sign(key, message, |digest|::Provider::sha1(), 20)
+    sign(key, message, |evp|::Provider::sha1(), 20)
 }
 
 public machine verify_stun_integrity(
@@ -83,7 +57,7 @@ machine sign(
         0,
         message.length
     ) && |slice|::copy_bytes_range(key, @mutable secret[..], 0, 0, key.length);
-    let ok: bool8 = ready && key.length <= 512 && Provider::sign(
+    let ok: bool8 = ready && key.length <= 512 && |auth|::Provider::sign(
         algorithm,
         @secret,
         key.length as i32,
@@ -92,7 +66,7 @@ machine sign(
         @mutable tag.bytes,
         @mutable tag.length
     ) != 0;
-    Provider::wipe(@mutable secret, 512);
+    |auth|::Provider::wipe(@mutable secret, 512);
     transition ok && tag.length == size {
         true -> tag,
         false -> Tag { .. }
@@ -105,5 +79,9 @@ machine matches(
 ) -> bool8 {
     mutable other: [u8; 64];
     let n: u64 = tag.length as u64;
-    n != 0 && n <= 64 && n == expected.length && |slice|::copy_bytes_range(expected, @mutable other[..], 0, 0, n) && Provider::compare(@tag.bytes, @other, n) == 0
+    n != 0 && n <= 64 && n == expected.length && |slice|::copy_bytes_range(expected, @mutable other[..], 0, 0, n) && |auth|::Provider::compare(
+        @tag.bytes,
+        @other,
+        n
+    ) == 0
 }

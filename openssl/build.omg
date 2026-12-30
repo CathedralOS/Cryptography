@@ -1,15 +1,14 @@
 use {omega}/language/core/memory/unsafe.omg as trust;
 use {omega}/language/core/process/external_binding.omg as native;
-use digest.omg;
-use mac.omg;
-use stun.omg;
+use ffi/evp.omg;
+use ffi/authentication.omg as auth;
 
 machine build(
     plan: @mutable BuildPlan
 ) {
     plan.product = BuildProduct::Package { name: "crypto_openssl" };
     Build::enable_unsafe::<|trust|::ForeignCodeExecution>(plan);
-    Build::bind_native::<|digest|::Provider::create>(
+    Build::bind_native::<|evp|::Provider::create>(
         plan,
         linux_x86_64,
         |native|::ForeignBinding::DllImport {
@@ -20,7 +19,7 @@ machine build(
             }
         }
     );
-    Build::bind_native::<|digest|::Provider::release>(
+    Build::bind_native::<|evp|::Provider::release>(
         plan,
         linux_x86_64,
         |native|::ForeignBinding::DllImport {
@@ -31,7 +30,7 @@ machine build(
             }
         }
     );
-    Build::bind_native::<|digest|::Provider::sha1>(
+    Build::bind_native::<|evp|::Provider::sha1>(
         plan,
         linux_x86_64,
         |native|::ForeignBinding::DllImport {
@@ -42,7 +41,7 @@ machine build(
             }
         }
     );
-    Build::bind_native::<|stun|::Provider::legacy>(
+    Build::bind_native::<|auth|::Provider::legacy>(
         plan,
         linux_x86_64,
         |native|::ForeignBinding::DllImport {
@@ -53,7 +52,7 @@ machine build(
             }
         }
     );
-    Build::bind_native::<|stun|::Provider::calculate>(
+    Build::bind_native::<|auth|::Provider::calculate>(
         plan,
         linux_x86_64,
         |native|::ForeignBinding::DllImport {
@@ -64,7 +63,7 @@ machine build(
             }
         }
     );
-    Build::bind_native::<|digest|::Provider::sha256>(
+    Build::bind_native::<|evp|::Provider::sha256>(
         plan,
         linux_x86_64,
         |native|::ForeignBinding::DllImport {
@@ -75,7 +74,7 @@ machine build(
             }
         }
     );
-    Build::bind_native::<|digest|::Provider::sha384>(
+    Build::bind_native::<|evp|::Provider::sha384>(
         plan,
         linux_x86_64,
         |native|::ForeignBinding::DllImport {
@@ -86,7 +85,7 @@ machine build(
             }
         }
     );
-    Build::bind_native::<|digest|::Provider::sha512>(
+    Build::bind_native::<|evp|::Provider::sha512>(
         plan,
         linux_x86_64,
         |native|::ForeignBinding::DllImport {
@@ -97,7 +96,7 @@ machine build(
             }
         }
     );
-    Build::bind_native::<|digest|::Provider::init>(
+    Build::bind_native::<|evp|::Provider::init>(
         plan,
         linux_x86_64,
         |native|::ForeignBinding::DllImport {
@@ -108,7 +107,7 @@ machine build(
             }
         }
     );
-    Build::bind_native::<|digest|::Provider::update>(
+    Build::bind_native::<|evp|::Provider::update>(
         plan,
         linux_x86_64,
         |native|::ForeignBinding::DllImport {
@@ -119,7 +118,7 @@ machine build(
             }
         }
     );
-    Build::bind_native::<|digest|::Provider::finish>(
+    Build::bind_native::<|evp|::Provider::finish>(
         plan,
         linux_x86_64,
         |native|::ForeignBinding::DllImport {
@@ -130,7 +129,7 @@ machine build(
             }
         }
     );
-    Build::bind_native::<|mac|::Provider::sign>(
+    Build::bind_native::<|auth|::Provider::sign>(
         plan,
         linux_x86_64,
         |native|::ForeignBinding::DllImport {
@@ -141,7 +140,7 @@ machine build(
             }
         }
     );
-    Build::bind_native::<|mac|::Provider::compare>(
+    Build::bind_native::<|auth|::Provider::compare>(
         plan,
         linux_x86_64,
         |native|::ForeignBinding::DllImport {
@@ -152,7 +151,7 @@ machine build(
             }
         }
     );
-    Build::bind_native::<|mac|::Provider::wipe>(
+    Build::bind_native::<|auth|::Provider::wipe>(
         plan,
         linux_x86_64,
         |native|::ForeignBinding::DllImport {

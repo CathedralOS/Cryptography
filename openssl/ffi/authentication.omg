@@ -1,0 +1,45 @@
+use {omega}/language/core/memory/unsafe.omg as trust;
+
+boundary trait Provider {
+    machine sign(
+        algorithm: u64,
+        key: @[u8; 512],
+        size: i32,
+        data_bytes: @[u8; 4096],
+        length: u64,
+        output: @mutable [u8; 64],
+        written: @mutable u32
+    ) -> u64
+        requires algorithm != 0 && size > 0 && size <= 512 && length <= 4096
+        reaches |trust|::ForeignCodeExecution;
+
+    machine compare(
+        left: @[u8; 64],
+        right: @[u8; 64],
+        size: u64
+    ) -> i32
+        requires size > 0 && size <= 64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine wipe(
+        key: @mutable [u8; 512],
+        size: u64
+    )
+        requires size == 512
+        reaches |trust|::ForeignCodeExecution;
+
+    machine legacy(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine calculate(
+        input: @[u8; 512],
+        length: u64,
+        key: @mutable [u8; 512],
+        written: @mutable u32,
+        algorithm: u64,
+        engine: u64
+    ) -> i32
+        requires algorithm != 0 && engine == 0 && length <= 512
+        reaches |trust|::ForeignCodeExecution;
+}

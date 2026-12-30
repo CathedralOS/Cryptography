@@ -1,0 +1,40 @@
+name: Verify cryptography
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: Cryptography
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: CathedralOS/Omega
+          ref: 91593256d64b05e3d3ddcf10c75e6e240e1c533f
+          path: Omega
+          persist-credentials: false
+      - name: Build the pinned compiler
+        working-directory: Omega
+        run: cargo build --locked --release -j 2 -p omega
+      - name: Identify the hosted provider
+        run: openssl version -a
+      - name: Check contracts and exercise both packages
+        working-directory: Cryptography
+        env:
+          OMEGA: ${{ github.workspace }}/Omega/target/release/omega
+          OMEGA_LIBRARY_ROOT: ${{ github.workspace }}/Omega/source/library
+        run: make verify

@@ -1,45 +1,100 @@
 # Cryptography
 
-Omega packages for reusable cryptographic operations in CathedralOS projects.
-The first consumers are Network and Chromatic. Each package must identify its
-provider, supported targets, authority boundary, known-answer tests and failure
-behavior. Protocol policy stays with the consumer.
+Omega packages for CathedralOS applications. Choose a package explicitly in
+the consumer's build plan. Both are tested on Linux x86-64.
 
-## Contribution requirements
+| Package path | Import root | Authority | Operations |
+| --- | --- | --- | --- |
+| [openssl](openssl/) | `{crypto_openssl}` | `ForeignCodeExecution` | OpenSSL 3 SHA-256, SHA-384, SHA-512, WebSocket challenge, HMAC and STUN/TURN credentials |
+| [native](native/) | `{crypto_native}` | `reaches none` | SHA-256, HMAC-SHA-256, HKDF-SHA-256 and KMAC256 |
 
-Use established, maintained cryptographic providers for hosted targets. Keep
-native bindings isolated and expose typed operations. Keep keys, certificates
-and host policy out of pure wire codecs. Document what a successful call
-guarantees. Never downgrade on provider failure. Do not commit credentials,
-private keys, or captures from users.
+Use a maintained provider on hosted systems. A provider error must end the
+operation. No package automatically switches implementations. The new native
+code has local proofs and interoperability tests. It has not undergone an
+independent cryptographic audit. Read [security and assurance](SECURITY.md)
+before using it with secrets.
 
-## OpenSSL digests
+## Native Omega
 
-`openssl` provides `{crypto_openssl}/digest.omg` for Linux x86-64 with
-`libcrypto.so.3` and versioned OpenSSL 3 symbols. Consumers must explicitly
-admit and delegate ForeignCodeExecution. See `tests/digests/build.omg`.
-Native code runs with process privileges. Use a trusted loader, library,
-provider and configuration. OpenSSL may read configuration and load modules.
+Register the [native package with no delegated services](tests/native/build.omg).
+The APIs take borrowed byte slices and use fixed local storage. They require
+no foreign libraries, entropy source, allocator or process configuration.
+The caller must establish the input bounds in each machine's `requires` clause.
 
-- `sha256`, `sha384` and `sha512` accept byte slices. Read exactly the first
-  32, 48 or 64 bytes of the returned Digest after checking its length.
-- `websocket_challenge` is for RFC 6455 only. The 60 bytes are the ASCII
-  base64 nonce followed by the ASCII GUID. Base64 encode the 20 result
-  bytes in the protocol layer. This SHA-1 exchange provides no authentication.
-- On any digest API failure the length and bytes are zero. Reject the result.
-  A missing shared library or symbol can fail process startup.
+| Module under `{crypto_native}` | Calls | Result |
+| --- | --- | --- |
+| [hash/sha256.omg](native/hash/sha256.omg) | `digest(input)` | 32 bytes in standard big-endian order |
+| [mac/hmac_sha256.omg](native/mac/hmac_sha256.omg) | `authenticate(key, message)`, `verify(key, message, tag)` | 32-byte tag or a Boolean |
+| [mac/kmac256.omg](native/mac/kmac256.omg) | `authenticate(key, message, customization)`, `verify(key, message, customization, tag)` | 64-byte tag or a Boolean, with a 32-byte key |
+| [kdf/hkdf_sha256.omg](native/kdf/hkdf_sha256.omg) | `derive(salt, ikm, info, output)` | Fills a mutable slice of 1–8160 bytes. Other lengths return false and leave the destination untouched. |
 
-Private bindings pass opaque pointer-sized values in the platform ABI.
-Each invocation owns one EVP context, copies input through a 4096-byte
-buffer, checks each provider result and frees the context before returning.
-No pointers into caller storage are retained. These digests alone provide
-neither signature verification nor a keyed authenticator.
+For example, a caller with a fixed HMAC key and a parsed full tag can verify
+a message without granting any runtime services.
 
-Run `make verify` with Omega f0013bcf and OpenSSL 3. Native tests check
-whole digests of empty input, abc, zero-filled buffers of 4095, 4096,
-4097 and 16385 bytes, and the RFC 6455 example. Reproduce the boundary
-vectors with e.g. `head -c 4097 /dev/zero | sha256sum`. A separate process
-loads only OpenSSL's null provider and verifies failure without fallback.
+```omega
+use {crypto_native}/mac/hmac_sha256.omg as hmac;
+
+machine authentic(key: @[u8; 32], message: @[u8], tag: @[u8; 32]) -> bool8
+    requires message.length <= |hmac|::MAX_MESSAGE
+    reaches none
+{
+    |hmac|::verify(@key[..], message, tag)
+}
+```
+
+* SHA-256 accepts at most `MAX_BYTES` (2⁶¹ − 1 bytes). HMAC accepts keys up to
+  that limit and messages up to `MAX_MESSAGE` (64 fewer bytes). Choose a
+  random 32-byte HMAC key. Reject truncated or extended tags during parsing.
+* HKDF always extracts before expanding. Its salt and input key material
+  have the HMAC key and message limits. The `MAX_INFO` bound reserves room
+  for the previous block and counter. Empty salt implements the RFC 5869
+  default. Use distinct, unambiguously encoded `info` values for distinct
+  purposes, roles and output lengths. Derive only from high-entropy input.
+* KMAC256 uses the fixed-output construction in SP 800-185 with L = 512 bits.
+  Both parties must agree on the exact customization bytes. Empty customization
+  is supported. `MAX_CUSTOMIZATION` is 2⁶¹ − 1 bytes. Use a separate key for
+  each algorithm. Reject any verification returning false.
+
+## Hosted digests
+
+Import [`{crypto_openssl}/digest.omg`](openssl/digest.omg). Follow the
+[consumer build plan](tests/digests/build.omg) to admit and explicitly
+delegate `ForeignCodeExecution`. Linux x86-64 requires `libcrypto.so.3` with
+versioned `OPENSSL_3.0.0` symbols.
+
+* Check `Digest.length` **before** reading the corresponding prefix of
+  `Digest.bytes`. `sha256`, `sha384` and `sha512` return 32, 48 and 64 bytes
+  respectively on success. On API failure the length and all 64 bytes are
+  zero. SHA-256 also rejects inputs longer than 2⁶¹ − 1 bytes.
+* `websocket_challenge` accepts exactly 60 bytes, the ASCII base64 nonce
+  followed by the ASCII GUID. Base64 encode the successful 20-byte SHA-1
+  result at the protocol layer. Use this only for the RFC 6455 handshake.
+  It supplies no peer authentication.
+
+## Verification
+
+Use [Omega 91593256d64](https://github.com/CathedralOS/Omega/tree/91593256d64b05e3d3ddcf10c75e6e240e1c533f)
+with its matching core library, GNU Make and GNU `timeout`. Omega 0.1.0
+lacks the required slice helpers. For sibling source checkouts, build
+`cargo build --locked --release -p omega` from Omega, then run the following
+from Cryptography.
+
+```console
+OMEGA_LIBRARY_ROOT="$PWD/../Omega/source/library" make verify OMEGA="$PWD/../Omega/target/release/omega"
+```
+
+With the matching compiler and library already configured, use `make verify`.
+The [workflow](.github/workflows/verify.yml) pins the compiler revision.
+Each target checks formatting, verifies contracts and rebuilds its programs.
+
+| Target | Coverage |
+| --- | --- |
+| `make verify-native` | Native and interpreted vectors, tag rejection, HKDF limits and native million-byte SHA-256 workload |
+| `make verify-openssl` | Digest, WebSocket, HMAC and credential vectors, staging boundaries and a separate null-provider process |
+| `make verify-differential` | Native results against OpenSSL over 257 input lengths and larger SHA-256 boundaries |
+
+See [the verification notes](docs/verification.md) for the evidence,
+performance measurement and scope of each proof.
 
 ## Protocol authentication
 

@@ -1,0 +1,78 @@
+use {crypto_openssl}/digest.omg;
+use {crypto_native}/hash/sha256.omg;
+use {crypto_native}/mac/hmac_sha256.omg as hmac;
+use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
+use {omega}/language/core/collections/slice.omg;
+use oracle.omg;
+
+machine main()
+    crashes? Trap
+{
+    mutable data: [u8; 16386];
+    pattern(@mutable data[..], 0);
+    sweep(@data, 0);
+    // Offset the start as well as crossing the EVP staging boundary.
+    hash(@data[1..4096]);
+    hash(@data[1..4097]);
+    hash(@data[1..4098]);
+    hash(@data[1..8194]);
+    hash(@data[1..]);
+}
+
+machine hash(
+    input: @[u8]
+)
+    requires input.length <= 16385
+    crashes? Trap
+{
+    let expected: |digest|::Digest = |digest|::sha256(input);
+    let actual: [u8; 32] = |sha256|::digest(input);
+    |oracle|::check(expected.length == 32 && |slice|::bytes_equal(@expected.bytes[..32], @actual[..]));
+}
+
+machine sweep(
+    data: @[u8; 16386],
+    n: u64
+)
+    requires n <= 256
+    crashes? Trap
+    terminates by 256 - n
+{
+    hash(@data[1..1 + n]);
+    let key: @[u8] = @data[321..577 - n];
+    let message: @[u8] = @data[1..1 + n];
+    let info: @[u8] = @data[701..701 + n];
+    let tag: [u8; 32] = |oracle|::mac(key, message);
+    |oracle|::check(|hmac|::verify(key, message, @tag));
+    mutable derived: [u8; 64];
+    |oracle|::check(|hkdf|::derive(key, message, info, @mutable derived[..]));
+    |oracle|::check_expand(@tag, info, @derived);
+    transition {
+        n < 256 -> sweep(data, n + 1),
+        _ -> {}
+    }
+}
+
+machine pattern(
+    data: @mutable [u8],
+    i: u64
+)
+    requires i <= data.length
+    terminates by data.length - i
+{
+    transition {
+        i < data.length -> step(data, i),
+        _ -> {}
+    }
+
+    machine step(
+        data: @mutable [u8],
+        i: u64
+    )
+        requires i < data.length
+        terminates by data.length - i
+    {
+        data[i] = (i % 251) as u8;
+        pattern(data, i + 1)
+    }
+}

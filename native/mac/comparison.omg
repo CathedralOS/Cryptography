@@ -1,0 +1,65 @@
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+
+machine equal32(
+    expected: @[u8; 32],
+    tag: @[u8; 32]
+) -> bool8 {
+    let a: u64 = delta16(@expected[..16], @tag[..16]);
+    let b: u64 = delta16(@expected[16..], @tag[16..]);
+    no_difference(a, b)
+}
+
+machine equal64(
+    expected: @[u8; 64],
+    tag: @[u8; 64]
+) -> bool8 {
+    let a: u64 = delta16(@expected[..16], @tag[..16]);
+    let b: u64 = delta16(@expected[16..32], @tag[16..32]);
+    let c: u64 = delta16(@expected[32..48], @tag[32..48]);
+    let d: u64 = delta16(@expected[48..], @tag[48..]);
+    no_difference(combined(a, b), combined(c, d))
+}
+
+machine delta16(
+    left: @[u8],
+    right: @[u8]
+) -> u64
+    requires left.length == 16 && right.length == 16
+{
+    let low: u64 = difference(|bytes|::load_u64_le(left, 0), |bytes|::load_u64_le(right, 0));
+    let high: u64 = difference(|bytes|::load_u64_le(left, 8), |bytes|::load_u64_le(right, 8));
+    combined(low, high)
+}
+
+machine difference(
+    x: u64,
+    y: u64
+) -> u64
+    ensures (result ^ y) == x
+{
+    x ^ y
+}
+
+// No nonzero difference can be lost in the reduction.
+machine combined(
+    a: u64,
+    b: u64
+) -> u64
+    ensures result >= a && result >= b
+{
+    a | b
+}
+
+machine no_difference(
+    a: u64,
+    b: u64
+) -> bool8
+    ensures !result || (a == 0 && b == 0)
+{
+    let delta: u64 = combined(a, b);
+    // Separate proof branches only after reading and combining all words.
+    transition delta == 0 {
+        true -> true,
+        false -> false
+    }
+}

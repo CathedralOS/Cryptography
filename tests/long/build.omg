@@ -1,0 +1,12 @@
+use {omega}/build/dependency.omg;
+use main.omg as app;
+
+machine build(
+    plan: @mutable BuildPlan
+) {
+    plan.product = BuildProduct::Application { name: "million" };
+    let package: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../native" });
+    let services: [BoundaryServiceReference; 0] = [];
+    _ = |dependency|::add(plan, package, @services[..]);
+    Build::bind(plan, linux_x86_64::ProgramEntry, |app|::main);
+}
