@@ -28,6 +28,11 @@ together to compare results.
   buffering and padding live in the stream modules. The SHA-256 module
   issues its own initial state and a private alternate state for the
   SHA-224 wrapper. Both initial word sets are checked.
+* The [32-bit encoder](../native/hash/sha2/encode32.omg) serializes eight
+  words in order. SHA-224 keeps the first 28 bytes. The [64-bit encoder](../native/hash/sha2/encode64.omg)
+  clears unused words and the low half of the fourth word for SHA-512/224
+  before serializing all 64 bytes. Fixed positions let Omega check the
+  complete byte layout against the supplied final words.
 * [SHA-3](../native/hash/sha3.omg), [SHAKE](../native/hash/shake.omg) and
   [KMAC256](../native/mac/kmac256.omg) use the pinned Omega core's
   [Keccak sponge](https://github.com/CathedralOS/Omega/blob/de280aa7cf1d19f377a23f460385e5d1633b5fc1/source/library/core/cryptography/sha3.omg).

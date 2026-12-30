@@ -274,5 +274,6 @@ Each target checks formatting, verifies contracts and rebuilds its programs.
 | `make compare-benchmarks BASELINE=before.csv` | Check the latest benchmark against a saved report from the same machine. Optionally set `CANDIDATE=after.csv` |
 | `make qualify` | Run all checks, repeat builds with compiler stage validators, compare binaries and emit SHA-256 checksums |
 
-See [the verification notes](docs/verification.md) for the evidence,
-performance measurement and scope of each proof.
+See [the verification notes](docs/verification.md) for the evidence
+and performance measurements. The [proof boundaries](docs/proof-boundaries.md)
+show how to reproduce the remaining gaps in SHA-2 verification.

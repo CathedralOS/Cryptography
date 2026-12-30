@@ -1,0 +1,83 @@
+# Where the functional proofs stop
+
+Start with the [checked properties](verification.md#what-omega-checks).
+These examples explain why the SHA-2 implementation uses direct byte
+observations, fixed output positions and a separate executable model.
+The library and CI use [Omega de280aa7cf1](https://github.com/CathedralOS/Omega/tree/de280aa7cf1d19f377a23f460385e5d1633b5fc1).
+Recheck the examples when evaluating a newer compiler.
+
+## Observing a byte
+
+The core [little-endian load](https://github.com/CathedralOS/Omega/blob/de280aa7cf1d19f377a23f460385e5d1633b5fc1/source/library/core/collections/byte_observation.omg)
+requires space for eight bytes. Its declaration supplies no postcondition
+relating the returned bits to indexed input bytes. The following goal
+produced an incomplete proof diagnostic (code 36) on the pinned compiler.
+
+```omega
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+
+machine read(source: @[u8; 8]) -> u64
+    ensures (result & 255) == (source[0] as u64)
+{
+    |bytes|::load_u64_le(@source[..], 0)
+}
+```
+
+To repeat, add the import and machine to a service-free consumer, call
+`read` with an eight-byte array and run `omega --check --verify` on the
+consumer plan. A direct `u8` read with `ensures result == source[0]`
+checks successfully. Both SHA-2 word parsers now take individual bytes.
+Their contracts state the big-endian sum in mathematical integers.
+The [MAC comparison](../native/mac/comparison.omg) also uses individual
+bytes and specifies equality over the original arrays.
+
+[Omega #30415](https://github.com/CathedralOS/Omega/pull/30415) fixed a
+separate lowering error for computed const arguments such as
+`cell::<Offset + 2>(bytes, result)` in mathematical definitions. It
+preserves the requirement that the argument be a closed integer.
+The comparison predicates here use an ordinary mathematical offset, so
+their proofs also work on the pinned version.
+
+## Remembering writes across a loop
+
+In [the earlier SHA-256 encoder](https://github.com/CathedralOS/Cryptography/blob/b22bb53b1885972f1139c29bc5b5363ef0e0dcb0266f500641724057637ed532/native/hash/sha256.omg),
+`encode` and its nested `word` advanced an index after writing four bytes.
+To reproduce the first-byte obligation, add the following two clauses
+after the index requirement in **both** machines and check
+`tests/native/build.omg`.
+
+```omega
+ensures word_index > 0 || destination[0] == (((chaining_words[0] >> 24) & 255) as u8)
+ensures word_index == 0 || destination[0] == old(destination[0])
+```
+
+The checker could not establish that later iterations preserve the
+first byte. The [32-bit](../native/hash/sha2/encode32.omg) and
+[64-bit](../native/hash/sha2/encode64.omg) encoders have fixed-size
+outputs, so each helper now returns an array with every position checked.
+Enumerating all possible block positions for a variable-length
+message would be impractical.
+
+A complete SHA-256 equivalence proof would also have to relate the
+mutable schedule to the recurrence at every index, show that each round
+consumes the preceding working words and the specified constant, and
+preserve the chaining words and pending suffix across every update.
+The padding case must relate the final one or two blocks to the original
+message. The [reference consumer](../tests/reference/main.omg) compares
+these observable stream states and the final output on a finite corpus.
+Its independent [whole-message calculation](../tests/reference/sha256.omg)
+is executable test evidence. HMAC and HKDF inherit this boundary.
+
+## Native placement of a borrowed view
+
+In the reference consumer, `splits` advances the cut position.
+`one_split` owns a fresh linear stream and `check_prefix` borrows it.
+When the recursive machine itself owned the stream and formed a slice
+directly from its tail, checking could succeed while the native build
+refused the view with `UnsupportedOperationInScalarFunction`. The same
+shape reproduced with a linear record containing a fixed byte array and
+a counter, without a hash. Keeping the shared view in the borrowed
+helper works on both supported targets. The
+[native view rules](https://github.com/CathedralOS/Omega/blob/de280aa7cf1d19f377a23f460385e5d1633b5fc1/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
+require a compiler to reject placements it cannot realize. Recheck
+native builds as well as contracts when moving these calls.

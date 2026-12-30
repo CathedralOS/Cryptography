@@ -1,0 +1,168 @@
+use hash/domains.omg;
+use {omega}/language/core/proof/foundation.omg as proof;
+
+// SHA-512/224 ends halfway through the fourth word. The other
+// supported widths end on word boundaries. Clear every unused bit.
+machine truncate(
+    words: @[u64; 8],
+    length: u64
+) -> [u64; 8]
+    requires length in |domains|::DigestLength
+    ensures result[0] == words[0] && result[1] == words[1] && result[2] == words[2]
+    ensures length == 28 || result[3] == words[3]
+    ensures length != 28 || result[3] == (words[3] & 0xffffffff00000000u64)
+    ensures length < 48 || (result[4] == words[4] && result[5] == words[5])
+    ensures length >= 48 || (result[4] == 0 && result[5] == 0)
+    ensures length != 64 || (result[6] == words[6] && result[7] == words[7])
+    ensures length == 64 || (result[6] == 0 && result[7] == 0)
+{
+    transition length {
+        28 -> [
+                words[0],
+                words[1],
+                words[2],
+                words[3] & 0xffffffff00000000u64,
+                0,
+                0,
+                0,
+                0
+            ],
+        32 -> [words[0], words[1], words[2], words[3], 0, 0, 0, 0],
+        48 -> [
+                words[0],
+                words[1],
+                words[2],
+                words[3],
+                words[4],
+                words[5],
+                0,
+                0
+            ],
+        _ -> [
+                words[0],
+                words[1],
+                words[2],
+                words[3],
+                words[4],
+                words[5],
+                words[6],
+                words[7]
+            ]
+    }
+}
+
+let big_endian(bytes: [u8; 64], start: u64, word: u64): |proof|::Strict<0> = bytes[start] == (((word >> 56) & 255) as u8) && bytes[start + 1] == (((word >> 48) & 255) as u8)
+    && bytes[start + 2] == (((word >> 40) & 255) as u8) && bytes[start + 3] == (((word >> 32) & 255) as u8) && bytes[start + 4] == (((word >> 24) & 255) as u8)
+    && bytes[start + 5] == (((word >> 16) & 255) as u8) && bytes[start + 6] == (((word >> 8) & 255) as u8) && bytes[start + 7] == ((word & 255) as u8);
+
+machine encode(
+    words: [u64; 8]
+) -> [u8; 64]
+    ensures big_endian(result, 0, words[0])
+    ensures big_endian(result, 8, words[1])
+    ensures big_endian(result, 16, words[2])
+    ensures big_endian(result, 24, words[3])
+    ensures big_endian(result, 32, words[4])
+    ensures big_endian(result, 40, words[5])
+    ensures big_endian(result, 48, words[6])
+    ensures big_endian(result, 56, words[7])
+{
+    let first: [u8; 8] = encode_word(words[0]);
+    let second: [u8; 8] = encode_word(words[1]);
+    let third: [u8; 8] = encode_word(words[2]);
+    let fourth: [u8; 8] = encode_word(words[3]);
+    let fifth: [u8; 8] = encode_word(words[4]);
+    let sixth: [u8; 8] = encode_word(words[5]);
+    let seventh: [u8; 8] = encode_word(words[6]);
+    let eighth: [u8; 8] = encode_word(words[7]);
+    [
+        first[0],
+        first[1],
+        first[2],
+        first[3],
+        first[4],
+        first[5],
+        first[6],
+        first[7],
+        second[0],
+        second[1],
+        second[2],
+        second[3],
+        second[4],
+        second[5],
+        second[6],
+        second[7],
+        third[0],
+        third[1],
+        third[2],
+        third[3],
+        third[4],
+        third[5],
+        third[6],
+        third[7],
+        fourth[0],
+        fourth[1],
+        fourth[2],
+        fourth[3],
+        fourth[4],
+        fourth[5],
+        fourth[6],
+        fourth[7],
+        fifth[0],
+        fifth[1],
+        fifth[2],
+        fifth[3],
+        fifth[4],
+        fifth[5],
+        fifth[6],
+        fifth[7],
+        sixth[0],
+        sixth[1],
+        sixth[2],
+        sixth[3],
+        sixth[4],
+        sixth[5],
+        sixth[6],
+        sixth[7],
+        seventh[0],
+        seventh[1],
+        seventh[2],
+        seventh[3],
+        seventh[4],
+        seventh[5],
+        seventh[6],
+        seventh[7],
+        eighth[0],
+        eighth[1],
+        eighth[2],
+        eighth[3],
+        eighth[4],
+        eighth[5],
+        eighth[6],
+        eighth[7]
+    ]
+}
+
+machine encode_word(
+    word: u64
+) -> [u8; 8]
+    ensures result[0] == (((word >> 56) & 255) as u8)
+    ensures result[1] == (((word >> 48) & 255) as u8)
+    ensures result[2] == (((word >> 40) & 255) as u8)
+    ensures result[3] == (((word >> 32) & 255) as u8)
+    ensures result[4] == (((word >> 24) & 255) as u8)
+    ensures result[5] == (((word >> 16) & 255) as u8)
+    ensures result[6] == (((word >> 8) & 255) as u8)
+    ensures result[7] == ((word & 255) as u8)
+{
+    [
+        ((word >> 56) & 255) as u8,
+        ((word >> 48) & 255) as u8,
+        ((word >> 40) & 255) as u8,
+        ((word >> 32) & 255) as u8,
+        ((word >> 24) & 255) as u8,
+        ((word >> 16) & 255) as u8,
+        ((word >> 8) & 255) as u8,
+        (word & 255) as u8
+    ]
+}
