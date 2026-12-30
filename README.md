@@ -19,6 +19,18 @@ before using it with secrets.
 The [qualification checklist](docs/qualification.md) identifies the evidence
 needed to designate a production release and the scope of the automated tests.
 
+## Select a provider by name
+
+The root [Omega workspace](build.omg) lists `crypto_native` and
+`crypto_openssl`. Run `make verify-workspace` with the compiler and
+library from [verification](#verification) to check both package roots.
+When using a Git source, pin a full commit containing this catalog and
+select the package explicitly with
+`PackageSelection::Named { package: "crypto_openssl" }` or
+`PackageSelection::Named { package: "crypto_native" }`.
+Keep the same reach ceiling as in the corresponding example. Selecting
+a provider does not enable foreign code execution.
+
 ## Start with a working consumer
 
 | Task | Example | Build plan | Run from the repository root |
