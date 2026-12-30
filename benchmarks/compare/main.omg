@@ -1,4 +1,4 @@
-// Consume the two six-field benchmark CSVs side by side, baseline first.
+// Consume two six-field benchmark CSVs joined by a pipe, baseline first.
 // Use this on the same machine and clock. A changing workload is an error.
 use {system}/console/console.omg;
 use {omega}/language/core/process/process_exit.omg as exit;
@@ -46,7 +46,7 @@ machine validate(
         completed == 0 ->
             |slice|::bytes_equal(
                 @line[..length - 1],
-                "algorithm,bytes_per_call,calls,ticks,ticks_per_second,checksum,algorithm,bytes_per_call,calls,ticks,ticks_per_second,checksum"
+                "algorithm,bytes_per_call,calls,ticks,ticks_per_second,checksum|algorithm,bytes_per_call,calls,ticks,ticks_per_second,checksum"
             ),
         _ -> workload(@line[..length - 1], completed) && compare(@line[..length - 1])
     };
@@ -105,15 +105,16 @@ machine known(
 
 machine sanity(
 ) -> bool8 {
-    compare("sha256,32,1,100,1000,54,sha256,32,1,125,1000,54") && !compare("sha256,32,1,100,1000,54,sha256,32,1,126,1000,54") && !compare("sha256,32,1,100,1000,54,sha256,32,1,101,1000,55")
-        && !compare("sha256,32,1,100,1000,54,sha256,32,1,101,2000,54") && !compare("sha256,32,1,100,1000,54,sha512,32,1,101,1000,54") && !compare("sha256,32,1,100,1000,54,sha256,32,1,,1000,54")
-        && !compare("sha256,32,1,100,1000,54,sha256,32,1,18446744073709551616,1000,54") && !compare("truncated")
+    compare("sha256,32,1,100,1000,54|sha256,32,1,125,1000,54") && !compare("sha256,32,1,100,1000,54|sha256,32,1,126,1000,54") && !compare("sha256,32,1,100,1000,54|sha256,32,1,101,1000,55")
+        && !compare("sha256,32,1,100,1000,54|sha256,32,1,101,2000,54") && !compare("sha256,32,1,100,1000,54|sha512,32,1,101,1000,54") && !compare("sha256,32,1,100,1000,54|sha256,32,1,,1000,54")
+        && !compare("sha256,32,1,100,1000,54|sha256,32,1,18446744073709551616,1000,54") && !compare("sha256,32,1,100,1000|54,sha256,32,1,125,1000,54")
+        && !compare("sha256,32,1,100,1000,54|sha256,32,1,125,1000,54|") && !compare("truncated")
 }
 
 machine compare(
     pair: @[u8]
 ) -> bool8 {
-    let divider: u64 = comma(pair, 0, 6);
+    let divider: u64 = separator(pair, 0, 1, 124);
     transition {
         divider < pair.length -> measurements(@pair[..divider], @pair[divider + 1..]),
         _ -> false
@@ -173,26 +174,38 @@ machine comma(
     remaining: u64
 ) -> u64
     requires index <= line.length && remaining > 0
+{
+    separator(line, index, remaining, 44)
+}
+
+machine separator(
+    line: @[u8],
+    index: u64,
+    remaining: u64,
+    delimiter: u8
+) -> u64
+    requires index <= line.length && remaining > 0
     terminates by line.length - index
 {
     transition {
         index == line.length -> index,
-        _ -> step(line, index, remaining)
+        _ -> step(line, index, remaining, delimiter)
     }
 
     machine step(
         line: @[u8],
         index: u64,
-        remaining: u64
+        remaining: u64,
+        delimiter: u8
     ) -> u64
         requires index < line.length && remaining > 0
         terminates by line.length - index
     {
         let byte: u8 = line[index];
         transition {
-            byte != 44 -> comma(line, index + 1, remaining),
+            byte != delimiter -> separator(line, index + 1, remaining, delimiter),
             remaining == 1 -> index,
-            _ -> comma(line, index + 1, remaining - 1)
+            _ -> separator(line, index + 1, remaining - 1, delimiter)
         }
     }
 }

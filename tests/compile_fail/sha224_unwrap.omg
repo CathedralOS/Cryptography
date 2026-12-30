@@ -1,0 +1,8 @@
+use {crypto_native}/hash/sha224.omg;
+use {crypto_native}/hash/sha256.omg;
+
+machine main() {
+    let stream: |sha224|::Stream = |sha224|::start();
+    let |sha224|::Stream { state } = move stream;
+    |sha256|::discard(move state);
+}

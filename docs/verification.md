@@ -15,7 +15,7 @@ proof search.
 | Implementation | Checked properties |
 | --- | --- |
 | [SHA-256 compression](../native/hash/sha2/compress32.omg) | Four supplied bytes form a big-endian word. Each expansion word satisfies the FIPS 180-4 recurrence over the four indexed inputs. All eight round outputs satisfy the working-word equations with the selected schedule entry and constant. The reduced Ch and Maj expressions equal the direct Boolean definitions. Each of the eight final additions uses the corresponding incoming word. |
-| [SHA-224 and SHA-256 streams](../native/hash/sha256.omg) | SHA-256's public `start` and its internal `start_sha224` return their respective eight IV words. Updates advance the total by the input length. Direct blocks start at aligned positions. A staged byte uses the absolute position modulo 64. The marker and padding leave exactly eight length bytes in one or two blocks. All eight stores encode the bit length, and each word encoder returns four big-endian bytes. |
+| [SHA-224](../native/hash/sha224.omg) and [SHA-256 streams](../native/hash/sha256.omg) | Both public `start` calls guarantee their respective eight IV words. Updates advance the total by the input length. Direct blocks start at aligned positions. A staged byte uses the absolute position modulo 64. The marker and padding leave exactly eight length bytes in one or two blocks. All eight stores encode the bit length, and each word encoder returns four big-endian bytes. |
 | [SHA-512 compression](../native/hash/sha2/compress64.omg) | Eight supplied bytes form a big-endian word. The four indexed schedule inputs, 64-bit Ch and Maj identities, eight working-word equations and eight final additions are checked as in the 32-bit transform. |
 | [Wide SHA-2 streams](../native/hash/sha512.omg) | Exact byte counts, aligned direct blocks, staged byte position modulo 128, padding with room for the 16-byte length and allowed digest widths. For a byte count n the high word is floor(n / 2⁶¹) ≤ 7 and the low word is 8 × (n mod 2⁶¹). All 16 stores encode the supplied high and low words. Each word encoder returns eight big-endian bytes. |
 | [SHA-2 output](../native/hash/sha2/encode32.omg) and [wide output](../native/hash/sha2/encode64.omg) | For arbitrary input words, all 32 or 64 output positions contain the corresponding big-endian byte. The SHA-224 prefix keeps exactly the first 28 supplied bytes. The wide truncation helper retains the specified words and clears every unused bit for widths 28, 32, 48 and 64. |
@@ -78,7 +78,10 @@ It gives no guarantee about the calculation of a tag or execution time.
   1–8160, independently of the `OutputLength` domain definition.
 * [HMAC-SHA-512](../tests/reference/hmac_sha512_vectors.omg) checks all
   six full-width [RFC 4231](https://www.rfc-editor.org/rfc/rfc4231) vectors,
-  an altered message and each altered tag byte. The interpreter also
+  an altered message and each altered tag byte. The typed and raw tags
+  agree for the test key. Changing only its last byte fails verification.
+  Contracts check the maximum message length and one byte beyond it.
+  The interpreter also
   checks case 2. The API excludes case 5, which specifies truncation.
   A [rejected consumer](../tests/compile_fail/wrong_tag.omg) passes a
   KMAC256 tag of the same width to the typed HMAC-SHA-512 verifier.
@@ -144,7 +147,8 @@ It gives no guarantee about the calculation of a tag or execution time.
   the maximum. Native cases cover double finalization, closing a SHAKE
   reader twice, the squeezing phase requirement, a 31-byte
   digest and an incorrect 28-byte postcondition for streamed SHA-512/256.
-  Separate tests attempt to wrap SHA-256 as SHA-224, reset the SHA-256
+  Separate tests attempt to wrap SHA-256 as SHA-224, extract the nested
+  state of a fresh SHA-224 stream, reset the SHA-256
   count and switch SHA-512 or SHA-3 variants. SHAKE rejects changing
   the domain separator, rewinding the cursor and constructing a reader
   directly from an otherwise valid finalized sponge.
@@ -210,7 +214,7 @@ byte for byte. These checks cover the selected consumers under the same
 toolchain, absolute source paths and host. They establish neither reproducibility across toolchains
 nor a proof of the compiler or foreign libraries.
 
-CI checks the four pure programs and the benchmark for Linux ARM64, then
+CI checks the four pure programs, benchmark and report checker for Linux ARM64, then
 executes the cross-built binaries on a separate ARM64 runner. That job
 checks the executable hashes, receives no repository write permissions
 and compares the benchmark workloads against the x86-64 CSV. OpenSSL
@@ -222,6 +226,8 @@ bindings remain specific to Linux x86-64.
 with an unmodified copy of the private comparison source. Both widths
 exercise equal inputs and a difference in the last byte. The target checks
 the two complete Linux executables against [reviewed hashes](../tests/comparison/reviewed.sha256).
+It generates the full two-line manifest from the binaries and compares it
+byte for byte, so a missing architecture fails the check.
 The x86-64 consumer runs locally. CI runs the ARM64 consumer on ARM64.
 The build also records the symbol maps for both targets. For the pinned
 toolchain the code starts at file offset 4,096. The following ranges
@@ -246,10 +252,10 @@ addresses, branches and returns, and explain the change before updating
 the hashes and offsets. This checks a specific build. Inlining in other
 consumers and timing effects on hardware require separate review.
 
-Qualification also runs `readelf -d` on every service-free executable in
-`PURE_BINARIES` and requires the absence of a dynamic section in each.
-The record is in `build/native-linkage.txt`. This catches new dynamic
-dependencies. Omega checks the declared service reach separately.
+Qualification runs `readelf -d` and `readelf -lW` on every service-free
+executable in `PURE_BINARIES`. It rejects dynamic sections, dynamic
+segments and interpreter segments. See `build/native-linkage.txt` and
+`build/native-segments.txt`. Omega checks the declared service reach separately.
 
 ### Benchmark comparisons
 
@@ -271,12 +277,15 @@ On a stable host, save `build/benchmarks/results.csv` before changing
 the implementation, run `make benchmark` again, then run
 `make compare-benchmarks BASELINE=before.csv`. The [Omega checker](../benchmarks/compare/main.omg)
 requires the same 12 workloads in order, clock frequencies and checksums.
+The target joins each pair with a pipe character to preserve the boundary
+between CSV rows. Each side must contain exactly six fields.
 It prints the offending pair and exits unsuccessfully if a batch median
 increases by more than 25%. Treat that threshold as a signal to repeat
 the measurement and investigate. The automated qualification run exercises
 the parser on its own report and tests the threshold with synthetic rows.
 Only comparing separate reports measures a change.
 
+Each target validates its own timed report before CI compares workloads.
 Both targets run the benchmark with the same algorithm names, byte counts,
 call counts and checksums. CI compares those four columns and retains the
 timings and CPU descriptions in the `platform-benchmarks` artifact.
