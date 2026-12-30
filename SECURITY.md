@@ -2,6 +2,9 @@
 
 ## Deployment
 
+Production qualification is pending. Follow the [release checklist](docs/qualification.md)
+to identify the reviewed revision, platform and provider before deployment.
+
 The OpenSSL ABI targets Linux x86-64. The native vector suite targets
 Linux x86-64 and Linux ARM64. Select the provider when designing
 the consumer. In hosted applications prefer established, maintained providers

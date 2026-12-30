@@ -15,6 +15,10 @@ code has local proofs and interoperability tests. It has not undergone an
 independent cryptographic audit. Read [security and assurance](SECURITY.md)
 before using it with secrets.
 
+**Release status** — Independent cryptographic review is pending.
+The [qualification checklist](docs/qualification.md) identifies the evidence
+needed to designate a production release and the scope of the automated tests.
+
 ## Native Omega
 
 Register the [native package with no delegated services](tests/native/build.omg).
@@ -161,6 +165,7 @@ Each target checks formatting, verifies contracts and rebuilds its programs.
 | `make verify-faults` | Isolated Omega providers simulate initialization, update, finalization, return-value and size errors |
 | `make build-arm64` | Cross-compile the native vector and million-byte programs for execution on the ARM64 CI runner |
 | `make benchmark` | Run the [Omega benchmark](benchmarks/main.omg) and report timing samples as CSV |
+| `make qualify` | Run all checks, repeat builds with compiler stage validators, compare binaries and emit SHA-256 checksums |
 
 See [the verification notes](docs/verification.md) for the evidence,
 performance measurement and scope of each proof.

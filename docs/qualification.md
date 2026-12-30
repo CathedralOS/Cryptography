@@ -1,0 +1,86 @@
+# Release qualification
+
+**Status — pending independent review.** A successful CI run records the
+automated checks for one revision. Merging a pull request confers no audit
+result, certification or approval for production deployment.
+
+## Candidate scope
+
+| Component | Test configuration | Boundary to review |
+| --- | --- | --- |
+| Native Omega | Linux x86-64 and Linux ARM64 | SHA-2, SHA-3, SHAKE, HMAC, HKDF, KMAC, the pinned Omega core and emitted machine code |
+| OpenSSL package | Linux x86-64, versioned `libcrypto.so.3` | EVP lifetimes and lengths, provider policy, entropy, AEAD, key cleanup and error handling |
+| Compatibility paths | Linux x86-64, OpenSSL 3 | SHA-1 for WebSocket and STUN, MD5 for legacy credentials. Verify trusted protocol selection and refusal on provider error. |
+
+The ARM64 job executes the native vectors and million-byte test. The
+interpreter, differential tests and fault providers run on the x86-64
+host. Other targets, durable key storage, fork-safe session migration,
+hardware isolation and a general constant-time guarantee are outside
+this candidate. Review [security boundaries](../SECURITY.md) and
+[proof and test coverage](verification.md) alongside the source.
+
+## Evidence for each candidate
+
+1. Record the repository commit, pinned Omega commit and compiler binary
+   digest. Use matching core sources. Rebuild from a clean checkout using
+   the commands in the [README](../README.md). Run `make -j2 qualify`.
+2. Require both `verify` and `native-arm64` to pass for that revision.
+   When reviewing a PR, distinguish the tested merge commit from the head.
+   Check the final main run again. Retain the workflow URL and logs,
+   including every validator result and the ARM64 execution results.
+3. Download the `qualification-evidence` artifact within 30 days. It records
+   source and compiler identities, provider information, linked libraries
+   of the hosted record test, consumer checksums and benchmark samples.
+   Archive it with the release record. The checksums identify test
+   executables. They give no independent provenance for a release.
+4. Reproduce the provider configuration on the intended host. Confirm
+   the loaded library, version, entropy source and configuration.
+   Exercise null-provider refusal. Review changes to the compiler, its
+   dependencies, foreign ABI, CI actions and runner images since the
+   last reviewed revision. Measure on deployment hardware and compare
+   repeated samples with the deployment's performance budget.
+
+## Independent review
+
+The reviewer must be qualified in cryptographic implementation and
+independent of the implementation work. Give them the exact revision and
+the evidence above. Request a written assessment covering the following.
+
+* Trace initial values, padding, domain separation, byte ordering, length
+  carry, block boundaries, tag widths and key derivation limits to the
+  cited standards. Check the imported core routines and the correspondence
+  between checked code and deployed binaries.
+* Inspect the handling of key material and generated tag comparisons for
+  each target. Assess secret-dependent control flow, memory access, copies,
+  cleanup and the scope of any timing claims on the intended hardware.
+* Review all versioned foreign declarations against the supported headers.
+  Confirm fail-closed behavior, tag verification before plaintext release,
+  cleanup on every provider result, and the limits of the managed sender.
+* Review the consuming protocol's authentication context, nonce uniqueness,
+  key separation, rotation, replay controls and legacy algorithm policy.
+  Record any excluded paths explicitly.
+
+Track findings privately when sensitive. Record the affected revision,
+severity, fix, regression test and independent retest. Resolve every
+release-blocking finding before approval. Reopen review for any material
+change to the assessed implementation, compiler, provider or target.
+
+## Release decision record
+
+Before publishing, the release owner records each item below. Missing
+evidence leaves the candidate pending.
+
+| Required record | Initial state |
+| --- | --- |
+| Immutable candidate commit, workflow URL, artifacts and reproduced builds | Attach for the selected revision |
+| Supported deployments, provider policy and measured performance | Deployment owner pending |
+| Independent reviewer, scope, report and closure of findings | Pending |
+| Distribution rights, dependency notices and repository license | Maintainer decision pending |
+| Maintainer responsible for private reports, fixes, support window and rollback | Pending |
+| Reviewed release contents, signed tag, artifact digests and provenance | Pending |
+
+If a release must be withdrawn, identify affected revisions and deployments,
+stop further distribution, notify maintainers through the private reporting
+channel and roll back to a reviewed build if one exists. Coordinate key
+rotation with affected operators when warranted. Never restore a saved
+sender counter or reuse a session key during rollback.

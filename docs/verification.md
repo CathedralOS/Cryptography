@@ -2,7 +2,7 @@
 
 Run `make verify` from the repository root with the toolchain in the
 [README](../README.md). A failed comparison traps and fails the target.
-The interpreter runs only the service-free vector suite. All seven programs
+The interpreter runs only the service-free vector suite. All eight programs
 are also checked with `omega --check --verify`, built and run natively.
 
 ## What Omega checks
@@ -96,6 +96,16 @@ openssl kdf -keylen 8160 -binary -kdfopt digest:SHA256 -kdfopt hexkey:0b0b0b0b0b
 Expected SHA-256 is `06ce7419405a88a66ba5c9795579cb05130c85101924d187552a0f7f57deb091`.
 
 ## Targets and measurement
+
+Run `make qualify` for the complete automated check. It includes `make verify`,
+the benchmark and cross-builds. It repeats the Linux x86-64 native, AEAD and
+differential consumer builds and the ARM64 native consumer build in separate
+output directories with `--every-validator`. The pinned compiler reports
+TargetOperationCorrespondence, FixedFrameCorrespondence and
+FactTransportAccounting. Each repeat must match the ordinary executable
+byte for byte. These checks cover the selected consumers under the same
+toolchain and host. They establish neither reproducibility across toolchains
+nor a proof of the compiler or foreign libraries.
 
 CI checks the two pure programs for Linux ARM64, then executes the
 cross-built binaries on a separate ARM64 runner. That job receives just

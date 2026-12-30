@@ -49,21 +49,35 @@ jobs:
           key: ${{ steps.compiler.outputs.cache-primary-key }}
       - name: Identify the hosted provider
         run: openssl version -a
-      - name: Check contracts and exercise both packages
+      - name: Check contracts and run the qualification suite
         working-directory: Cryptography
-        run: make verify
-      - name: Run the native benchmark
+        run: make -j2 qualify
+      - name: Record the exact source, toolchain and provider
         working-directory: Cryptography
-        run: make benchmark
-      - name: Check and build the Linux ARM64 programs
-        working-directory: Cryptography
-        run: make build-arm64
+        run: |
+          git rev-parse HEAD > build/source.txt
+          git -C ../Omega rev-parse HEAD > build/compiler-source.txt
+          sha256sum ../Omega/target/release/omega > build/compiler-sha256.txt
+          openssl version -a > build/openssl.txt
+          readelf -d build/aead/records > build/linked-libraries.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: qualification-evidence
+          path: |
+            Cryptography/build/*.txt
+            Cryptography/build/benchmarks/results.csv
+          if-no-files-found: error
+          retention-days: 30
+      - name: Record the ARM64 test hashes
+        working-directory: Cryptography/build/arm64
+        run: sha256sum native/native_vectors long/million > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: arm64-tests
           path: |
             Cryptography/build/arm64/native/native_vectors
             Cryptography/build/arm64/long/million
+            Cryptography/build/arm64/SHA256SUMS
           if-no-files-found: error
           retention-days: 1
 
@@ -76,6 +90,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: arm64-tests
+      - run: sha256sum --check SHA256SUMS
       - run: chmod +x native/native_vectors long/million
       - run: timeout 20 native/native_vectors
       - run: timeout 20 long/million
