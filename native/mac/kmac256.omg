@@ -7,6 +7,37 @@ use mac/comparison.omg;
 
 public const MAX_CUSTOMIZATION: u64 = 2305843009213693951;
 
+public data Key<'storage> {
+    bytes: @'storage [u8; 32];
+}
+
+public data Tag [copy] {
+    bytes: [u8; 64];
+}
+
+public machine sign<'s>(
+    key: @Key<'s>,
+    message: @[u8],
+    customization: @[u8]
+) -> Tag
+    requires customization.length <= MAX_CUSTOMIZATION
+    reaches none
+{
+    Tag { bytes: authenticate(key.bytes, message, customization) }
+}
+
+public machine accept<'s>(
+    key: @Key<'s>,
+    message: @[u8],
+    customization: @[u8],
+    tag: @Tag
+) -> bool8
+    requires customization.length <= MAX_CUSTOMIZATION
+    reaches none
+{
+    verify(key.bytes, message, customization, @tag.bytes)
+}
+
 public machine authenticate(
     key: @[u8; 32],
     message: @[u8],

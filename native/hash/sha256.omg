@@ -6,6 +6,19 @@ use {omega}/language/core/numeric/integer.omg as int_ops;
 // FIPS 180-4 limits SHA-256 to messages shorter than 2^64 bits.
 public const MAX_BYTES: u64 = 2305843009213693951;
 
+public data Digest [copy] {
+    bytes: [u8; 32];
+}
+
+public machine hash(
+    input: @[u8]
+) -> Digest
+    requires input.length <= MAX_BYTES
+    reaches none
+{
+    Digest { bytes: digest(input) }
+}
+
 public machine digest(
     input: @[u8]
 ) -> [u8; 32]

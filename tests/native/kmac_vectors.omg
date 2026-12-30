@@ -25,6 +25,11 @@ machine run()
         0x5d, 0x02, 0x35, 0xff, 0x63, 0x5d, 0xa8, 0x25, 0x33, 0xec, 0x6b, 0x75, 0x9b, 0x69
     ];
     check(|kmac256|::verify(@key, @msg[..4], @custom[..], @short));
+    let borrowed: |kmac256|::Key<'_> = |kmac256|::Key { bytes: @key };
+    let signed: |kmac256|::Tag = |kmac256|::sign(@borrowed, @msg[..4], @custom[..]);
+    check(|slice|::bytes_equal(@signed.bytes[..], @short[..]));
+    check(|kmac256|::accept(@borrowed, @msg[..4], @custom[..], @signed));
+    check(!|kmac256|::accept(@borrowed, @msg[..4], @custom[..0], @signed));
     check(|kmac256|::verify(@key, @msg[..], @custom[..0], @long));
     check(!|kmac256|::verify(@key, @msg[..4], @custom[..0], @short));
     mutable changed: [u8; 64] = short;

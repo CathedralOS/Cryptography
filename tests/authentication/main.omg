@@ -36,7 +36,21 @@ machine main()
     check(!|mac|::verify_stun_integrity("Jefe", message, @c[..20]));
     check(!|mac|::verify_stun_integrity("Jefe", message, @d[..19]));
     check(!|mac|::verify_sha256("", message, ""));
+    mutable storage: [u8; 32];
+    |slice|::fill_bytes(@mutable storage[..20], 0x0b);
+    let typed: |mac|::Sha256Key<'_> = |mac|::Sha256Key { bytes: @storage };
+    let signed: |mac|::SignResult = |mac|::sign_sha256(@typed, "Hi There");
+    match move signed {
+        |mac|::SignResult::Signed { tag } -> {
+            check(|slice|::bytes_equal(@tag.bytes[..], @a[..]));
+            check(|mac|::accept_sha256(@typed, "Hi There", @tag));
+            check(!|mac|::accept_sha256(@typed, "Hi There!", @tag));
+        },
+        _ -> check(false)
+    };
     mutable buffer: [u8; 4097];
+    let oversized: |mac|::SignResult = |mac|::sign_sha256(@typed, @buffer[..]);
+    check(oversized in |mac|::SignResult::MessageTooLong);
     check(|mac|::sha256(@buffer[..512], @buffer[..4096]).length == 32);
     check(|mac|::sha256(@buffer[..513], message).length == 0);
     check(|mac|::sha256(@key[..], @buffer[..]).length == 0);

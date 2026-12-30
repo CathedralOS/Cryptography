@@ -9,6 +9,54 @@ public data Tag [copy] {
     length: u32;
 }
 
+// Protocols with a fixed 256-bit HMAC key can opt into a typed API.
+public data Sha256Key<'storage> {
+    bytes: @'storage [u8; 32];
+}
+
+public data Sha256Tag [copy] {
+    bytes: [u8; 32];
+}
+
+public data SignResult {
+    case Signed(tag: Sha256Tag);
+    case MessageTooLong;
+    case ProviderFailure;
+}
+
+public machine sign_sha256<'s>(
+    key: @Sha256Key<'s>,
+    message: @[u8]
+) -> SignResult {
+    transition {
+        message.length > 4096 -> SignResult::MessageTooLong,
+        _ -> bounded(key, message)
+    }
+
+    machine bounded<'a>(
+        key: @Sha256Key<'a>,
+        message: @[u8]
+    ) -> SignResult
+        requires message.length <= 4096
+    {
+        let result_tag: Tag = sha256(@key.bytes[..], message);
+        mutable tag: Sha256Tag;
+        let ok: bool8 = result_tag.length == 32 && |slice|::copy_bytes_range(@result_tag.bytes[..], @mutable tag.bytes[..], 0, 0, 32);
+        transition ok {
+            true -> SignResult::Signed { tag: tag },
+            false -> SignResult::ProviderFailure
+        }
+    }
+}
+
+public machine accept_sha256<'s>(
+    key: @Sha256Key<'s>,
+    message: @[u8],
+    tag: @Sha256Tag
+) -> bool8 {
+    verify_sha256(@key.bytes[..], message, @tag.bytes[..])
+}
+
 public machine sha256(
     key: @[u8],
     message: @[u8]
@@ -67,6 +115,7 @@ machine sign(
         @mutable tag.length
     ) != 0;
     |auth|::Provider::wipe(@mutable secret, 512);
+    |auth|::Provider::wipe_message(@mutable input, 4096);
     transition ok && tag.length == size {
         true -> tag,
         false -> Tag { .. }

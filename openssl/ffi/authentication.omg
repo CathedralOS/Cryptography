@@ -32,6 +32,13 @@ boundary trait Provider {
     ) -> u64
         reaches |trust|::ForeignCodeExecution;
 
+    machine wipe_message(
+        bytes: @mutable [u8; 4096],
+        size: u64
+    )
+        requires size == 4096
+        reaches |trust|::ForeignCodeExecution;
+
     machine calculate(
         input: @[u8; 512],
         length: u64,
