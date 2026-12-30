@@ -4,6 +4,8 @@ domain u64::InitialIndex requires self < 16;
 
 domain u64::ExpansionIndex requires self >= 16 && self < 64;
 
+domain u64::RoundIndex requires self < 64;
+
 const ROUND_CONSTANTS: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74,
     0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d,
@@ -22,7 +24,33 @@ machine compress(
     mutable message_schedule: [u32; 64];
     load(@mutable message_schedule, block, 0);
     expand(@mutable message_schedule, 16);
-    rounds(state, @message_schedule, @ROUND_CONSTANTS, 0, state[0], state[1], state[2], state[3], state[4], state[5], state[6], state[7]);
+    // Round zero takes its working words directly from the incoming state.
+    // It has no predecessor, so the eleven erased inputs are unused here.
+    rounds(
+        state,
+        @message_schedule,
+        @ROUND_CONSTANTS,
+        0,
+        state[0],
+        state[1],
+        state[2],
+        state[3],
+        state[4],
+        state[5],
+        state[6],
+        state[7],
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+    );
 }
 
 machine load(
@@ -181,7 +209,7 @@ machine apply_round(
     constants: @[u32; 64],
     position: u64
 ) -> WorkingWords
-    requires position < 64
+    requires position in RoundIndex
     ensures result.first == choice_term(fifth, sixth, seventh, eighth, constants[position], schedule[position]) +% majority_term(first, second, third)
     ensures result.second == first
     ensures result.third == second
@@ -207,6 +235,8 @@ machine apply_round(
     }
 }
 
+// Check the actual transfer of all eight working words. The erased
+// inputs describe the round just executed and have no stored representation.
 machine rounds(
     state: @mutable [u32; 8],
     schedule: @[u32; 64],
@@ -219,57 +249,89 @@ machine rounds(
     fifth: u32,
     sixth: u32,
     seventh: u32,
-    eighth: u32
+    eighth: u32,
+    previous [erased]: u64,
+    prior_first [erased]: u32,
+    prior_second [erased]: u32,
+    prior_third [erased]: u32,
+    prior_fourth [erased]: u32,
+    prior_fifth [erased]: u32,
+    prior_sixth [erased]: u32,
+    prior_seventh [erased]: u32,
+    prior_eighth [erased]: u32,
+    prior_constant [erased]: u32,
+    prior_word [erased]: u32
 )
-    requires position <= 64
+    requires position in RoundIndex && previous in RoundIndex
+    requires position > 0
+        || (first == state[0] && second == state[1] && third == state[2] && fourth == state[3] && fifth == state[4] && sixth == state[5] && seventh == state[6] && eighth == state[7])
+    requires position == 0 || position == previous + 1
+    requires position == 0
+        || first == choice_term(prior_fifth, prior_sixth, prior_seventh, prior_eighth, prior_constant, prior_word) +% majority_term(prior_first, prior_second, prior_third)
+    requires position == 0 || second == prior_first
+    requires position == 0 || third == prior_second
+    requires position == 0 || fourth == prior_third
+    requires position == 0 || fifth == prior_fourth +% choice_term(prior_fifth, prior_sixth, prior_seventh, prior_eighth, prior_constant, prior_word)
+    requires position == 0 || sixth == prior_fifth
+    requires position == 0 || seventh == prior_sixth
+    requires position == 0 || eighth == prior_seventh
     terminates by 64 - position
 {
+    let constant: u32 = constants[position];
+    let scheduled: u32 = schedule[position];
+    let next: WorkingWords = apply_round(first, second, third, fourth, fifth, sixth, seventh, eighth, schedule, constants, position);
     transition {
-        position == 64 -> finish(state, [first, second, third, fourth, fifth, sixth, seventh, eighth]),
-        _ -> step(state, schedule, constants, position, first, second, third, fourth, fifth, sixth, seventh, eighth)
-    }
-
-    machine step(
-        state: @mutable [u32; 8],
-        schedule: @[u32; 64],
-        constants: @[u32; 64],
-        position: u64,
-        first: u32,
-        second: u32,
-        third: u32,
-        fourth: u32,
-        fifth: u32,
-        sixth: u32,
-        seventh: u32,
-        eighth: u32
-    )
-        requires position < 64
-        terminates by 64 - position
-    {
-        let next: WorkingWords = apply_round(first, second, third, fourth, fifth, sixth, seventh, eighth, schedule, constants, position);
-        rounds(state, schedule, constants, position + 1, next.first, next.second, next.third, next.fourth, next.fifth, next.sixth, next.seventh, next.eighth)
+        position == 63 -> finish(state, next, position),
+        _ ->
+            rounds(
+                state,
+                schedule,
+                constants,
+                position + 1,
+                next.first,
+                next.second,
+                next.third,
+                next.fourth,
+                next.fifth,
+                next.sixth,
+                next.seventh,
+                next.eighth,
+                position,
+                first,
+                second,
+                third,
+                fourth,
+                fifth,
+                sixth,
+                seventh,
+                eighth,
+                constant,
+                scheduled
+            )
     }
 }
 
 machine finish(
     state: @mutable [u32; 8],
-    working: [u32; 8]
+    working: WorkingWords,
+    position [erased]: u64
 )
-    ensures state[0] == old(state[0]) +% working[0]
-    ensures state[1] == old(state[1]) +% working[1]
-    ensures state[2] == old(state[2]) +% working[2]
-    ensures state[3] == old(state[3]) +% working[3]
-    ensures state[4] == old(state[4]) +% working[4]
-    ensures state[5] == old(state[5]) +% working[5]
-    ensures state[6] == old(state[6]) +% working[6]
-    ensures state[7] == old(state[7]) +% working[7]
+    requires position == 63
+    ensures state[0] == old(state[0]) +% working.first
+    ensures state[1] == old(state[1]) +% working.second
+    ensures state[2] == old(state[2]) +% working.third
+    ensures state[3] == old(state[3]) +% working.fourth
+    ensures state[4] == old(state[4]) +% working.fifth
+    ensures state[5] == old(state[5]) +% working.sixth
+    ensures state[6] == old(state[6]) +% working.seventh
+    ensures state[7] == old(state[7]) +% working.eighth
 {
-    state[0] = state[0] +% working[0];
-    state[1] = state[1] +% working[1];
-    state[2] = state[2] +% working[2];
-    state[3] = state[3] +% working[3];
-    state[4] = state[4] +% working[4];
-    state[5] = state[5] +% working[5];
-    state[6] = state[6] +% working[6];
-    state[7] = state[7] +% working[7];
+    state[0] = state[0] +% working.first;
+    state[1] = state[1] +% working.second;
+    state[2] = state[2] +% working.third;
+    state[3] = state[3] +% working.fourth;
+    state[4] = state[4] +% working.fifth;
+    state[5] = state[5] +% working.sixth;
+    state[6] = state[6] +% working.seventh;
+    state[7] = state[7] +% working.eighth;
 }

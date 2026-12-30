@@ -62,9 +62,21 @@ outputs, so each helper now returns an array with every position checked.
 Enumerating all possible block positions for a variable-length
 message would be impractical.
 
-A complete SHA-256 equivalence proof would also have to relate the
-mutable schedule to the recurrence at every index, show that each round
-consumes the preceding working words and the specified constant, and
+## Transferring the working words
+
+The [SHA-256 loop](../native/hash/sha2/compress32.omg) checks its two
+entry cases separately. At position zero the working words equal the
+incoming state. On each recursive call the previous position, eight
+operands, selected constant and schedule word travel as erased arguments.
+The caller must establish the next position and all eight equations
+against those arguments. The last round passes its result directly to
+`finish`, which requires position 63 and checks all eight additions.
+
+This checks the transfers in the loop for the arrays supplied to it.
+The compression interface still needs a single postcondition relating
+its output to the original block and chaining words. A complete SHA-256
+proof must establish the schedule recurrence at every index, identify
+the constants with the FIPS table and
 preserve the chaining words and pending suffix across every update.
 The padding case must relate the final one or two blocks to the original
 message. The [reference consumer](../tests/reference/main.omg) compares
