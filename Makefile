@@ -7,7 +7,7 @@ verify: verify-native verify-openssl verify-differential verify-faults verify-re
 
 # An unrelated rejection (including a parser or build failure) is not a pass.
 # Use the ordinary consumer plans and require the pinned compiler diagnostic.
-REJECTIONS := reset read forge reuse phase width
+REJECTIONS := reset read forge reuse phase width wrong_variant
 .PHONY: verify-rejections $(REJECTIONS)
 verify-rejections: $(REJECTIONS)
 $(REJECTIONS): format-check
@@ -18,12 +18,13 @@ $(REJECTIONS): format-check
 	grep -F "error: $(DIAGNOSTIC)" build/reject-$@/diagnostic
 	grep -F "/build/reject-$@/main.omg:" build/reject-$@/diagnostic
 reset read forge: PLAN = aead
-reuse phase width: PLAN = native
+reuse phase width wrong_variant: PLAN = native
 reset: DIAGNOSTIC = this machine is not authorized to write this field
 read: DIAGNOSTIC = this machine is not authorized to read this field
 forge: DIAGNOSTIC = only an authorized issuer in the data declaration's access plan may construct it
 reuse: DIAGNOSTIC = unestablished storage: owned storage is used after its value was transferred or consumed
 phase width: DIAGNOSTIC = cannot prove requires clause 1 of a data type
+wrong_variant: DIAGNOSTIC = cannot prove ensures contract for exit from wrong_width
 
 format-check:
 	$(OMEGA) source format --check $(SOURCES)

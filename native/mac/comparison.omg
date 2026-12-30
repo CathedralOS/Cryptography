@@ -4,20 +4,20 @@ machine equal32(
     expected: @[u8; 32],
     tag: @[u8; 32]
 ) -> bool8 {
-    let a: u64 = delta16(@expected[..16], @tag[..16]);
-    let b: u64 = delta16(@expected[16..], @tag[16..]);
-    no_difference(a, b)
+    let first_half: u64 = delta16(@expected[..16], @tag[..16]);
+    let second_half: u64 = delta16(@expected[16..], @tag[16..]);
+    no_difference(first_half, second_half)
 }
 
 machine equal64(
     expected: @[u8; 64],
     tag: @[u8; 64]
 ) -> bool8 {
-    let a: u64 = delta16(@expected[..16], @tag[..16]);
-    let b: u64 = delta16(@expected[16..32], @tag[16..32]);
-    let c: u64 = delta16(@expected[32..48], @tag[32..48]);
-    let d: u64 = delta16(@expected[48..], @tag[48..]);
-    no_difference(combined(a, b), combined(c, d))
+    let first: u64 = delta16(@expected[..16], @tag[..16]);
+    let second: u64 = delta16(@expected[16..32], @tag[16..32]);
+    let third: u64 = delta16(@expected[32..48], @tag[32..48]);
+    let fourth: u64 = delta16(@expected[48..], @tag[48..]);
+    no_difference(combined(first, second), combined(third, fourth))
 }
 
 machine delta16(
@@ -32,31 +32,33 @@ machine delta16(
 }
 
 machine difference(
-    x: u64,
-    y: u64
+    left: u64,
+    right: u64
 ) -> u64
-    ensures (result ^ y) == x
+    ensures result == (left ^ right)
+    ensures (result ^ right) == left
 {
-    x ^ y
+    left ^ right
 }
 
 // No nonzero difference can be lost in the reduction.
 machine combined(
-    a: u64,
-    b: u64
+    left: u64,
+    right: u64
 ) -> u64
-    ensures result >= a && result >= b
+    ensures result == (left | right)
+    ensures result >= left && result >= right
 {
-    a | b
+    left | right
 }
 
 machine no_difference(
-    a: u64,
-    b: u64
+    first_half: u64,
+    second_half: u64
 ) -> bool8
-    ensures !result || (a == 0 && b == 0)
+    ensures result == (first_half == 0 && second_half == 0)
 {
-    let delta: u64 = combined(a, b);
+    let delta: u64 = combined(first_half, second_half);
     // Separate proof branches only after reading and combining all words.
     transition delta == 0 {
         true -> true,

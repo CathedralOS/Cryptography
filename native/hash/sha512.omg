@@ -2,6 +2,7 @@
 // values are mandatory even for variants with matching output widths.
 use hash/compression64.omg;
 use hash/domains.omg;
+use {omega}/language/core/proof/foundation.omg as proof;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {omega}/language/core/collections/slice.omg;
 use {omega}/language/core/numeric/integer.omg as int_ops;
@@ -12,6 +13,10 @@ public data Variant [copy] {
     case Sha512_224;
     case Sha512_256;
 }
+
+// State the variant-to-width mapping independently of the implementation.
+public let has_width(variant: Variant, length: u64): |proof|::Strict<0> = ((variant in Variant::Sha512_224) == (length == 28)) && ((variant in Variant::Sha512_256) == (length == 32))
+    && ((variant in Variant::Sha384) == (length == 48)) && ((variant in Variant::Sha512) == (length == 64));
 
 public data Stream [linear] {
     variant: Variant;
@@ -31,6 +36,10 @@ public machine start(
     variant: Variant
 ) -> Stream
     ensures result.total == 0
+    ensures (result.variant in Variant::Sha512_224) == (variant in Variant::Sha512_224)
+    ensures (result.variant in Variant::Sha512_256) == (variant in Variant::Sha512_256)
+    ensures (result.variant in Variant::Sha384) == (variant in Variant::Sha384)
+    ensures (result.variant in Variant::Sha512) == (variant in Variant::Sha512)
     reaches none
 {
     let words: [u64; 8] = match variant {
@@ -64,6 +73,10 @@ public machine update(
 )
     requires input.length <= 0xffffffffffffffffu64 - stream.total
     ensures stream.total == old(stream.total) + input.length
+    ensures (stream.variant in Variant::Sha512_224) == (old(stream.variant) in Variant::Sha512_224)
+    ensures (stream.variant in Variant::Sha512_256) == (old(stream.variant) in Variant::Sha512_256)
+    ensures (stream.variant in Variant::Sha384) == (old(stream.variant) in Variant::Sha384)
+    ensures (stream.variant in Variant::Sha512) == (old(stream.variant) in Variant::Sha512)
     reaches none
 {
     let base: u64 = stream.total;
@@ -164,6 +177,7 @@ machine bit_count(
 public machine finish(
     stream: Stream
 ) -> Digest
+    ensures has_width(stream.variant, result.length)
     reaches none
 {
     let Stream { variant, h, tail, total } = move stream;
@@ -234,6 +248,7 @@ public machine hash(
     variant: Variant,
     input: @[u8]
 ) -> Digest
+    ensures has_width(variant, result.length)
     reaches none
 {
     mutable stream: Stream = start(variant);

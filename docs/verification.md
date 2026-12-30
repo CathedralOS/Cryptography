@@ -17,7 +17,7 @@ proof search.
 | [SHA-224 and SHA-256 input](../native/hash/sha256.omg) | An update adds the exact input length to the previous total. The combined input fits the 64-bit bit count. The pending count is the absolute byte position modulo 64. Padding including the marker takes 1–64 bytes and leaves exactly eight length bytes in one or two blocks. |
 | [Wide SHA-2](../native/hash/sha512.omg) | Exact byte counts, padding with room for the 16-byte length, allowed digest widths, and the 64-bit Ch and Maj identities in [compression64](../native/hash/compression64.omg). For a byte count n the high word is floor(n / 2⁶¹) ≤ 7 and the low word is 8 × (n mod 2⁶¹). |
 | [SHA-3](../native/hash/sha3.omg) and [SHAKE](../native/hash/shake.omg) | SHA-3 rate plus twice the output width is 200 bytes. Sponge operations respect phase and cursor bounds. Linear SHAKE readers are consumed on close. |
-| [MAC comparison](../native/mac/comparison.omg) | Each XOR difference recovers the first word when XORed with the second. The OR reduction is at least each unsigned operand. A successful final decision requires both reduced inputs to be zero. |
+| [MAC comparison](../native/mac/comparison.omg) | Each XOR difference recovers the first word when XORed with the second. The OR reduction is at least each unsigned operand. The final decision accepts exactly when both reduced inputs are zero. |
 | [KMAC256](../native/mac/kmac256.omg) | The encoded customization bit count fits in 64 bits and uses the minimal positive byte width. Padding ends on the sponge rate boundary, adding less than one block. |
 | [HKDF](../native/kdf/hkdf_sha256.omg) | The accepted output length is exactly 1–8160. The block index stays below 255, the one-based counter fits in a byte and the returned end offset equals the output length. Writes are bounded. |
 | [OpenSSL](../openssl/digest.omg) | Context operations require nonzero handles, updates fit the 4096-byte buffer and API results have either zero length or exactly the algorithm's width. |
@@ -63,15 +63,21 @@ failed the end-offset proof. Both mutations were reverted.
   states a cursor strictly below the rate. A SHAKE reader requires a
   finalized sponge and permits a cursor exactly at the rate between
   reads. Wide digest records carry a 28, 32, 48 or 64 byte length.
+  The SHA-3 and wide SHA-2 modules also prove the exact width associated
+  with each variant. Initialization and updates preserve the variant,
+  and both one-shot hashing and finalization guarantee its width.
   The SHA-256 stream carries the FIPS byte bound between calls.
 * [Negative compilation tests](../tests/compile_fail/) use the regular
   consumer plans and match a specific diagnostic for each rejected
   program. These check sender issuance, secret reads, counter writes
   reuse of a consumed SHA-256 stream, construction of a reader from an
-  unfinalized sponge and construction of a 31-byte wide digest. A compiler diagnostic change
+  unfinalized sponge, construction of a 31-byte wide digest and an
+  incorrect 28-byte postcondition for streamed SHA-512/256. A compiler diagnostic change
   requires reviewing the rejection and updating the expected wording.
-* [Streaming vectors](../tests/native/stream.omg) include SHA-512/t and
-  multi-block SHAKE. The SHAKE fixtures hash 512 bytes of OpenSSL output
+* [Streaming vectors](../tests/native/stream.omg) check the complete
+  `abc` digests for all wide SHA-2 and fixed SHA-3 variants, both
+  directly and after split input, including lengths and zero tails.
+  The SHAKE fixtures hash 512 bytes of OpenSSL output
   with SHA-256. Reads cross both the 136-byte and the 168-byte rate boundary.
 * [Hosted vectors](../tests/digests/) check all declared digest bytes,
   zero tails, the RFC 6455 example and staging boundaries.
