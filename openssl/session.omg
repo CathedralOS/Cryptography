@@ -11,7 +11,10 @@ use aead.omg;
 
 public const MAX_RECORDS: u64 = 16777216;
 
+public domain u64::RecordBudget requires self > 0 && self <= MAX_RECORDS;
+
 public data Sender<'storage> [linear]
+    requires self.limit in RecordBudget && self.next <= self.limit
     access SenderAccess
 {
     secret: @'storage mutable [u8; 32];
@@ -44,7 +47,7 @@ public machine start<'s>(
     algorithm: |aead|::Algorithm,
     limit: u64
 ) -> Generation<'s>
-    requires limit > 0 && limit <= MAX_RECORDS
+    requires limit in RecordBudget
 {
     let ok: bool8 = |cipher|::Provider::generate(storage, 32) == 1;
     let issued: Generation<'s> = match ok {
@@ -95,12 +98,20 @@ public machine seal<'s>(
 ) -> |aead|::Status {
     $nonce = |aead|::Nonce { .. };
     let status: |aead|::Status = match {
-        sender.next >= sender.limit || sender.next >= MAX_RECORDS -> exhausted(ciphertext, tag),
+        sender.next >= sender.limit -> exhausted(ciphertext, tag),
         _ -> {
             let count: u64 = reserve(@mutable sender.next);
-            |bytes|::store_u64_le(@mutable nonce.bytes[..], 4, |int_ops|::swap_bytes_u64(count));
+            mutable candidate: |aead|::Nonce;
+            |bytes|::store_u64_le(@mutable candidate.bytes[..], 4, |int_ops|::swap_bytes_u64(count));
             let key: |aead|::Key<'_> = |aead|::Key { bytes: @$sender.secret };
-            |aead|::seal_with_nonce(sender.algorithm, @key, nonce, aad, plaintext, ciphertext, tag)
+            let outcome: |aead|::Status = |aead|::seal_with_nonce(sender.algorithm, @key, @candidate, aad, plaintext, ciphertext, tag);
+            match outcome {
+                |aead|::Status::Success -> {
+                    $nonce = candidate;
+                },
+                _ -> {}
+            };
+            outcome
         }
     };
     status

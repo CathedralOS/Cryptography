@@ -26,9 +26,11 @@ provider operation with a different algorithm, configuration or package.
 
 ## Secrets and protocols
 
-Use a trusted cryptographic random source for keys. No component here
-generates keys, stretches passwords, encrypts data, verifies signatures or
-provides replay protection. A bare digest is useful only with an independently
+Use a trusted cryptographic random source for keys. The native package
+expects the caller to supply keys. The hosted package can generate
+ephemeral session keys and authenticate and encrypt records. Neither
+package stretches passwords, verifies signatures or provides replay
+protection. A bare digest is useful only with an independently
 trusted expected value. Authenticate the complete framed message, including
 protocol version and context as appropriate. Reject malformed tag lengths
 before entering the fixed-size verification APIs.
@@ -61,7 +63,11 @@ trying multiple decryptions. Validate tag and nonce widths before parsing.
 The managed sender owns an exclusive borrow of a fresh key. Its access
 plan restricts issuance to `start`, mutation to `seal` and consumption to
 `close`. Each reserved nonce has four zero bytes followed by an unsigned
-64-bit big-endian counter starting at zero. The hard limit of 2²⁴ attempts
+64-bit big-endian counter starting at zero. Reservations count even if
+input validation or a provider call later fails. Only successful calls
+publish the nonce, ciphertext and tag. Check the status on every call.
+The first successful reservation can legitimately use an all-zero nonce.
+The hard limit of 2²⁴ attempts
 per sender is a library policy. Set a lower budget where appropriate.
 Use a fresh sender after a fork, snapshot restore, process migration that
 could duplicate state, or restart. No sender state can safely be resumed

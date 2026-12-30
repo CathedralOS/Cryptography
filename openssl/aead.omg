@@ -9,6 +9,13 @@ public data Algorithm [copy] {
     case ChaCha20Poly1305;
 }
 
+data Direction [copy] {
+    case Seal;
+    case Open;
+}
+
+domain u64::RecordLength requires self <= 4096;
+
 public data Key<'storage> {
     bytes: @'storage [u8; 32];
 }
@@ -41,7 +48,7 @@ public machine seal_with_nonce<'s>(
 ) -> Status {
     |slice|::fill_bytes(@mutable tag.bytes[..], 0);
     mutable generated: Tag;
-    let status: Status = process(algorithm, key.bytes, nonce, aad, plaintext, ciphertext, @mutable generated, 1);
+    let status: Status = process(algorithm, key.bytes, nonce, aad, plaintext, ciphertext, @mutable generated, Direction::Seal);
     match status {
         Status::Success -> {
             $tag = generated;
@@ -61,7 +68,7 @@ public machine open<'s>(
     plaintext: @mutable [u8; 4096]
 ) -> Status {
     mutable expected: Tag = $tag;
-    process(algorithm, key.bytes, nonce, aad, ciphertext, plaintext, @mutable expected, 0)
+    process(algorithm, key.bytes, nonce, aad, ciphertext, plaintext, @mutable expected, Direction::Open)
 }
 
 machine process(
@@ -72,14 +79,12 @@ machine process(
     input: @[u8],
     output: @mutable [u8; 4096],
     tag: @mutable Tag,
-    enc: i32
-) -> Status
-    requires enc == 0 || enc == 1
-{
+    direction: Direction
+) -> Status {
     |auth|::Provider::wipe_message(output, 4096);
     transition {
-        aad.length > 4096 || input.length > 4096 -> Status::TooLong,
-        _ -> bounded(algorithm, key, nonce, aad, input, output, tag, enc)
+        aad.length in RecordLength && input.length in RecordLength -> bounded(algorithm, key, nonce, aad, input, output, tag, direction),
+        _ -> Status::TooLong
     }
 }
 
@@ -91,21 +96,26 @@ machine bounded(
     input: @[u8],
     output: @mutable [u8; 4096],
     tag: @mutable Tag,
-    enc: i32
+    direction: Direction
 ) -> Status
-    requires aad.length <= 4096 && input.length <= 4096 && (enc == 0 || enc == 1)
+    requires aad.length in RecordLength && input.length in RecordLength
 {
     let method: u64 = match algorithm {
         Algorithm::Aes256Gcm -> |evp|::Provider::gcm(),
         Algorithm::ChaCha20Poly1305 -> |evp|::Provider::chacha()
     };
-    let ctx: u64 = |evp|::Provider::create();
+    let encrypt: i32 = match direction {
+        Direction::Seal -> 1,
+        Direction::Open -> 0
+    };
+    let context: u64 = |evp|::Provider::create();
     let status: Status = match {
-        ctx != 0 && method != 0 && |evp|::Provider::init(ctx, method, 0, key, @nonce.bytes, enc) == 1 -> run(ctx, aad, input, output, tag, enc),
+        context != 0 && method != 0 && |evp|::Provider::init(context, method, 0, key, @nonce.bytes, encrypt) == 1 ->
+            run(context, aad, input, output, tag, direction),
         _ -> Status::ProviderFailure
     };
-    match ctx != 0 {
-        true -> |evp|::Provider::release(ctx),
+    match context != 0 {
+        true -> |evp|::Provider::release(context),
         false -> {}
     };
     status
@@ -116,40 +126,28 @@ const GET_TAG: i32 = 0x10;
 const SET_TAG: i32 = 0x11;
 
 machine run(
-    ctx: u64,
+    context: u64,
     aad: @[u8],
     input: @[u8],
     output: @mutable [u8; 4096],
     tag: @mutable Tag,
-    enc: i32
+    direction: Direction
 ) -> Status
-    requires ctx != 0 && aad.length <= 4096 && input.length <= 4096 && (enc == 0 || enc == 1)
+    requires context != 0 && aad.length in RecordLength && input.length in RecordLength
 {
     mutable buffer: [u8; 4096];
     mutable candidate: [u8; 4096];
     mutable scratch: [u8; 16];
-    mutable ignored: i32;
-    mutable written: i32 = -1;
-    mutable last: i32 = -1;
-    let ready: bool8 = (enc == 1 || |evp|::Provider::tag(ctx, SET_TAG, 16, @mutable tag.bytes) == 1) && |slice|::copy_bytes_range(
-        aad,
-        @mutable buffer[..],
-        0,
-        0,
-        aad.length
-    ) && |evp|::Provider::aad(ctx, 0, @mutable ignored, @buffer, aad.length as i32) == 1 && |slice|::copy_bytes_range(
-        input,
-        @mutable buffer[..],
-        0,
-        0,
-        input.length
-    ) && |evp|::Provider::update(ctx, @mutable candidate, @mutable written, @buffer, input.length as i32) == 1 && written == input.length as i32;
-    let finalized: bool8 = ready && |evp|::Provider::finish(ctx, @mutable scratch, @mutable last) == 1;
+    mutable final_bytes: i32 = -1;
+    let sealing: bool8 = direction in Direction::Seal;
+    let tag_ready: bool8 = sealing || |evp|::Provider::tag(context, SET_TAG, 16, @mutable tag.bytes) == 1;
+    let ready: bool8 = tag_ready && authenticate_header(context, aad, @mutable buffer) && transform(context, input, @mutable buffer, @mutable candidate);
+    let finalized: bool8 = ready && |evp|::Provider::finish(context, @mutable scratch, @mutable final_bytes) == 1;
     let status: Status = match {
         !ready -> Status::ProviderFailure,
-        !finalized && enc == 0 -> Status::Rejected,
-        !finalized || last != 0 -> Status::ProviderFailure,
-        enc == 1 && |evp|::Provider::tag(ctx, GET_TAG, 16, @mutable tag.bytes) != 1 -> Status::ProviderFailure,
+        !finalized && !sealing -> Status::Rejected,
+        !finalized || final_bytes != 0 -> Status::ProviderFailure,
+        sealing && |evp|::Provider::tag(context, GET_TAG, 16, @mutable tag.bytes) != 1 -> Status::ProviderFailure,
         |slice|::copy_bytes_range(@candidate[..], @mutable output[..], 0, 0, input.length) -> Status::Success,
         _ -> Status::ProviderFailure
     };
@@ -157,4 +155,31 @@ machine run(
     |auth|::Provider::wipe_message(@mutable candidate, 4096);
     |auth|::Provider::wipe_message(@mutable buffer, 4096);
     status
+}
+
+// These two EVP profiles process the entire header on a successful
+// update. A missing count must also fail for an empty header.
+machine authenticate_header(
+    context: u64,
+    aad: @[u8],
+    buffer: @mutable [u8; 4096]
+) -> bool8
+    requires context != 0 && aad.length in RecordLength
+{
+    mutable processed: i32 = -1;
+    let staged: bool8 = |slice|::copy_bytes_range(aad, @mutable buffer[..], 0, 0, aad.length);
+    staged && |evp|::Provider::aad(context, 0, @mutable processed, buffer, aad.length as i32) == 1 && processed == aad.length as i32
+}
+
+machine transform(
+    context: u64,
+    input: @[u8],
+    buffer: @mutable [u8; 4096],
+    candidate: @mutable [u8; 4096]
+) -> bool8
+    requires context != 0 && input.length in RecordLength
+{
+    mutable written: i32 = -1;
+    let staged: bool8 = |slice|::copy_bytes_range(input, @mutable buffer[..], 0, 0, input.length);
+    staged && |evp|::Provider::update(context, candidate, @mutable written, buffer, input.length as i32) == 1 && written == input.length as i32
 }

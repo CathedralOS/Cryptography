@@ -15,7 +15,9 @@ public machine derive_sha256(
     realm: @[u8],
     password: @[u8],
     key: @mutable [u8; 512]
-) -> u64 {
+) -> u64
+    ensures result == 0 || result == 32
+{
     derive(username, realm, password, key, |evp|::Provider::sha256(), 32)
 }
 
@@ -25,7 +27,9 @@ public machine derive_legacy(
     realm: @[u8],
     password: @[u8],
     key: @mutable [u8; 512]
-) -> u64 {
+) -> u64
+    ensures result == 0 || result == 16
+{
     derive(username, realm, password, key, |auth|::Provider::legacy(), 16)
 }
 
@@ -36,23 +40,17 @@ machine derive(
     key: @mutable [u8; 512],
     algorithm: u64,
     width: u32
-) -> u64 {
+) -> u64
+    requires width == 16 || width == 32
+    ensures result == 0 || result == width as u64
+{
     clear(key);
     mutable input: [u8; 512];
     mutable written: u32;
-    let first: u64 = username.length;
-    let second: u64 = first +| 1 +| realm.length;
-    let total: u64 = second +| 1 +| password.length;
-    let ready: bool8 = algorithm != 0 && total <= 512 && username.length > 0 && realm.length > 0 && password.length > 0 && visible(username, false, 0)
-        && visible(realm, false, 0) && visible(password, true, 0) && |slice|::copy_bytes_range(username, @mutable input[..], 0, 0, first) && |slice|::copy_bytes_range(
-        ":",
-        @mutable input[..],
-        0,
-        first,
-        1
-    ) && |slice|::copy_bytes_range(realm, @mutable input[..], 0, first +| 1, realm.length) && |slice|::copy_bytes_range(":", @mutable input[..], 0, second, 1)
-        && |slice|::copy_bytes_range(password, @mutable input[..], 0, second +| 1, password.length);
-    let ok: bool8 = ready && |auth|::Provider::calculate(@input, total, key, @mutable written, algorithm, 0) == 1 && written == width;
+    let total: u64 = username.length +| realm.length +| password.length +| 2;
+    let valid: bool8 = algorithm != 0 && total <= 512 && valid_fields(username, realm, password);
+    let staged: bool8 = valid && encode(username, realm, password, @mutable input);
+    let ok: bool8 = staged && |auth|::Provider::calculate(@input, total, key, @mutable written, algorithm, 0) == 1 && written == width;
     clear(@mutable input);
     match !ok {
         true -> {
@@ -66,17 +64,54 @@ machine derive(
     }
 }
 
+machine valid_fields(
+    username: @[u8],
+    realm: @[u8],
+    password: @[u8]
+) -> bool8
+    reaches none
+{
+    username.length > 0 && realm.length > 0 && password.length > 0 && visible(username, false, 0) && visible(realm, false, 0) && visible(password, true, 0)
+}
+
+machine encode(
+    username: @[u8],
+    realm: @[u8],
+    password: @[u8],
+    input: @mutable [u8; 512]
+) -> bool8
+    reaches none
+{
+    let realm_start: u64 = username.length +| 1;
+    let realm_end: u64 = realm_start +| realm.length;
+    let user_ready: bool8 = |slice|::copy_bytes_range(username, @mutable input[..], 0, 0, username.length);
+    let realm_ready: bool8 = user_ready && |slice|::copy_bytes_range(":", @mutable input[..], 0, username.length, 1) && |slice|::copy_bytes_range(
+        realm,
+        @mutable input[..],
+        0,
+        realm_start,
+        realm.length
+    );
+    realm_ready && |slice|::copy_bytes_range(":", @mutable input[..], 0, realm_end, 1) && |slice|::copy_bytes_range(
+        password,
+        @mutable input[..],
+        0,
+        realm_end +| 1,
+        password.length
+    )
+}
+
 machine visible(
     bytes: @[u8],
-    colon: bool8,
-    i: u64
+    allow_colon: bool8,
+    offset: u64
 ) -> bool8
-    requires i <= bytes.length
-    terminates by bytes.length - i
+    requires offset <= bytes.length
+    terminates by bytes.length - offset
 {
     transition {
-        i == bytes.length -> true,
-        bytes[i] < 33 || bytes[i] > 126 || (!colon && bytes[i] == 58) -> false,
-        _ -> visible(bytes, colon, i + 1)
+        offset == bytes.length -> true,
+        bytes[offset] < 33 || bytes[offset] > 126 || (!allow_colon && bytes[offset] == 58) -> false,
+        _ -> visible(bytes, allow_colon, offset + 1)
     }
 }
