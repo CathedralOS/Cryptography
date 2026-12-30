@@ -1,0 +1,89 @@
+// RFC 2104. The inner pad consumes the first 64 bytes of SHA-256's budget.
+use hash/sha256.omg;
+use mac/comparison.omg;
+
+public const MAX_MESSAGE: u64 = 2305843009213693887;
+
+public machine authenticate(
+    key: @[u8],
+    message: @[u8]
+) -> [u8; 32]
+    requires key.length <= |sha256|::MAX_BYTES && message.length <= MAX_MESSAGE
+    reaches none
+{
+    let empty: [u8; 0] = [];
+    parts(key, message, @empty[..], @empty[..])
+}
+
+// Fixed-width verification. Never compare a caller-selected prefix.
+public machine verify(
+    key: @[u8],
+    message: @[u8],
+    tag: @[u8; 32]
+) -> bool8
+    requires key.length <= |sha256|::MAX_BYTES && message.length <= MAX_MESSAGE
+    reaches none
+{
+    let expected: [u8; 32] = authenticate(key, message);
+    |comparison|::equal32(@expected, tag)
+}
+
+// HKDF supplies T(i-1), info and the counter separately.
+machine parts(
+    key: @[u8],
+    first: @[u8],
+    second: @[u8],
+    third: @[u8]
+) -> [u8; 32]
+    requires key.length <= |sha256|::MAX_BYTES
+    requires embed(first.length) + embed(second.length) + embed(third.length) <= 2305843009213693887
+    reaches none
+{
+    mutable ipad: [u8; 64];
+    mutable opad: [u8; 64];
+    match key.length > 64 {
+        true -> {
+            let reduced: [u8; 32] = |sha256|::digest(key);
+            pads(@reduced[..], @mutable ipad, @mutable opad, 0);
+        },
+        false -> {
+            pads(key, @mutable ipad, @mutable opad, 0);
+        }
+    };
+    let inner: [u8; 32] = |sha256|::parts(@ipad[..], first, second, third);
+    let empty: [u8; 0] = [];
+    |sha256|::parts(@opad[..], @inner[..], @empty[..], @empty[..])
+}
+
+machine pads(
+    key: @[u8],
+    ipad: @mutable [u8; 64],
+    opad: @mutable [u8; 64],
+    i: u64
+)
+    requires key.length <= 64 && i <= 64
+    terminates by 64 - i
+{
+    transition {
+        i < 64 -> step(key, ipad, opad, i),
+        _ -> {}
+    }
+
+    machine step(
+        key: @[u8],
+        ipad: @mutable [u8; 64],
+        opad: @mutable [u8; 64],
+        i: u64
+    )
+        requires key.length <= 64 && i < 64
+        terminates by 64 - i
+    {
+        let octet: u8 = match i < key.length {
+            true -> key[i],
+            false -> 0
+        };
+        ipad[i] = octet ^ 0x36;
+        opad[i] = octet ^ 0x5c;
+        pads(key, ipad, opad, i + 1)
+    }
+}

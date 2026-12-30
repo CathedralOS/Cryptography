@@ -8,19 +8,39 @@ machine main()
 {
     mutable empty: [u8; 64];
     mutable challenge: [u8; 60];
-    let d: |digest|::Digest = |digest|::sha256(@empty[..]);
-    let accept: |digest|::Digest = |digest|::websocket_challenge(@challenge);
+    reject(|digest|::sha256(@empty[..0]));
+    reject(|digest|::sha384(@empty[..]));
+    reject(|digest|::sha512(@empty[..]));
+    reject(|digest|::websocket_challenge(@challenge));
+    reject(|digest|::sha256(@empty[..]));
     let tag: |mac|::Tag = |mac|::sha256("test", "message");
     let legacy: |mac|::Tag = |mac|::stun_integrity("test", "message");
-    let rejected: bool8 = !|mac|::verify_sha256("test", "message", @empty[..32]) && !|mac|::verify_stun_integrity("test", "message", @empty[..20]);
+    check(tag.length == 0 && |slice|::bytes_equal(@tag.bytes[..], @empty[..]));
+    check(legacy.length == 0 && |slice|::bytes_equal(@legacy.bytes[..], @empty[..]));
+    check(!|mac|::verify_sha256("test", "message", @empty[..32]));
+    check(!|mac|::verify_stun_integrity("test", "message", @empty[..20]));
     mutable key: [u8; 512];
-    key[0] = 1;
-    let failed: bool8 = |stun|::derive_sha256("u", "r", "p", @mutable key) == 0 && key[0] == 0 && |stun|::derive_legacy("u", "r", "p", @mutable key) == 0
-        && key[0] == 0;
-    let valid: bool8 = failed && tag.length == 0 && legacy.length == 0 && rejected && |slice|::bytes_equal(@tag.bytes[..], @empty[..]) && |slice|::bytes_equal(
-        @legacy.bytes[..],
-        @empty[..]
-    ) && d.length == 0 && accept.length == 0 && |slice|::bytes_equal(@d.bytes[..], @empty[..]) && |slice|::bytes_equal(@accept.bytes[..], @empty[..]);
+    mutable zeros: [u8; 512];
+    |slice|::fill_bytes(@mutable key[..], 1);
+    check(|stun|::derive_sha256("u", "r", "p", @mutable key) == 0 && |slice|::bytes_equal(@key[..], @zeros[..]));
+    |slice|::fill_bytes(@mutable key[..], 1);
+    check(|stun|::derive_legacy("u", "r", "p", @mutable key) == 0 && |slice|::bytes_equal(@key[..], @zeros[..]));
+}
+
+machine reject(
+    value: |digest|::Digest
+)
+    crashes? Trap
+{
+    mutable empty: [u8; 64];
+    check(value.length == 0 && |slice|::bytes_equal(@value.bytes[..], @empty[..]));
+}
+
+machine check(
+    valid: bool8
+)
+    crashes? Trap
+{
     match valid {
         true -> {},
         false -> fail()

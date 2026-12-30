@@ -1,0 +1,204 @@
+use {crypto_native}/hash/sha256.omg;
+use {crypto_native}/mac/hmac_sha256.omg as hmac;
+use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
+use {omega}/language/core/collections/slice.omg;
+use kmac_vectors.omg;
+
+machine main()
+    crashes? Trap
+    reaches none
+{
+    let abc: [u8; 3] = [97, 98, 99];
+    let expected: [u8; 32] = [
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4,
+        0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad
+    ];
+    let actual: [u8; 32] = |sha256|::digest(@abc[..]);
+    check(|slice|::bytes_equal(@actual[..], @expected[..]));
+    let empty: [u8; 32] = [
+        0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4,
+        0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55
+    ];
+    let zero: [u8; 32] = |sha256|::digest(@abc[..0]);
+    check(|slice|::bytes_equal(@zero[..], @empty[..]));
+    hmac_vectors();
+    hkdf_vectors();
+    |kmac_vectors|::run();
+}
+
+machine hkdf_vectors()
+    crashes? Trap
+{
+    // RFC 5869 A.1.
+    mutable ikm: [u8; 22];
+    |slice|::fill_bytes(@mutable ikm[..], 0x0b);
+    let salt: [u8; 13] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    let info: [u8; 10] = [0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9];
+    let expected: [u8; 42] = [
+        0x3c, 0xb2, 0x5f, 0x25, 0xfa, 0xac, 0xd5, 0x7a, 0x90, 0x43, 0x4f, 0x64, 0xd0, 0x36, 0x2f, 0x2a, 0x2d, 0x2d, 0x0a, 0x90, 0xcf, 0x1a, 0x5a, 0x4c, 0x5d,
+        0xb0, 0x2d, 0x56, 0xec, 0xc4, 0xc5, 0xbf, 0x34, 0x00, 0x72, 0x08, 0xd5, 0xb8, 0x87, 0x18, 0x58, 0x65
+    ];
+    mutable output: [u8; 42];
+    check(|hkdf|::derive(@salt[..], @ikm[..], @info[..], @mutable output[..]));
+    check(|slice|::bytes_equal(@output[..], @expected[..]));
+    // RFC 5869 A.3. Empty salt and info.
+    let unsalted: [u8; 42] = [
+        0x8d, 0xa4, 0xe7, 0x75, 0xa5, 0x63, 0xc1, 0x8f, 0x71, 0x5f, 0x80, 0x2a, 0x06, 0x3c, 0x5a, 0x31, 0xb8, 0xa1, 0x1f, 0x5c, 0x5e, 0xe1, 0x87, 0x9e, 0xc3,
+        0x45, 0x4e, 0x5f, 0x3c, 0x73, 0x8d, 0x2d, 0x9d, 0x20, 0x13, 0x95, 0xfa, 0xa4, 0xb6, 0x1a, 0x96, 0xc8
+    ];
+    check(|hkdf|::derive(@salt[..0], @ikm[..], @info[..0], @mutable output[..]));
+    check(|slice|::bytes_equal(@output[..], @unsalted[..]));
+    hkdf_limits(@salt, @ikm, @info);
+    hkdf_long();
+}
+
+machine hkdf_limits(
+    salt: @[u8; 13],
+    ikm: @[u8; 22],
+    info: @[u8; 10]
+)
+    crashes? Trap
+{
+    mutable output: [u8; 8161];
+    mutable sentinel: [u8; 8161];
+    |slice|::fill_bytes(@mutable output[..], 0xa5);
+    |slice|::fill_bytes(@mutable sentinel[..], 0xa5);
+    check(!|hkdf|::derive(@salt[..], @ikm[..], @info[..], @mutable output[..0]));
+    check(!|hkdf|::derive(@salt[..], @ikm[..], @info[..], @mutable output[..]));
+    check(|slice|::bytes_equal(@output[..], @sentinel[..]));
+    check(|hkdf|::derive(@salt[..], @ikm[..], @info[..], @mutable output[..1]));
+    check(output[0] == 0x3c && output[1] == 0xa5);
+    check(|hkdf|::derive(@salt[..], @ikm[..], @info[..], @mutable output[..8160]));
+    check(output[8160] == 0xa5);
+    // SHA-256 of the complete OpenSSL HKDF output for A.1 with L = 8160.
+    let expected: [u8; 32] = [
+        0x06, 0xce, 0x74, 0x19, 0x40, 0x5a, 0x88, 0xa6, 0x6b, 0xa5, 0xc9, 0x79, 0x55, 0x79, 0xcb, 0x05, 0x13, 0x0c, 0x85, 0x10, 0x19, 0x24, 0xd1, 0x87, 0x55,
+        0x2a, 0x0f, 0x7f, 0x57, 0xde, 0xb0, 0x91
+    ];
+    let actual: [u8; 32] = |sha256|::digest(@output[..8160]);
+    check(|slice|::bytes_equal(@actual[..], @expected[..]));
+}
+
+machine hkdf_long()
+    crashes? Trap
+{
+    // RFC 5869 A.2. All three inputs exceed the hash block size.
+    mutable ikm: [u8; 80];
+    mutable salt: [u8; 80];
+    mutable info: [u8; 80];
+    sequence(@mutable ikm, @mutable salt, @mutable info, 0);
+    let expected: [u8; 82] = [
+        0xb1, 0x1e, 0x39, 0x8d, 0xc8, 0x03, 0x27, 0xa1, 0xc8, 0xe7, 0xf7, 0x8c, 0x59, 0x6a, 0x49, 0x34, 0x4f, 0x01, 0x2e, 0xda, 0x2d, 0x4e, 0xfa, 0xd8, 0xa0,
+        0x50, 0xcc, 0x4c, 0x19, 0xaf, 0xa9, 0x7c, 0x59, 0x04, 0x5a, 0x99, 0xca, 0xc7, 0x82, 0x72, 0x71, 0xcb, 0x41, 0xc6, 0x5e, 0x59, 0x0e, 0x09, 0xda, 0x32,
+        0x75, 0x60, 0x0c, 0x2f, 0x09, 0xb8, 0x36, 0x77, 0x93, 0xa9, 0xac, 0xa3, 0xdb, 0x71, 0xcc, 0x30, 0xc5, 0x81, 0x79, 0xec, 0x3e, 0x87, 0xc1, 0x4c, 0x01,
+        0xd5, 0xc1, 0xf3, 0x43, 0x4f, 0x1d, 0x87
+    ];
+    mutable output: [u8; 82];
+    check(|hkdf|::derive(@salt[..], @ikm[..], @info[..], @mutable output[..]));
+    check(|slice|::bytes_equal(@output[..], @expected[..]));
+}
+
+machine sequence(
+    ikm: @mutable [u8; 80],
+    salt: @mutable [u8; 80],
+    info: @mutable [u8; 80],
+    i: u64
+)
+    requires i <= 80
+    terminates by 80 - i
+{
+    transition {
+        i < 80 -> step(ikm, salt, info, i),
+        _ -> {}
+    }
+
+    machine step(
+        ikm: @mutable [u8; 80],
+        salt: @mutable [u8; 80],
+        info: @mutable [u8; 80],
+        i: u64
+    )
+        requires i < 80
+        terminates by 80 - i
+    {
+        ikm[i] = i as u8;
+        salt[i] = (i + 0x60) as u8;
+        info[i] = (i + 0xb0) as u8;
+        sequence(ikm, salt, info, i + 1)
+    }
+}
+
+machine hmac_vectors()
+    crashes? Trap
+{
+    // RFC 4231 test case 1.
+    mutable key: [u8; 20];
+    |slice|::fill_bytes(@mutable key[..], 0x0b);
+    let message: [u8; 8] = [72, 105, 32, 84, 104, 101, 114, 101];
+    let tag: [u8; 32] = [
+        0xb0, 0x34, 0x4c, 0x61, 0xd8, 0xdb, 0x38, 0x53, 0x5c, 0xa8, 0xaf, 0xce, 0xaf, 0x0b, 0xf1, 0x2b, 0x88, 0x1d, 0xc2, 0x00, 0xc9, 0x83, 0x3d, 0xa7, 0x26,
+        0xe9, 0x37, 0x6c, 0x2e, 0x32, 0xcf, 0xf7
+    ];
+    check(|hmac|::verify(@key[..], @message[..], @tag));
+    check(!|hmac|::verify(@key[..19], @message[..], @tag));
+    check(!|hmac|::verify(@key[..], @message[..7], @tag));
+    tamper(@key, @message, tag, 0);
+    // RFC 4231 test case 3.
+    |slice|::fill_bytes(@mutable key[..], 0xaa);
+    mutable repeated: [u8; 50];
+    |slice|::fill_bytes(@mutable repeated[..], 0xdd);
+    let tag3: [u8; 32] = [
+        0x77, 0x3e, 0xa9, 0x1e, 0x36, 0x80, 0x0e, 0x46, 0x85, 0x4d, 0xb8, 0xeb, 0xd0, 0x91, 0x81, 0xa7, 0x29, 0x59, 0x09, 0x8b, 0x3e, 0xf8, 0xc1, 0x22, 0xd9,
+        0x63, 0x55, 0x14, 0xce, 0xd5, 0x65, 0xfe
+    ];
+    check(|hmac|::verify(@key[..], @repeated[..], @tag3));
+}
+
+machine tamper(
+    key: @[u8; 20],
+    message: @[u8; 8],
+    tag: [u8; 32],
+    i: u64
+)
+    requires i <= 32
+    crashes? Trap
+    terminates by 32 - i
+{
+    transition {
+        i < 32 -> step(key, message, tag, i),
+        _ -> {}
+    }
+
+    machine step(
+        key: @[u8; 20],
+        message: @[u8; 8],
+        tag: [u8; 32],
+        i: u64
+    )
+        requires i < 32
+        crashes? Trap
+        terminates by 32 - i
+    {
+        mutable changed: [u8; 32] = tag;
+        changed[i] = tag[i] ^ 0x80;
+        check(!|hmac|::verify(@key[..], @message[..], @changed));
+        tamper(key, message, tag, i + 1)
+    }
+}
+
+machine check(
+    valid: bool8
+)
+    crashes? Trap
+{
+    match valid {
+        true -> {},
+        false -> fail()
+    };
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}

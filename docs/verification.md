@@ -1,0 +1,83 @@
+# Verification record
+
+Run `make verify` from the repository root with the toolchain in the
+[README](../README.md). A failed comparison traps and fails the target.
+The interpreter runs only the service-free vector suite. All six programs
+are also checked with `omega --check --verify`, built and run natively.
+
+## What Omega checks
+
+The following properties are checked on the code used by the test consumers.
+The contracts appear next to the implementations. None require a runtime
+proof search.
+
+| Implementation | Checked properties |
+| --- | --- |
+| [SHA-256 compression](../native/hash/compression.omg) | The reduced Ch and Maj expressions equal the FIPS 180-4 Boolean definitions for all 32-bit operands. Schedule indexing, block reads and round counters stay in bounds. Word additions and left shifts wrap explicitly. |
+| [SHA-256 input](../native/hash/sha256.omg) | The combined input fits the 64-bit bit count. Each feed leaves fewer than 64 pending bytes. Padding including the marker takes 1–64 bytes and leaves exactly eight length bytes in one or two blocks. |
+| [MAC comparison](../native/mac/comparison.omg) | Each XOR difference recovers the first word when XORed with the second. The OR reduction is at least each unsigned operand. A successful final decision requires both reduced inputs to be zero. |
+| [KMAC256](../native/mac/kmac256.omg) | The encoded customization bit count fits in 64 bits and uses the minimal positive byte width. Padding ends on the sponge rate boundary, adding less than one block. |
+| [HKDF](../native/kdf/hkdf_sha256.omg) | The accepted output length is exactly 1–8160. The block index stays below 255, the one-based counter fits in a byte and the returned end offset equals the output length. Writes are bounded. |
+| [OpenSSL](../openssl/digest.omg) | Context operations require nonzero handles, updates fit the 4096-byte buffer and API results have either zero length or exactly the algorithm's width. |
+
+Native entry points require no services. Ranked loops carry termination
+obligations. The checker does not prove that all output bytes equal the
+standards for every input, that the buffered count is the exact remainder
+after every split, or that imported code obeys its ABI. A test changing XOR
+to OR in Ch failed verification. Reducing the HKDF loop limit by one also
+failed the end-offset proof. Both mutations were reverted.
+
+## Independent checks
+
+* [Native vectors](../tests/native/) cover SHA-256 of the empty string and
+  `abc`, [RFC 4231](https://www.rfc-editor.org/rfc/rfc4231) cases 1 and 3,
+  and [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869) A.1–A.3. They
+  exercise altered keys, messages and each HMAC tag byte. HKDF lengths 0
+  and 8161 must preserve the sentinel buffer. Lengths 1 and 8160 must
+  preserve the byte after the requested output.
+* [KMAC256 vectors](../tests/native/kmac_vectors.omg) cover
+  [NIST samples 4 and 5](https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/KMAC_samples.pdf),
+  altered tags and customization, and sample 4 with 125 ASCII A bytes as
+  customization. The latter uses OpenSSL's 64-byte KMAC256 output and
+  fills exactly one 136-byte prefix block.
+* [Differential tests](../tests/differential/) use nonuniform bytes,
+  unaligned starts and every message length from 0 through 256. Key length
+  is 256 minus message length. The tag oracle calls OpenSSL HMAC directly.
+  The HKDF oracle uses that tag as PRK and assembles two complete HMAC
+  messages in contiguous storage. This checks the native multi-slice path
+  with a different implementation and layout. SHA-256 also covers lengths
+  4095, 4096, 4097, 8193 and 16385.
+* [Hosted vectors](../tests/digests/) check all declared digest bytes,
+  zero tails, the RFC 6455 example and staging boundaries.
+  [Authentication tests](../tests/authentication/) cover protocol HMACs,
+  full-tag verification and STUN/TURN credential derivation. A
+  [separate process](../tests/unavailable/) loads OpenSSL's null provider
+  and checks that every operation fails with zero length and zero bytes.
+  This exercises provider unavailability. It does not independently inject
+  allocator, update or finalization faults.
+
+The maximum-length HKDF fixture uses A.1's inputs. Reproduce the expected
+digest of all 255 output blocks with OpenSSL 3 and GNU coreutils.
+
+```console
+openssl kdf -keylen 8160 -binary -kdfopt digest:SHA256 -kdfopt hexkey:0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b -kdfopt hexsalt:000102030405060708090a0b0c -kdfopt hexinfo:f0f1f2f3f4f5f6f7f8f9 HKDF | sha256sum
+```
+
+Expected SHA-256 is `06ce7419405a88a66ba5c9795579cb05130c85101924d187552a0f7f57deb091`.
+
+## Local measurement
+
+The [long test](../tests/long/) hashes one million ASCII `a` bytes 32 times
+and checks each complete NIST SHA-256 digest. After building, measure just
+the executable with `time timeout 20 build/long/million`. Three consecutive
+wall times in the Linux x86-64 cloud workspace were 0.227, 0.269 and 0.297
+seconds with Omega 91593256d64. This includes process startup and input
+initialization. The median is about 119 MB/s. Host load and compiler
+revision affect these numbers.
+
+With that compiler, `readelf -d build/native/native_vectors` showed no
+dynamic section. Inspection with
+`objdump -D -b binary -m i386:x86-64 build/native/native_vectors` showed
+word XORs and ORs before the tag equality decision. Recheck generated code
+when changing the compiler or target. This observation cannot establish
+general side-channel resistance.

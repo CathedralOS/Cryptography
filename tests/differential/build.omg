@@ -1,0 +1,40 @@
+use {omega}/language/core/memory/unsafe.omg as trust;
+use {omega}/language/core/process/external_binding.omg as native;
+use {omega}/build/dependency.omg;
+use main.omg as app;
+use oracle.omg;
+
+machine build(
+    plan: @mutable BuildPlan
+) {
+    plan.product = BuildProduct::Application { name: "differential" };
+    Build::enable_unsafe::<|trust|::ForeignCodeExecution>(plan);
+    let hosted: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../openssl" });
+    let services: [BoundaryServiceReference; 1] = [Build::service::<|trust|::ForeignCodeExecution>(plan)];
+    _ = |dependency|::add(plan, hosted, @services[..]);
+    let pure: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../native" });
+    _ = |dependency|::add(plan, pure, @services[..0]);
+    Build::bind_native::<|oracle|::OpenSSL::sha256>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_sha256",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|oracle|::OpenSSL::hmac>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "HMAC",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind(plan, linux_x86_64::ProgramEntry, |app|::main);
+}

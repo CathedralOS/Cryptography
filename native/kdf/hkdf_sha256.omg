@@ -1,0 +1,98 @@
+// RFC 5869, Extract followed by Expand. The PRK never crosses the API.
+use mac/hmac_sha256.omg as hmac;
+use hash/sha256.omg;
+
+public const MAX_OUTPUT: u64 = 8160;
+// Reserve the 64-byte inner pad, 32-byte previous block and one counter.
+public const MAX_INFO: u64 = 2305843009213693854;
+
+// Reject a zero or excessive output length before reading key material
+// or writing any output. An empty salt and 32 zero bytes yield identical
+// HMAC pads. Empty info is also permitted.
+public machine derive(
+    salt: @[u8],
+    ikm: @[u8],
+    info: @[u8],
+    output: @mutable [u8]
+) -> bool8
+    requires salt.length <= |sha256|::MAX_BYTES && ikm.length <= |hmac|::MAX_MESSAGE && info.length <= MAX_INFO
+    ensures result == (output.length > 0 && output.length <= MAX_OUTPUT)
+    reaches none
+{
+    transition {
+        output.length > 0 && output.length <= MAX_OUTPUT -> extract(salt, ikm, info, output),
+        _ -> false
+    }
+}
+
+machine extract(
+    salt: @[u8],
+    ikm: @[u8],
+    info: @[u8],
+    output: @mutable [u8]
+) -> bool8
+    requires salt.length <= |sha256|::MAX_BYTES && ikm.length <= |hmac|::MAX_MESSAGE && info.length <= MAX_INFO
+    requires output.length > 0 && output.length <= MAX_OUTPUT
+    ensures result
+{
+    let prk: [u8; 32] = |hmac|::authenticate(salt, ikm);
+    mutable empty: [u8; 32];
+    let written: u64 = expand(@prk, info, output, 0, empty);
+    written == output.length
+}
+
+machine expand(
+    prk: @[u8; 32],
+    info: @[u8],
+    output: @mutable [u8],
+    index: u64,
+    previous: [u8; 32]
+) -> u64
+    requires info.length <= MAX_INFO && output.length <= MAX_OUTPUT
+    requires index < 255 && index * 32 < output.length
+    ensures result == output.length
+    terminates by 255 - index
+{
+    let at: u64 = index * 32;
+    let prefix: u64 = match index == 0 {
+        true -> 0,
+        false -> 32
+    };
+    let suffix: [u8; 1] = [(index + 1) as u8];
+    let block: [u8; 32] = |hmac|::parts(@prk[..], @previous[..prefix], info, @suffix[..]);
+    let end: u64 = match output.length - at > 32 {
+        true -> at + 32,
+        false -> output.length
+    };
+    emit(@block, @mutable output[at..end], 0);
+    transition {
+        index < 254 && (index + 1) * 32 < output.length -> expand(prk, info, output, index + 1, block),
+        _ -> end
+    }
+}
+
+machine emit(
+    block: @[u8; 32],
+    destination: @mutable [u8],
+    i: u64
+)
+    requires destination.length <= 32 && i <= destination.length
+    terminates by destination.length - i
+{
+    transition {
+        i < destination.length -> step(block, destination, i),
+        _ -> {}
+    }
+
+    machine step(
+        block: @[u8; 32],
+        destination: @mutable [u8],
+        i: u64
+    )
+        requires destination.length <= 32 && i < destination.length
+        terminates by destination.length - i
+    {
+        destination[i] = block[i];
+        emit(block, destination, i + 1)
+    }
+}

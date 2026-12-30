@@ -1,0 +1,97 @@
+// NIST SP 800-185 section 4.3. Fixed 256-bit key and 512-bit tag.
+// Use Omega's Keccak implementation with the cSHAKE domain separator.
+use {omega}/language/core/cryptography/sha3.omg;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/numeric/integer.omg as int_ops;
+use mac/comparison.omg;
+
+public const MAX_CUSTOMIZATION: u64 = 2305843009213693951;
+
+public machine authenticate(
+    key: @[u8; 32],
+    message: @[u8],
+    customization: @[u8]
+) -> [u8; 64]
+    requires customization.length <= MAX_CUSTOMIZATION
+    reaches none
+{
+    mutable sponge: |sha3|::Sponge = |sha3|::init_shake256();
+    sponge.domain_separator = 0x04;
+    // bytepad(encode_string("KMAC") || encode_string(S), 136)
+    let prefix: [u8; 8] = [1, 136, 1, 32, 0x4b, 0x4d, 0x41, 0x43];
+    |sha3|::absorb(@mutable sponge, @prefix[..]);
+    let bits: u64 = customization.length * 8;
+    let width: u64 = octets(bits);
+    mutable encoded: [u8; 8];
+    |bytes|::store_u64_le(@mutable encoded[..], 0, |int_ops|::swap_bytes_u64(bits));
+    |sha3|::absorb_byte(@mutable sponge, width as u8);
+    |sha3|::absorb(@mutable sponge, @encoded[8 - width..]);
+    |sha3|::absorb(@mutable sponge, customization);
+    mutable zeros: [u8; 200];
+    let padding: u64 = pad_length(sponge.rate, sponge.position);
+    |sha3|::absorb(@mutable sponge, @zeros[..padding]);
+
+    // bytepad(encode_string(K), 136) || X || right_encode(512)
+    let key_header: [u8; 5] = [1, 136, 2, 1, 0];
+    let tag_bits: [u8; 3] = [2, 0, 2];
+    |sha3|::absorb(@mutable sponge, @key_header[..]);
+    |sha3|::absorb(@mutable sponge, @key[..]);
+    |sha3|::absorb(@mutable sponge, @zeros[..99]);
+    |sha3|::absorb(@mutable sponge, message);
+    |sha3|::absorb(@mutable sponge, @tag_bits[..]);
+    |sha3|::finalize(@mutable sponge);
+    mutable tag: [u8; 64];
+    |sha3|::squeeze(@mutable sponge, @mutable tag[..]);
+    tag
+}
+
+public machine verify(
+    key: @[u8; 32],
+    message: @[u8],
+    customization: @[u8],
+    tag: @[u8; 64]
+) -> bool8
+    requires customization.length <= MAX_CUSTOMIZATION
+    reaches none
+{
+    let expected: [u8; 64] = authenticate(key, message, customization);
+    |comparison|::equal64(@expected, tag)
+}
+
+machine pad_length(
+    rate: u64,
+    position: u64
+) -> u64
+    requires rate > 0 && rate <= 200 && position < rate
+    ensures result < rate && (position + result == 0 || position + result == rate)
+{
+    transition {
+        position == 0 -> 0,
+        _ -> rate - position
+    }
+}
+
+// left_encode(0) is 01 00, so even zero takes one value octet.
+machine octets(
+    bits: u64
+) -> u64
+    ensures result >= 1 && result <= 8
+    ensures (result <= 1) == (bits <= 0xff)
+    ensures (result <= 2) == (bits <= 0xffff)
+    ensures (result <= 3) == (bits <= 0xffffff)
+    ensures (result <= 4) == (bits <= 0xffffffff)
+    ensures (result <= 5) == (bits <= 0xffffffffff)
+    ensures (result <= 6) == (bits <= 0xffffffffffff)
+    ensures (result <= 7) == (bits <= 0xffffffffffffff)
+{
+    transition {
+        bits <= 0xff -> 1,
+        bits <= 0xffff -> 2,
+        bits <= 0xffffff -> 3,
+        bits <= 0xffffffff -> 4,
+        bits <= 0xffffffffff -> 5,
+        bits <= 0xffffffffffff -> 6,
+        bits <= 0xffffffffffffff -> 7,
+        _ -> 8
+    }
+}

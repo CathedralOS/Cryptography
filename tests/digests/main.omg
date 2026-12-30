@@ -64,7 +64,8 @@ machine check(
     crashes? Trap
 {
     let n: u64 = d.length as u64;
-    let valid: bool8 = n == expected.length && n <= 64 && |slice|::bytes_equal(@d.bytes[..n], expected);
+    mutable zeros: [u8; 64];
+    let valid: bool8 = n == expected.length && n <= 64 && |slice|::bytes_equal(@d.bytes[..n], expected) && |slice|::bytes_equal(@d.bytes[n..], @zeros[n..]);
     match valid {
         true -> {},
         false -> fail()

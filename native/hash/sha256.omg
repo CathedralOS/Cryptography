@@ -1,0 +1,163 @@
+use hash/compression.omg;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/collections/slice.omg;
+use {omega}/language/core/numeric/integer.omg as int_ops;
+
+// FIPS 180-4 limits SHA-256 to messages shorter than 2^64 bits.
+public const MAX_BYTES: u64 = 2305843009213693951;
+
+public machine digest(
+    input: @[u8]
+) -> [u8; 32]
+    requires input.length <= MAX_BYTES
+    reaches none
+{
+    let empty: [u8; 0] = [];
+    parts(input, @empty[..], @empty[..], @empty[..])
+}
+
+// A private scatter/gather interface for HMAC. No public chaining state
+// and no allocation proportional to the message length.
+machine parts(
+    first: @[u8],
+    second: @[u8],
+    third: @[u8],
+    fourth: @[u8]
+) -> [u8; 32]
+    requires embed(first.length) + embed(second.length) + embed(third.length) + embed(fourth.length) <= 2305843009213693951
+    reaches none
+{
+    mutable h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+    ];
+    mutable tail: [u8; 64];
+    let a: u64 = feed(@mutable h, @mutable tail, 0, first, 0);
+    let b: u64 = feed(@mutable h, @mutable tail, a, second, 0);
+    let c: u64 = feed(@mutable h, @mutable tail, b, third, 0);
+    let used: u64 = feed(@mutable h, @mutable tail, c, fourth, 0);
+    let total: u64 = first.length + second.length + third.length + fourth.length;
+    pad(@mutable h, @mutable tail, used, total);
+    mutable output: [u8; 32];
+    encode(@h, @mutable output, 0);
+    output
+}
+
+// Read runs of whole blocks straight from the input. Only
+// fragments straddling parts and the last partial block need staging.
+machine feed(
+    h: @mutable [u32; 8],
+    tail: @mutable [u8; 64],
+    used: u64,
+    input: @[u8],
+    at: u64
+) -> u64
+    requires used < 64 && at <= input.length && input.length <= MAX_BYTES
+    ensures result < 64
+    terminates by input.length - at
+{
+    transition {
+        used == 0 && input.length - at >= 64 -> block(h, tail, input, at),
+        at < input.length -> byte(h, tail, used, input, at),
+        _ -> used
+    }
+
+    machine block(
+        h: @mutable [u32; 8],
+        tail: @mutable [u8; 64],
+        input: @[u8],
+        at: u64
+    ) -> u64
+        requires at <= input.length && input.length <= MAX_BYTES && input.length - at >= 64
+        ensures result < 64
+        terminates by input.length - at
+    {
+        |compression|::compress(h, @input[at..at + 64]);
+        feed(h, tail, 0, input, at + 64)
+    }
+
+    machine byte(
+        h: @mutable [u32; 8],
+        tail: @mutable [u8; 64],
+        used: u64,
+        input: @[u8],
+        at: u64
+    ) -> u64
+        requires used < 64 && at < input.length && input.length <= MAX_BYTES
+        ensures result < 64
+        terminates by input.length - at
+    {
+        tail[used] = input[at];
+        match used == 63 {
+            true -> {
+                |compression|::compress(h, @tail[..]);
+            },
+            false -> {}
+        };
+        transition {
+            used == 63 -> feed(h, tail, 0, input, at + 1),
+            _ -> feed(h, tail, used + 1, input, at + 1)
+        }
+    }
+}
+
+// FIPS 180-4 section 5.1.1. The marker and zeroes occupy exactly
+// 1..64 bytes before the final eight-byte bit count.
+machine padding_bytes(
+    used: u64
+) -> u64
+    requires used < 64
+    ensures result >= 1 && result <= 64
+    ensures used + result + 8 == 64 || used + result + 8 == 128
+{
+    transition {
+        used < 56 -> 56 - used,
+        _ -> 120 - used
+    }
+}
+
+machine pad(
+    h: @mutable [u32; 8],
+    tail: @mutable [u8; 64],
+    used: u64,
+    total: u64
+)
+    requires used < 64 && total <= MAX_BYTES
+{
+    tail[used] = 0x80;
+    |slice|::fill_bytes(@mutable tail[used + 1..], 0);
+    match used + padding_bytes(used) > 64 {
+        true -> {
+            |compression|::compress(h, @tail[..]);
+            |slice|::fill_bytes(@mutable tail[..56], 0);
+        },
+        false -> {}
+    };
+    |bytes|::store_u64_le(@mutable tail[..], 56, |int_ops|::swap_bytes_u64(total * 8));
+    |compression|::compress(h, @tail[..]);
+}
+
+machine encode(
+    h: @[u32; 8],
+    out: @mutable [u8; 32],
+    i: u64
+)
+    requires i <= 8
+    terminates by 8 - i
+{
+    transition {
+        i < 8 -> word(h, out, i),
+        _ -> {}
+    }
+
+    machine word(
+        h: @[u32; 8],
+        out: @mutable [u8; 32],
+        i: u64
+    )
+        requires i < 8
+        terminates by 8 - i
+    {
+        |bytes|::store_u32_le(@mutable out[..], i * 4, |int_ops|::swap_bytes_u32(h[i]));
+        encode(h, out, i + 1)
+    }
+}

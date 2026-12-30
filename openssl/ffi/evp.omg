@@ -1,0 +1,55 @@
+use {omega}/language/core/memory/unsafe.omg as trust;
+
+// Linux x86-64 SysV. Handles are opaque pointers. OpenSSL owns the
+// algorithm descriptors and borrows the two buffers only during calls.
+boundary trait Provider {
+    machine create(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine release(
+        ctx: u64
+    )
+        requires ctx != 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine sha1(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine sha256(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine sha384(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine sha512(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine init(
+        ctx: u64,
+        algorithm: u64,
+        engine: u64
+    ) -> i32
+        requires ctx != 0 && algorithm != 0 && engine == 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine update(
+        ctx: u64,
+        input: @[u8; 4096],
+        size: u64
+    ) -> i32
+        requires ctx != 0 && size <= 4096
+        reaches |trust|::ForeignCodeExecution;
+
+    machine finish(
+        ctx: u64,
+        output: @mutable [u8; 64],
+        size: @mutable u32
+    ) -> i32
+        requires ctx != 0
+        reaches |trust|::ForeignCodeExecution;
+}
