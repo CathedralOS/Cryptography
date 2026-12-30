@@ -53,25 +53,25 @@ machine run()
 
 machine sequence(
     bytes: @mutable [u8; 200],
-    i: u64
+    byte_index: u64
 )
-    requires i <= 200
-    terminates by 200 - i
+    requires byte_index <= 200
+    terminates by 200 - byte_index
 {
     transition {
-        i < 200 -> step(bytes, i),
+        byte_index < 200 -> step(bytes, byte_index),
         _ -> {}
     }
 
     machine step(
         bytes: @mutable [u8; 200],
-        i: u64
+        byte_index: u64
     )
-        requires i < 200
-        terminates by 200 - i
+        requires byte_index < 200
+        terminates by 200 - byte_index
     {
-        bytes[i] = i as u8;
-        sequence(bytes, i + 1)
+        bytes[byte_index] = byte_index as u8;
+        sequence(bytes, byte_index + 1)
     }
 }
 

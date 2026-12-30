@@ -72,14 +72,14 @@ machine acquire(
     input: @[u8],
     algorithm: u64,
     expected: u32,
-    ctx: u64
+    context: u64
 ) -> Digest
     requires algorithm != 0 && expected > 0 && expected <= 64
     ensures result.length == 0 || result.length == expected
 {
     transition {
-        ctx == 0 -> failure(),
-        _ -> owned(input, algorithm, expected, ctx)
+        context == 0 -> failure(),
+        _ -> owned(input, algorithm, expected, context)
     }
 }
 
@@ -87,18 +87,18 @@ machine owned(
     input: @[u8],
     algorithm: u64,
     expected: u32,
-    ctx: u64
+    context: u64
 ) -> Digest
-    requires ctx != 0 && algorithm != 0 && expected > 0 && expected <= 64
+    requires context != 0 && algorithm != 0 && expected > 0 && expected <= 64
     ensures result.length == 0 || result.length == expected
 {
     mutable output: Digest;
-    let ok: bool8 = |evp|::Provider::init(ctx, algorithm, 0) == 1 && feed(ctx, input, 0) && |evp|::Provider::finish(
-        ctx,
+    let ok: bool8 = |evp|::Provider::init(context, algorithm, 0) == 1 && feed(context, input, 0) && |evp|::Provider::finish(
+        context,
         @mutable output.bytes,
         @mutable output.length
     ) == 1;
-    |evp|::Provider::release(ctx);
+    |evp|::Provider::release(context);
     |slice|::fill_bytes(@mutable output.bytes[expected as u64..], 0);
     transition ok && output.length == expected {
         true -> output,
@@ -107,23 +107,23 @@ machine owned(
 }
 
 machine feed(
-    ctx: u64,
+    context: u64,
     input: @[u8],
-    at: u64
+    offset: u64
 ) -> bool8
-    requires ctx != 0 && at <= input.length
-    terminates by input.length - at
+    requires context != 0 && offset <= input.length
+    terminates by input.length - offset
 {
     mutable block: [u8; 4096];
-    let n: u64 = match input.length - at > 4096 {
+    let chunk_bytes: u64 = match input.length - offset > 4096 {
         true -> 4096,
-        false -> input.length - at
+        false -> input.length - offset
     };
-    let success: bool8 = |slice|::copy_bytes_range(input, @mutable block[..], at, 0, n) && |evp|::Provider::update(ctx, @block, n) == 1;
+    let success: bool8 = |slice|::copy_bytes_range(input, @mutable block[..], offset, 0, chunk_bytes) && |evp|::Provider::update(context, @block, chunk_bytes) == 1;
     |auth|::Provider::wipe_message(@mutable block, 4096);
     transition {
         !success -> false,
-        input.length - at <= 4096 -> true,
-        _ -> feed(ctx, input, at + 4096)
+        input.length - offset <= 4096 -> true,
+        _ -> feed(context, input, offset + 4096)
     }
 }

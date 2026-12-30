@@ -104,13 +104,13 @@ machine sequence(
     ikm: @mutable [u8; 80],
     salt: @mutable [u8; 80],
     info: @mutable [u8; 80],
-    i: u64
+    byte_index: u64
 )
-    requires i <= 80
-    terminates by 80 - i
+    requires byte_index <= 80
+    terminates by 80 - byte_index
 {
     transition {
-        i < 80 -> step(ikm, salt, info, i),
+        byte_index < 80 -> step(ikm, salt, info, byte_index),
         _ -> {}
     }
 
@@ -118,15 +118,15 @@ machine sequence(
         ikm: @mutable [u8; 80],
         salt: @mutable [u8; 80],
         info: @mutable [u8; 80],
-        i: u64
+        byte_index: u64
     )
-        requires i < 80
-        terminates by 80 - i
+        requires byte_index < 80
+        terminates by 80 - byte_index
     {
-        ikm[i] = i as u8;
-        salt[i] = (i + 0x60) as u8;
-        info[i] = (i + 0xb0) as u8;
-        sequence(ikm, salt, info, i + 1)
+        ikm[byte_index] = byte_index as u8;
+        salt[byte_index] = (byte_index + 0x60) as u8;
+        info[byte_index] = (byte_index + 0xb0) as u8;
+        sequence(ikm, salt, info, byte_index + 1)
     }
 }
 
@@ -168,14 +168,14 @@ machine tamper(
     key: @[u8; 20],
     message: @[u8; 8],
     tag: [u8; 32],
-    i: u64
+    byte_index: u64
 )
-    requires i <= 32
+    requires byte_index <= 32
     crashes? Trap
-    terminates by 32 - i
+    terminates by 32 - byte_index
 {
     transition {
-        i < 32 -> step(key, message, tag, i),
+        byte_index < 32 -> step(key, message, tag, byte_index),
         _ -> {}
     }
 
@@ -183,16 +183,16 @@ machine tamper(
         key: @[u8; 20],
         message: @[u8; 8],
         tag: [u8; 32],
-        i: u64
+        byte_index: u64
     )
-        requires i < 32
+        requires byte_index < 32
         crashes? Trap
-        terminates by 32 - i
+        terminates by 32 - byte_index
     {
         mutable changed: [u8; 32] = tag;
-        changed[i] = tag[i] ^ 0x80;
+        changed[byte_index] = tag[byte_index] ^ 0x80;
         check(!|hmac|::verify(@key[..], @message[..], @changed));
-        tamper(key, message, tag, i + 1)
+        tamper(key, message, tag, byte_index + 1)
     }
 }
 

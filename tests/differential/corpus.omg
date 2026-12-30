@@ -22,28 +22,28 @@ machine run()
 
 machine fill(
     data: @mutable [u8; 8192],
-    i: u64,
+    byte_index: u64,
     seed: u64
 )
-    requires i <= 8192
-    terminates by 8192 - i
+    requires byte_index <= 8192
+    terminates by 8192 - byte_index
 {
     transition {
-        i < 8192 -> step(data, i, seed),
+        byte_index < 8192 -> step(data, byte_index, seed),
         _ -> {}
     }
 
     machine step(
         data: @mutable [u8; 8192],
-        i: u64,
+        byte_index: u64,
         seed: u64
     )
-        requires i < 8192
-        terminates by 8192 - i
+        requires byte_index < 8192
+        terminates by 8192 - byte_index
     {
         let next: u64 = seed *% 6364136223846793005u64 +% 1442695040888963407u64;
-        data[i] = (next >> 56) as u8;
-        fill(data, i + 1, next)
+        data[byte_index] = (next >> 56) as u8;
+        fill(data, byte_index + 1, next)
     }
 }
 
@@ -51,26 +51,26 @@ machine fill(
 // accepted key widths. Vary the starting address separately on each call.
 machine sweep(
     data: @[u8; 8192],
-    n: u64
+    message_bytes: u64
 )
-    requires n <= 4096
+    requires message_bytes <= 4096
     crashes? Trap
-    terminates by 4096 - n
+    terminates by 4096 - message_bytes
 {
-    let offset: u64 = data[n] as u64;
-    let width: u64 = (n * 313) % 512 + 1;
+    let offset: u64 = data[message_bytes] as u64;
+    let width: u64 = (message_bytes * 313) % 512 + 1;
     let key: @[u8] = @data[4608..4608 + width];
-    let message: @[u8] = @data[offset..offset + n];
+    let message: @[u8] = @data[offset..offset + message_bytes];
     mutable kmac_key: [u8; 32];
     |oracle|::check(|slice|::copy_bytes_range(@data[..], @mutable kmac_key[..], 5600 + offset, 0, 32));
     mutable kmac_tag: [u8; 64] = |kmac|::authenticate(@kmac_key, message, "");
     |oracle|::check_kmac(@kmac_key, message, @kmac_tag);
-    kmac_tag[n % 64] = kmac_tag[n % 64] ^ (1u8 <<% ((n / 64) % 8));
+    kmac_tag[message_bytes % 64] = kmac_tag[message_bytes % 64] ^ (1u8 <<% ((message_bytes / 64) % 8));
     |oracle|::check(!|kmac|::verify(@kmac_key, message, "", @kmac_tag));
     let digest: |digest|::Digest = |digest|::sha256(message);
     let hash: [u8; 32] = |sha256|::digest(message);
     |oracle|::check(digest.length == 32 && |slice|::bytes_equal(@digest.bytes[..32], @hash[..]));
-    let cut: u64 = (offset * 251 + n) % (n + 1);
+    let cut: u64 = (offset * 251 + message_bytes) % (message_bytes + 1);
     match cut <= message.length {
         true -> split(message, cut, @hash),
         false -> |oracle|::check(false)
@@ -81,19 +81,19 @@ machine sweep(
     |oracle|::check(tag.length == 32 && |slice|::bytes_equal(@tag.bytes[..32], @native[..]));
     |oracle|::check(|hosted|::verify_sha256(key, message, @native[..]));
     mutable bad: [u8; 32] = native;
-    let octet: u64 = n % 32;
-    bad[octet] = native[octet] ^ (1u8 <<% ((n / 32) % 8));
+    let octet: u64 = message_bytes % 32;
+    bad[octet] = native[octet] ^ (1u8 <<% ((message_bytes / 32) % 8));
     |oracle|::check(!|hmac|::verify(key, message, @bad));
     |oracle|::check(!|hosted|::verify_sha256(key, message, @bad[..]));
     let info: @[u8] = @data[5500..5500 + offset];
-    let length: u64 = n % 64 + 1;
+    let length: u64 = message_bytes % 64 + 1;
     mutable derived: [u8; 65];
     |slice|::fill_bytes(@mutable derived[..], 0xa5);
     |oracle|::check(|hkdf|::derive(key, message, info, @mutable derived[..length]));
     |oracle|::check(derived[length] == 0xa5);
     |oracle|::check_expand(@native, info, @derived[..length]);
     transition {
-        n < 4096 -> sweep(data, n + 1),
+        message_bytes < 4096 -> sweep(data, message_bytes + 1),
         _ -> {}
     }
 }
@@ -171,10 +171,10 @@ machine sponge(
     |sha3|::update(@mutable stream, @message[..at]);
     |sha3|::update(@mutable stream, @message[at..]);
     let result_digest: |sha3|::Digest = |sha3|::finish(move stream);
-    let n: u64 = result_digest.length;
+    let digest_bytes: u64 = result_digest.length;
     mutable zero: [u8; 64];
-    |oracle|::check_digest(name, message, @result_digest.bytes[..n]);
-    |oracle|::check(|slice|::bytes_equal(@result_digest.bytes[n..], @zero[n..]));
+    |oracle|::check_digest(name, message, @result_digest.bytes[..digest_bytes]);
+    |oracle|::check(|slice|::bytes_equal(@result_digest.bytes[digest_bytes..], @zero[digest_bytes..]));
 }
 
 machine wide(
@@ -190,8 +190,8 @@ machine wide(
     |sha512|::update(@mutable stream, @message[..at]);
     |sha512|::update(@mutable stream, @message[at..]);
     let result_digest: |sha512|::Digest = |sha512|::finish(move stream);
-    let n: u64 = result_digest.length;
+    let digest_bytes: u64 = result_digest.length;
     mutable zero: [u8; 64];
-    |oracle|::check_digest(name, message, @result_digest.bytes[..n]);
-    |oracle|::check(|slice|::bytes_equal(@result_digest.bytes[n..], @zero[n..]));
+    |oracle|::check_digest(name, message, @result_digest.bytes[..digest_bytes]);
+    |oracle|::check(|slice|::bytes_equal(@result_digest.bytes[digest_bytes..], @zero[digest_bytes..]));
 }

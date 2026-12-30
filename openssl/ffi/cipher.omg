@@ -8,9 +8,9 @@ boundary trait Provider {
         reaches |trust|::ForeignCodeExecution;
 
     machine release(
-        ctx: u64
+        context: u64
     )
-        requires ctx != 0
+        requires context != 0
         reaches |trust|::ForeignCodeExecution;
 
     machine gcm(
@@ -22,71 +22,71 @@ boundary trait Provider {
         reaches |trust|::ForeignCodeExecution;
 
     machine init(
-        ctx: u64,
+        context: u64,
         algorithm: u64,
         engine: u64,
         key: @[u8; 32],
         nonce: @[u8; 12],
-        enc: i32
+        encrypt: i32
     ) -> i32
-        requires ctx != 0 && algorithm != 0 && engine == 0 && (enc == 0 || enc == 1)
+        requires context != 0 && algorithm != 0 && engine == 0 && (encrypt == 0 || encrypt == 1)
         reaches |trust|::ForeignCodeExecution;
 
     machine aad(
-        ctx: u64,
+        context: u64,
         null_output: u64,
         written: @mutable i32,
         input: @[u8; 4096],
-        n: i32
+        length: i32
     ) -> i32
-        requires ctx != 0 && null_output == 0 && n >= 0 && n <= 4096
+        requires context != 0 && null_output == 0 && length >= 0 && length <= 4096
         reaches |trust|::ForeignCodeExecution;
 
     machine update(
-        ctx: u64,
+        context: u64,
         output: @mutable [u8; 4096],
         written: @mutable i32,
         input: @[u8; 4096],
-        n: i32
+        length: i32
     ) -> i32
-        requires ctx != 0 && n >= 0 && n <= 4096
+        requires context != 0 && length >= 0 && length <= 4096
         reaches |trust|::ForeignCodeExecution;
 
     machine tag(
-        ctx: u64,
+        context: u64,
         command: i32,
         size: i32,
         bytes: @mutable [u8; 16]
     ) -> i32
-        requires ctx != 0 && (command == 0x10 || command == 0x11) && size == 16
+        requires context != 0 && (command == 0x10 || command == 0x11) && size == 16
         reaches |trust|::ForeignCodeExecution;
 
     machine finish(
-        ctx: u64,
+        context: u64,
         scratch: @mutable [u8; 16],
         written: @mutable i32
     ) -> i32
-        requires ctx != 0
+        requires context != 0
         reaches |trust|::ForeignCodeExecution;
 
     machine wipe_final(
         bytes: @mutable [u8; 16],
-        n: u64
+        length: u64
     )
-        requires n == 16
+        requires length == 16
         reaches |trust|::ForeignCodeExecution;
 
     machine generate(
         bytes: @mutable [u8; 32],
-        n: i32
+        length: i32
     ) -> i32
-        requires n == 32
+        requires length == 32
         reaches |trust|::ForeignCodeExecution;
 
     machine wipe_key(
         bytes: @mutable [u8; 32],
-        n: u64
+        length: u64
     )
-        requires n == 32
+        requires length == 32
         reaches |trust|::ForeignCodeExecution;
 }

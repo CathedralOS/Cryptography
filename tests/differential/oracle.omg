@@ -80,11 +80,11 @@ boundary trait OpenSSL {
         key: @[u8; 256],
         key_len: i32,
         message: @[u8; 320],
-        n: u64,
+        byte_count: u64,
         output: @mutable [u8; 64],
         size: @mutable u32
     ) -> u64
-        requires md != 0 && key_len >= 0 && key_len <= 256 && n <= 320
+        requires md != 0 && key_len >= 0 && key_len <= 256 && byte_count <= 320
         reaches |trust|::ForeignCodeExecution;
 }
 
@@ -199,11 +199,11 @@ machine check_expand(
     check(|slice|::copy_bytes_range(info, @mutable data[..], 0, 0, info.length));
     data[info.length] = 1;
     let first: [u8; 32] = mac(@prk[..], @data[..info.length + 1]);
-    let n: u64 = match actual.length < 32 {
+    let byte_count: u64 = match actual.length < 32 {
         true -> actual.length,
         false -> 32
     };
-    check(|slice|::bytes_equal(@first[..n], @actual[..n]));
+    check(|slice|::bytes_equal(@first[..byte_count], @actual[..byte_count]));
     check(|slice|::copy_bytes_range(@first[..], @mutable data[..], 0, 0, 32));
     check(|slice|::copy_bytes_range(info, @mutable data[..], 0, 32, info.length));
     data[32 + info.length] = 2;

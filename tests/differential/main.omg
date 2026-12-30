@@ -34,47 +34,47 @@ machine hash(
 
 machine sweep(
     data: @[u8; 16386],
-    n: u64
+    message_bytes: u64
 )
-    requires n <= 256
+    requires message_bytes <= 256
     crashes? Trap
-    terminates by 256 - n
+    terminates by 256 - message_bytes
 {
-    hash(@data[1..1 + n]);
-    let key: @[u8] = @data[321..577 - n];
-    let message: @[u8] = @data[1..1 + n];
-    let info: @[u8] = @data[701..701 + n];
+    hash(@data[1..1 + message_bytes]);
+    let key: @[u8] = @data[321..577 - message_bytes];
+    let message: @[u8] = @data[1..1 + message_bytes];
+    let info: @[u8] = @data[701..701 + message_bytes];
     let tag: [u8; 32] = |oracle|::mac(key, message);
     |oracle|::check(|hmac|::verify(key, message, @tag));
     mutable derived: [u8; 64];
     |oracle|::check(|hkdf|::derive(key, message, info, @mutable derived[..]));
     |oracle|::check_expand(@tag, info, @derived[..]);
     transition {
-        n < 256 -> sweep(data, n + 1),
+        message_bytes < 256 -> sweep(data, message_bytes + 1),
         _ -> {}
     }
 }
 
 machine pattern(
     data: @mutable [u8],
-    i: u64
+    byte_index: u64
 )
-    requires i <= data.length
-    terminates by data.length - i
+    requires byte_index <= data.length
+    terminates by data.length - byte_index
 {
     transition {
-        i < data.length -> step(data, i),
+        byte_index < data.length -> step(data, byte_index),
         _ -> {}
     }
 
     machine step(
         data: @mutable [u8],
-        i: u64
+        byte_index: u64
     )
-        requires i < data.length
-        terminates by data.length - i
+        requires byte_index < data.length
+        terminates by data.length - byte_index
     {
-        data[i] = (i % 251) as u8;
-        pattern(data, i + 1)
+        data[byte_index] = (byte_index % 251) as u8;
+        pattern(data, byte_index + 1)
     }
 }

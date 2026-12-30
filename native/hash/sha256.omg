@@ -34,6 +34,7 @@ public machine digest(
 public data Stream [linear]
     requires self.total <= MAX_BYTES
 {
+    // Preserve the original public field name for existing consumers.
     h: [u32; 8];
     tail: [u8; 64];
     total: u64;
@@ -61,8 +62,8 @@ public machine update(
     ensures stream.total == old(stream.total) + input.length
     reaches none
 {
-    let base: u64 = stream.total;
-    stream.total = feed(@mutable stream.h, @mutable stream.tail, base, input, 0);
+    let prior_bytes: u64 = stream.total;
+    stream.total = feed(@mutable stream.h, @mutable stream.tail, prior_bytes, input, 0);
 }
 
 public machine finish(
@@ -70,8 +71,8 @@ public machine finish(
 ) -> Digest
     reaches none
 {
-    let Stream { h, tail, total } = move stream;
-    mutable words: [u32; 8] = h;
+    let Stream { h as chaining_words, tail, total } = move stream;
+    mutable words: [u32; 8] = chaining_words;
     mutable last: [u8; 64] = tail;
     pad(@mutable words, @mutable last, pending(total), total);
     mutable output: Digest;
@@ -84,7 +85,7 @@ public machine discard(
 )
     reaches none
 {
-    let Stream { h, tail, total } = move stream;
+    let Stream { h as chaining_words, tail, total } = move stream;
 }
 
 // A private scatter/gather interface for HMAC.
@@ -119,119 +120,119 @@ machine pending(
 // Read runs of whole blocks straight from the input. Only
 // fragments straddling parts and the last partial block need staging.
 machine feed(
-    h: @mutable [u32; 8],
+    chaining_words: @mutable [u32; 8],
     tail: @mutable [u8; 64],
-    base: u64,
+    prior_bytes: u64,
     input: @[u8],
-    at: u64
+    offset: u64
 ) -> u64
-    requires at <= input.length && embed(base) + embed(input.length) <= 2305843009213693951
-    ensures result == base + input.length
-    terminates by input.length - at
+    requires offset <= input.length && embed(prior_bytes) + embed(input.length) <= 2305843009213693951
+    ensures result == prior_bytes + input.length
+    terminates by input.length - offset
 {
-    let used: u64 = pending(base + at);
+    let pending_bytes: u64 = pending(prior_bytes + offset);
     transition {
-        used == 0 && input.length - at >= 64 -> block(h, tail, base, input, at),
-        at < input.length -> byte(h, tail, base, used, input, at),
-        _ -> base + at
+        pending_bytes == 0 && input.length - offset >= 64 -> block(chaining_words, tail, prior_bytes, input, offset),
+        offset < input.length -> byte(chaining_words, tail, prior_bytes, pending_bytes, input, offset),
+        _ -> prior_bytes + offset
     }
 
     machine block(
-        h: @mutable [u32; 8],
+        chaining_words: @mutable [u32; 8],
         tail: @mutable [u8; 64],
-        base: u64,
+        prior_bytes: u64,
         input: @[u8],
-        at: u64
+        offset: u64
     ) -> u64
-        requires at <= input.length && embed(base) + embed(input.length) <= 2305843009213693951 && input.length - at >= 64
-        ensures result == base + input.length
-        terminates by input.length - at
+        requires offset <= input.length && embed(prior_bytes) + embed(input.length) <= 2305843009213693951 && input.length - offset >= 64
+        ensures result == prior_bytes + input.length
+        terminates by input.length - offset
     {
-        |compression|::compress(h, @input[at..at + 64]);
-        feed(h, tail, base, input, at + 64)
+        |compression|::compress(chaining_words, @input[offset..offset + 64]);
+        feed(chaining_words, tail, prior_bytes, input, offset + 64)
     }
 
     machine byte(
-        h: @mutable [u32; 8],
+        chaining_words: @mutable [u32; 8],
         tail: @mutable [u8; 64],
-        base: u64,
-        used: u64,
+        prior_bytes: u64,
+        pending_bytes: u64,
         input: @[u8],
-        at: u64
+        offset: u64
     ) -> u64
-        requires used < 64 && at < input.length && embed(base) + embed(input.length) <= 2305843009213693951
-        ensures result == base + input.length
-        terminates by input.length - at
+        requires pending_bytes < 64 && offset < input.length && embed(prior_bytes) + embed(input.length) <= 2305843009213693951
+        ensures result == prior_bytes + input.length
+        terminates by input.length - offset
     {
-        tail[used] = input[at];
-        match used == 63 {
+        tail[pending_bytes] = input[offset];
+        match pending_bytes == 63 {
             true -> {
-                |compression|::compress(h, @tail[..]);
+                |compression|::compress(chaining_words, @tail[..]);
             },
             false -> {}
         };
-        feed(h, tail, base, input, at + 1)
+        feed(chaining_words, tail, prior_bytes, input, offset + 1)
     }
 }
 
 // FIPS 180-4 section 5.1.1. The marker and zeroes occupy exactly
 // 1..64 bytes before the final eight-byte bit count.
 machine padding_bytes(
-    used: u64
+    pending_bytes: u64
 ) -> u64
-    requires used < 64
+    requires pending_bytes < 64
     ensures result >= 1 && result <= 64
-    ensures used + result + 8 == 64 || used + result + 8 == 128
+    ensures pending_bytes + result + 8 == 64 || pending_bytes + result + 8 == 128
 {
     transition {
-        used < 56 -> 56 - used,
-        _ -> 120 - used
+        pending_bytes < 56 -> 56 - pending_bytes,
+        _ -> 120 - pending_bytes
     }
 }
 
 machine pad(
-    h: @mutable [u32; 8],
+    chaining_words: @mutable [u32; 8],
     tail: @mutable [u8; 64],
-    used: u64,
+    pending_bytes: u64,
     total: u64
 )
-    requires used < 64 && total <= MAX_BYTES
+    requires pending_bytes < 64 && total <= MAX_BYTES
 {
-    tail[used] = 0x80;
-    |slice|::fill_bytes(@mutable tail[used + 1..], 0);
-    match used + padding_bytes(used) > 64 {
+    tail[pending_bytes] = 0x80;
+    |slice|::fill_bytes(@mutable tail[pending_bytes + 1..], 0);
+    match pending_bytes + padding_bytes(pending_bytes) > 64 {
         true -> {
-            |compression|::compress(h, @tail[..]);
+            |compression|::compress(chaining_words, @tail[..]);
             |slice|::fill_bytes(@mutable tail[..56], 0);
         },
         false -> {}
     };
     |bytes|::store_u64_le(@mutable tail[..], 56, |int_ops|::swap_bytes_u64(total * 8));
-    |compression|::compress(h, @tail[..]);
+    |compression|::compress(chaining_words, @tail[..]);
 }
 
 machine encode(
-    h: @[u32; 8],
-    out: @mutable [u8; 32],
-    i: u64
+    chaining_words: @[u32; 8],
+    destination: @mutable [u8; 32],
+    word_index: u64
 )
-    requires i <= 8
-    terminates by 8 - i
+    requires word_index <= 8
+    terminates by 8 - word_index
 {
     transition {
-        i < 8 -> word(h, out, i),
+        word_index < 8 -> word(chaining_words, destination, word_index),
         _ -> {}
     }
 
     machine word(
-        h: @[u32; 8],
-        out: @mutable [u8; 32],
-        i: u64
+        chaining_words: @[u32; 8],
+        destination: @mutable [u8; 32],
+        word_index: u64
     )
-        requires i < 8
-        terminates by 8 - i
+        requires word_index < 8
+        terminates by 8 - word_index
     {
-        |bytes|::store_u32_le(@mutable out[..], i * 4, |int_ops|::swap_bytes_u32(h[i]));
-        encode(h, out, i + 1)
+        |bytes|::store_u32_le(@mutable destination[..], word_index * 4, |int_ops|::swap_bytes_u32(chaining_words[word_index]));
+        encode(chaining_words, destination, word_index + 1)
     }
 }

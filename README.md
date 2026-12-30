@@ -35,7 +35,7 @@ The caller must establish the input bounds in each machine's `requires` clause.
 | [hash/shake.omg](native/hash/shake.omg) | `expand(variant, input, output)` | SHAKE128 or SHAKE256, filling the caller's slice |
 | [mac/hmac_sha256.omg](native/mac/hmac_sha256.omg) | `authenticate(key, message)`, `verify(key, message, tag)` | 32-byte tag or a Boolean |
 | [mac/kmac256.omg](native/mac/kmac256.omg) | `authenticate(key, message, customization)`, `verify(key, message, customization, tag)` | 64-byte tag or a Boolean, with a 32-byte key |
-| [kdf/hkdf_sha256.omg](native/kdf/hkdf_sha256.omg) | `derive(salt, ikm, info, output)` | Fills a mutable slice of 1–8160 bytes. Other lengths return false and leave the destination untouched. |
+| [kdf/hkdf_sha256.omg](native/kdf/hkdf_sha256.omg) | `derive(salt, input_key_material, info, output)` | Fills a mutable slice of 1–8160 bytes. Other lengths return false and leave the destination untouched. |
 
 For new protocols prefer the fixed-width typed API. Each MAC module has
 its own `Key<'storage>` and `Tag`. A key borrows a 32-byte array for its
