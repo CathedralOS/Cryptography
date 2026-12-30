@@ -4,41 +4,80 @@ machine equal32(
     expected: @[u8; 32],
     tag: @[u8; 32]
 ) -> bool8 {
-    let first_half: u64 = delta16(@expected[..16], @tag[..16]);
-    let second_half: u64 = delta16(@expected[16..], @tag[16..]);
-    no_difference(first_half, second_half)
+    let block: Block<0> = block_difference::<0>(@expected[..], @tag[..]);
+    block.delta == 0
 }
 
 machine equal64(
     expected: @[u8; 64],
     tag: @[u8; 64]
 ) -> bool8 {
-    let first: u64 = delta16(@expected[..16], @tag[..16]);
-    let second: u64 = delta16(@expected[16..32], @tag[16..32]);
-    let third: u64 = delta16(@expected[32..48], @tag[32..48]);
-    let fourth: u64 = delta16(@expected[48..], @tag[48..]);
-    no_difference(combined(first, second), combined(third, fourth))
+    let first_half: Block<0> = block_difference::<0>(@expected[..], @tag[..]);
+    let second_half: Block<32> = block_difference::<32>(@expected[..], @tag[..]);
+    no_difference(first_half, second_half)
 }
 
-machine delta16(
+// The offset is a type index. The reduction needs one pair at each
+// position, and both loads use that same index.
+data Pair<const Offset: u64> [copy] {
+    left: u64;
+    right: u64;
+}
+
+machine read_pair<const Offset: u64>(
     left: @[u8],
     right: @[u8]
-) -> u64
-    requires left.length == 16 && right.length == 16
+) -> Pair<Offset>
+    requires embed(Offset) + 8 <= embed(left.length) && embed(Offset) + 8 <= embed(right.length)
 {
-    let low: u64 = difference(|bytes|::load_u64_le(left, 0), |bytes|::load_u64_le(right, 0));
-    let high: u64 = difference(|bytes|::load_u64_le(left, 8), |bytes|::load_u64_le(right, 8));
+    Pair::<Offset> {
+        left: |bytes|::load_u64_le(left, Offset),
+        right: |bytes|::load_u64_le(right, Offset)
+    }
+}
+
+// Keep the two halves distinct until the final OR. A second copy of
+// the first half cannot satisfy the Block<32> parameter.
+data Block<const Start: u64> [copy] {
+    delta: u64;
+}
+
+machine block_difference<const Start: u64>(
+    expected: @[u8],
+    tag: @[u8]
+) -> Block<Start>
+    requires embed(Start) + 32 <= embed(expected.length) && embed(Start) + 32 <= embed(tag.length)
+{
+    let left: @[u8] = @expected[Start..Start + 32];
+    let right: @[u8] = @tag[Start..Start + 32];
+    let first: Pair<0> = read_pair::<0>(left, right);
+    let second: Pair<8> = read_pair::<8>(left, right);
+    let third: Pair<16> = read_pair::<16>(left, right);
+    let fourth: Pair<24> = read_pair::<24>(left, right);
+    Block::<Start> { delta: reduce_words(first, second, third, fourth) }
+}
+
+machine reduce_words(
+    first: Pair<0>,
+    second: Pair<8>,
+    third: Pair<16>,
+    fourth: Pair<24>
+) -> u64
+    ensures (result == 0) == (first.left == first.right && second.left == second.right && third.left == third.right && fourth.left == fourth.right)
+{
+    let low: u64 = combined(pair_difference(first), pair_difference(second));
+    let high: u64 = combined(pair_difference(third), pair_difference(fourth));
     combined(low, high)
 }
 
-machine difference(
-    left: u64,
-    right: u64
+machine pair_difference<const Offset: u64>(
+    pair: Pair<Offset>
 ) -> u64
-    ensures result == (left ^ right)
-    ensures (result ^ right) == left
+    ensures result == (pair.left ^ pair.right)
+    ensures (result ^ pair.right) == pair.left
+    ensures (result == 0) == (pair.left == pair.right)
 {
-    left ^ right
+    pair.left ^ pair.right
 }
 
 // No nonzero difference can be lost in the reduction.
@@ -53,15 +92,11 @@ machine combined(
 }
 
 machine no_difference(
-    first_half: u64,
-    second_half: u64
+    first_half: Block<0>,
+    second_half: Block<32>
 ) -> bool8
-    ensures result == (first_half == 0 && second_half == 0)
+    ensures result == (first_half.delta == 0 && second_half.delta == 0)
 {
-    let delta: u64 = combined(first_half, second_half);
-    // Separate proof branches only after reading and combining all words.
-    transition delta == 0 {
-        true -> true,
-        false -> false
-    }
+    let delta: u64 = combined(first_half.delta, second_half.delta);
+    delta == 0
 }

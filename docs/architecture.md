@@ -28,6 +28,10 @@ together to compare results.
   width constraints. Construct streams through `start`. A valid cursor
   alone cannot establish the history of a supplied sponge.
 * Both MACs compare full tags using [fixed-width comparison](../native/mac/comparison.omg).
+  `block_difference` reads four pairs of words from each 32-byte block.
+  `Block<Start>` identifies the half of the tag and `Pair<Offset>`
+  identifies the position within the block. The contract
+  on `reduce_words` requires every pair to match for the block to pass.
   Keep tag types separate at the protocol boundary.
 
 ## Trace a hosted operation

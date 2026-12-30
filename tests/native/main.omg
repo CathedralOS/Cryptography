@@ -166,6 +166,11 @@ machine hmac_vectors()
     check(!|hmac|::verify(@key[..19], @message[..], @tag));
     check(!|hmac|::verify(@key[..], @message[..7], @tag));
     tamper(@key, @message, tag, 0);
+    // Identical changes in two words must not cancel in the reduction.
+    mutable paired: [u8; 32] = tag;
+    paired[0] = tag[0] ^ 1;
+    paired[24] = tag[24] ^ 1;
+    check(!|hmac|::verify(@key[..], @message[..], @paired));
     // RFC 4231 test case 3.
     |slice|::fill_bytes(@mutable key[..], 0xaa);
     mutable repeated: [u8; 50];
@@ -183,29 +188,16 @@ machine tamper(
     tag: [u8; 32],
     byte_index: u64
 )
-    requires byte_index <= 32
+    requires byte_index < 32
     crashes? Trap
     terminates by 32 - byte_index
 {
+    mutable changed: [u8; 32] = tag;
+    changed[byte_index] = tag[byte_index] ^ 0x80;
+    check(!|hmac|::verify(@key[..], @message[..], @changed));
     transition {
-        byte_index < 32 -> step(key, message, tag, byte_index),
+        byte_index < 31 -> tamper(key, message, tag, byte_index + 1),
         _ -> {}
-    }
-
-    machine step(
-        key: @[u8; 20],
-        message: @[u8; 8],
-        tag: [u8; 32],
-        byte_index: u64
-    )
-        requires byte_index < 32
-        crashes? Trap
-        terminates by 32 - byte_index
-    {
-        mutable changed: [u8; 32] = tag;
-        changed[byte_index] = tag[byte_index] ^ 0x80;
-        check(!|hmac|::verify(@key[..], @message[..], @changed));
-        tamper(key, message, tag, byte_index + 1)
     }
 }
 
