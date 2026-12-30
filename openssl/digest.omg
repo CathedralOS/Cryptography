@@ -99,6 +99,7 @@ machine owned(
         @mutable output.length
     ) == 1;
     |evp|::Provider::release(ctx);
+    |slice|::fill_bytes(@mutable output.bytes[expected as u64..], 0);
     transition ok && output.length == expected {
         true -> output,
         false -> failure()

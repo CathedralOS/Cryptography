@@ -94,7 +94,10 @@ machine sign(
     message: @[u8],
     algorithm: u64,
     size: u32
-) -> Tag {
+) -> Tag
+    requires size == 20 || size == 32
+    ensures result.length == 0 || result.length == size
+{
     mutable secret: [u8; 512];
     mutable input: [u8; 4096];
     mutable tag: Tag;
@@ -116,6 +119,7 @@ machine sign(
     ) != 0;
     |auth|::Provider::wipe(@mutable secret, 512);
     |auth|::Provider::wipe_message(@mutable input, 4096);
+    |slice|::fill_bytes(@mutable tag.bytes[size as u64..], 0);
     transition ok && tag.length == size {
         true -> tag,
         false -> Tag { .. }

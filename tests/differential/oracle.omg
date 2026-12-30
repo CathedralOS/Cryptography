@@ -58,19 +58,26 @@ machine mac(
 machine check_expand(
     prk: @[u8; 32],
     info: @[u8],
-    actual: @[u8; 64]
+    actual: @[u8]
 )
-    requires info.length <= 256
+    requires info.length <= 256 && actual.length > 0 && actual.length <= 64
     crashes? Trap
 {
     mutable data: [u8; 320];
     check(|slice|::copy_bytes_range(info, @mutable data[..], 0, 0, info.length));
     data[info.length] = 1;
     let first: [u8; 32] = mac(@prk[..], @data[..info.length + 1]);
-    check(|slice|::bytes_equal(@first[..], @actual[..32]));
+    let n: u64 = match actual.length < 32 {
+        true -> actual.length,
+        false -> 32
+    };
+    check(|slice|::bytes_equal(@first[..n], @actual[..n]));
     check(|slice|::copy_bytes_range(@first[..], @mutable data[..], 0, 0, 32));
     check(|slice|::copy_bytes_range(info, @mutable data[..], 0, 32, info.length));
     data[32 + info.length] = 2;
     let second: [u8; 32] = mac(@prk[..], @data[..33 + info.length]);
-    check(|slice|::bytes_equal(@second[..], @actual[32..]));
+    match actual.length > 32 {
+        true -> check(|slice|::bytes_equal(@second[..actual.length - 32], @actual[32..])),
+        false -> {}
+    };
 }

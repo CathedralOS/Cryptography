@@ -2,7 +2,7 @@
 
 Run `make verify` from the repository root with the toolchain in the
 [README](../README.md). A failed comparison traps and fails the target.
-The interpreter runs only the service-free vector suite. All six programs
+The interpreter runs only the service-free vector suite. All seven programs
 are also checked with `omega --check --verify`, built and run natively.
 
 ## What Omega checks
@@ -47,14 +47,23 @@ failed the end-offset proof. Both mutations were reverted.
   messages in contiguous storage. This checks the native multi-slice path
   with a different implementation and layout. SHA-256 also covers lengths
   4095, 4096, 4097, 8193 and 16385.
+* The [seeded corpus](../tests/differential/corpus.omg) spans every
+  supported hosted HMAC message length (0–4096), every key width (1–512)
+  and HKDF output lengths 1–64. It compares SHA-256, HMAC and HKDF with
+  OpenSSL and checks that both MAC verifiers reject a one-bit change.
+  All generated data is deterministic and public.
 * [Hosted vectors](../tests/digests/) check all declared digest bytes,
   zero tails, the RFC 6455 example and staging boundaries.
   [Authentication tests](../tests/authentication/) cover protocol HMACs,
   full-tag verification and STUN/TURN credential derivation. A
   [separate process](../tests/unavailable/) loads OpenSSL's null provider
   and checks that every operation fails with zero length and zero bytes.
-  This exercises provider unavailability. It does not independently inject
-  allocator, update or finalization faults.
+* The [fault harness](../tests/faults/) builds an isolated copy of the
+  real wrappers and ABI declarations with Omega test providers. It exercises
+  a null descriptor, null context, failed initialization, first and second
+  update failures, dirty output on failure, and wrong sizes. It has no
+  OpenSSL imports. This checks how the wrapper handles provider responses.
+  It makes no claim about allocation or failure behavior inside OpenSSL.
 
 The maximum-length HKDF fixture uses A.1's inputs. Reproduce the expected
 digest of all 255 output blocks with OpenSSL 3 and GNU coreutils.

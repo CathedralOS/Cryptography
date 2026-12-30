@@ -1,0 +1,54 @@
+use digest.omg;
+use mac.omg;
+use stun.omg;
+use {omega}/language/core/collections/slice.omg;
+
+machine main()
+    crashes? Trap
+{
+    mutable data: [u8; 4097];
+    let control: |digest|::Digest = |digest|::sha256(@data[..]);
+    check(control.length == 32 && control.bytes[0] == 0xa5);
+    rejected(|digest|::calculate(@data[..], 0, 32));
+    rejected(|digest|::acquire(@data[..], 32, 32, 0));
+    rejected(|digest|::acquire(@data[..], 32, 32, 2));
+    rejected(|digest|::acquire(@data[..], 32, 32, 3));
+    rejected(|digest|::acquire(@data[..], 32, 32, 4));
+    rejected(|digest|::acquire(@data[..], 32, 32, 5));
+    rejected(|digest|::acquire(@data[..], 32, 32, 6));
+    rejected(|digest|::acquire(@data[..], 32, 32, 7));
+    rejected(|digest|::acquire(@data[..], 32, 32, 8));
+    mutable zero: [u8; 512];
+    check(|slice|::bytes_equal(@control.bytes[32..], @zero[..32]));
+    let signed: |mac|::Tag = |mac|::sha256("key", "abc");
+    check(signed.length == 32 && signed.bytes[0] == 0xa5 && |slice|::bytes_equal(@signed.bytes[32..], @zero[..32]));
+    let failed: |mac|::Tag = |mac|::sha256("key", "a");
+    let wrong_size: |mac|::Tag = |mac|::sha256("key", "ab");
+    check(failed.length == 0 && |slice|::bytes_equal(@failed.bytes[..], @zero[..64]));
+    check(wrong_size.length == 0 && |slice|::bytes_equal(@wrong_size.bytes[..], @zero[..64]));
+    mutable output: [u8; 512];
+    check(|stun|::derive_sha256("u", "r", "p", @mutable output) == 0);
+    check(|slice|::bytes_equal(@output[..], @zero[..]));
+}
+
+machine rejected(
+    result_value: |digest|::Digest
+)
+    crashes? Trap
+{
+    mutable zero: [u8; 64];
+    check(result_value.length == 0 && |slice|::bytes_equal(@result_value.bytes[..], @zero[..]));
+}
+
+machine check(
+    ok: bool8
+)
+    crashes? Trap
+{
+    transition ok {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    }
+}
