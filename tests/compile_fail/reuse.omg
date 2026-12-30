@@ -1,0 +1,7 @@
+use {crypto_native}/hash/sha256.omg;
+
+machine main() {
+    let stream: |sha256|::Stream = |sha256|::start();
+    let first: |sha256|::Digest = |sha256|::finish(move stream);
+    let second: |sha256|::Digest = |sha256|::finish(move stream);
+}

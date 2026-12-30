@@ -1,0 +1,13 @@
+use {crypto_openssl}/aead.omg;
+use {crypto_openssl}/session.omg;
+
+machine main() {
+    mutable storage: [u8; 32];
+    let sender: |session|::Sender<'_> = |session|::Sender {
+        algorithm: |aead|::Algorithm::Aes256Gcm,
+        secret: @mutable storage,
+        next: 0,
+        limit: 1
+    };
+    |session|::close(move sender);
+}

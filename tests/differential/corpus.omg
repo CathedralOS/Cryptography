@@ -5,6 +5,8 @@ use {crypto_native}/hash/sha256.omg;
 use {crypto_native}/hash/sha224.omg;
 use {crypto_native}/hash/sha512.omg;
 use {crypto_native}/hash/sha3.omg;
+use {crypto_native}/hash/shake.omg;
+use {crypto_native}/mac/kmac256.omg as kmac;
 use {crypto_native}/mac/hmac_sha256.omg as hmac;
 use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
 use {omega}/language/core/collections/slice.omg;
@@ -59,6 +61,12 @@ machine sweep(
     let width: u64 = (n * 313) % 512 + 1;
     let key: @[u8] = @data[4608..4608 + width];
     let message: @[u8] = @data[offset..offset + n];
+    mutable kmac_key: [u8; 32];
+    |oracle|::check(|slice|::copy_bytes_range(@data[..], @mutable kmac_key[..], 5600 + offset, 0, 32));
+    mutable kmac_tag: [u8; 64] = |kmac|::authenticate(@kmac_key, message, "");
+    |oracle|::check_kmac(@kmac_key, message, @kmac_tag);
+    kmac_tag[n % 64] = kmac_tag[n % 64] ^ (1u8 <<% ((n / 64) % 8));
+    |oracle|::check(!|kmac|::verify(@kmac_key, message, "", @kmac_tag));
     let digest: |digest|::Digest = |digest|::sha256(message);
     let hash: [u8; 32] = |sha256|::digest(message);
     |oracle|::check(digest.length == 32 && |slice|::bytes_equal(@digest.bytes[..32], @hash[..]));
@@ -117,6 +125,37 @@ machine split(
     sponge(|sha3|::Variant::Sha3_256, "SHA3-256", message, at);
     sponge(|sha3|::Variant::Sha3_384, "SHA3-384", message, at);
     sponge(|sha3|::Variant::Sha3_512, "SHA3-512", message, at);
+    xof(|shake|::Variant::Shake128, "SHAKE128", message, at);
+    xof(|shake|::Variant::Shake256, "SHAKE256", message, at);
+}
+
+machine xof(
+    variant: |shake|::Variant,
+    name: @[u8],
+    message: @[u8],
+    at: u64
+)
+    requires name.length < 16 && message.length <= 4096 && at <= message.length
+    crashes? Trap
+{
+    mutable stream: |shake|::Absorber = |shake|::start(variant);
+    |shake|::update(@mutable stream, @message[..at]);
+    |shake|::update(@mutable stream, @message[at..]);
+    mutable reader: |shake|::Reader = |shake|::finish(move stream);
+    let length: u64 = message.length % 512 + 1;
+    let cut: u64 = at % length;
+    mutable out: [u8; 513];
+    |slice|::fill_bytes(@mutable out[..], 0xa5);
+    match cut <= length {
+        true -> {
+            |shake|::read(@mutable reader, @mutable out[..cut]);
+            |shake|::read(@mutable reader, @mutable out[cut..length]);
+        },
+        false -> |oracle|::check(false)
+    };
+    |shake|::close(move reader);
+    |oracle|::check(out[length] == 0xa5);
+    |oracle|::check_shake(name, message, @out[..length]);
 }
 
 machine sponge(
