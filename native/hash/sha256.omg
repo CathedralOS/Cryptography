@@ -1,13 +1,13 @@
 use hash/sha2/compress32.omg as compression;
-use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {omega}/language/core/collections/slice.omg;
-use {omega}/language/core/numeric/integer.omg as int_ops;
 use {omega}/language/core/proof/foundation.omg as proof;
 
 // FIPS 180-4 limits SHA-256 to messages shorter than 2^64 bits.
 public const MAX_BYTES: u64 = 2305843009213693951;
 
 public domain u64::InputLength requires self <= MAX_BYTES;
+
+domain u64::PendingBytes requires self < 64;
 
 // Evaluate the sum as mathematical integers, including when a caller
 // has not yet established that the machine-word addition is safe.
@@ -50,6 +50,10 @@ public data Stream [linear]
 public machine start(
 ) -> Stream
     ensures result.total == 0
+    ensures result.h[0] == 0x6a09e667 && result.h[1] == 0xbb67ae85
+    ensures result.h[2] == 0x3c6ef372 && result.h[3] == 0xa54ff53a
+    ensures result.h[4] == 0x510e527f && result.h[5] == 0x9b05688c
+    ensures result.h[6] == 0x1f83d9ab && result.h[7] == 0x5be0cd19
     reaches none
 {
     Stream {
@@ -119,7 +123,7 @@ machine parts(
 machine pending(
     total: u64
 ) -> u64
-    ensures result < 64 && result == total % 64
+    ensures result in PendingBytes && result == total % 64
 {
     total % 64
 }
@@ -152,6 +156,7 @@ machine feed(
         offset: u64
     ) -> u64
         requires offset <= input.length && can_append(prior_bytes, input.length) && input.length - offset >= 64
+        requires (prior_bytes + offset) % 64 == 0
         ensures result == prior_bytes + input.length
         terminates by input.length - offset
     {
@@ -167,7 +172,8 @@ machine feed(
         input: @[u8],
         offset: u64
     ) -> u64
-        requires pending_bytes < 64 && offset < input.length && can_append(prior_bytes, input.length)
+        requires offset < input.length && can_append(prior_bytes, input.length)
+        requires pending_bytes in PendingBytes && pending_bytes == (prior_bytes + offset) % 64
         ensures result == prior_bytes + input.length
         terminates by input.length - offset
     {
@@ -187,8 +193,9 @@ machine feed(
 machine padding_bytes(
     pending_bytes: u64
 ) -> u64
-    requires pending_bytes < 64
+    requires pending_bytes in PendingBytes
     ensures result >= 1 && result <= 64
+    ensures (pending_bytes + result == 56) == (pending_bytes < 56)
     ensures pending_bytes + result + 8 == 64 || pending_bytes + result + 8 == 128
 {
     transition {
@@ -203,7 +210,7 @@ machine pad(
     pending_bytes: u64,
     total: u64
 )
-    requires pending_bytes < 64 && total in InputLength
+    requires total in InputLength && pending_bytes in PendingBytes && pending_bytes == total % 64
 {
     tail[pending_bytes] = 0x80;
     |slice|::fill_bytes(@mutable tail[pending_bytes + 1..], 0);
@@ -214,8 +221,33 @@ machine pad(
         },
         false -> {}
     };
-    |bytes|::store_u64_le(@mutable tail[..], 56, |int_ops|::swap_bytes_u64(total * 8));
+    write_length(tail, total);
     |compression|::compress(chaining_words, @tail[..]);
+}
+
+machine write_length(
+    tail: @mutable [u8; 64],
+    total: u64
+)
+    requires total in InputLength
+    ensures tail[56] == ((((total * 8) >> 56) & 255) as u8)
+    ensures tail[57] == ((((total * 8) >> 48) & 255) as u8)
+    ensures tail[58] == ((((total * 8) >> 40) & 255) as u8)
+    ensures tail[59] == ((((total * 8) >> 32) & 255) as u8)
+    ensures tail[60] == ((((total * 8) >> 24) & 255) as u8)
+    ensures tail[61] == ((((total * 8) >> 16) & 255) as u8)
+    ensures tail[62] == ((((total * 8) >> 8) & 255) as u8)
+    ensures tail[63] == (((total * 8) & 255) as u8)
+{
+    let bits: u64 = total * 8;
+    tail[56] = ((bits >> 56) & 255) as u8;
+    tail[57] = ((bits >> 48) & 255) as u8;
+    tail[58] = ((bits >> 40) & 255) as u8;
+    tail[59] = ((bits >> 32) & 255) as u8;
+    tail[60] = ((bits >> 24) & 255) as u8;
+    tail[61] = ((bits >> 16) & 255) as u8;
+    tail[62] = ((bits >> 8) & 255) as u8;
+    tail[63] = (bits & 255) as u8;
 }
 
 machine encode(
@@ -239,7 +271,28 @@ machine encode(
         requires word_index < 8
         terminates by 8 - word_index
     {
-        |bytes|::store_u32_le(@mutable destination[..], word_index * 4, |int_ops|::swap_bytes_u32(chaining_words[word_index]));
+        let start: u64 = word_index * 4;
+        let encoded: [u8; 4] = encode_word(chaining_words[word_index]);
+        destination[start] = encoded[0];
+        destination[start + 1] = encoded[1];
+        destination[start + 2] = encoded[2];
+        destination[start + 3] = encoded[3];
         encode(chaining_words, destination, word_index + 1)
     }
+}
+
+machine encode_word(
+    word: u32
+) -> [u8; 4]
+    ensures result[0] == (((word >> 24) & 255) as u8)
+    ensures result[1] == (((word >> 16) & 255) as u8)
+    ensures result[2] == (((word >> 8) & 255) as u8)
+    ensures result[3] == ((word & 255) as u8)
+{
+    [
+        ((word >> 24) & 255) as u8,
+        ((word >> 16) & 255) as u8,
+        ((word >> 8) & 255) as u8,
+        (word & 255) as u8
+    ]
 }
