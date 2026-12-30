@@ -88,9 +88,21 @@ Auth satisfies |auth|::Provider {
         written: @mutable u32
     ) -> u64 {
         |slice|::fill_bytes(@mutable output[..], 0xa5);
-        $written = match length == 2 {
-            true -> 31,
+        // Leave matching bytes even when the call or its count fails.
+        let width: u32 = match algorithm == 20 {
+            true -> 20,
             false -> 32
+        };
+        match length == 4 {
+            true -> {},
+            false -> {
+                $written = match {
+                    length == 2 -> width - 1,
+                    length == 5 -> width + 1,
+                    length == 6 -> 0xffffffff,
+                    _ -> width
+                };
+            }
         };
         transition length == 1 {
             true -> 0,
@@ -103,7 +115,11 @@ Auth satisfies |auth|::Provider {
         right: @[u8; 64],
         size: u64
     ) -> i32 {
-        1
+        let equal: bool8 = |slice|::bytes_equal(@left[..size], @right[..size]);
+        transition equal {
+            true -> 0,
+            false -> 1
+        }
     }
 
     machine wipe(
@@ -134,7 +150,22 @@ Auth satisfies |auth|::Provider {
         engine: u64
     ) -> i32 {
         |slice|::fill_bytes(@mutable key[..], 0xa5);
-        $written = 31;
-        1
+        let width: u32 = match algorithm == 16 {
+            true -> 16,
+            false -> 32
+        };
+        match length == 7 {
+            true -> {},
+            false -> {
+                $written = match length == 5 {
+                    true -> width - 1,
+                    false -> width
+                };
+            }
+        };
+        transition length == 8 {
+            true -> 0,
+            false -> 1
+        }
     }
 }

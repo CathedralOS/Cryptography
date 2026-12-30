@@ -15,7 +15,7 @@ $(EXAMPLES): format-check
 
 # An unrelated rejection (including a parser or build failure) is not a pass.
 # Use the ordinary consumer plans and require the pinned compiler diagnostic.
-HOSTED_REJECTIONS := reset read forge borrow abandon double_close limit_zero limit_high
+HOSTED_REJECTIONS := reset read forge borrow erase_live abandon double_close limit_zero limit_high
 NATIVE_REJECTIONS := reuse phase width wrong_variant reader blake3_reset blake3_state
 REJECTIONS := $(HOSTED_REJECTIONS) $(NATIVE_REJECTIONS)
 .PHONY: verify-rejections $(REJECTIONS)
@@ -44,7 +44,7 @@ $(NATIVE_REJECTIONS): PLAN = native
 reset blake3_reset: DIAGNOSTIC = this machine is not authorized to write this field
 read blake3_state: DIAGNOSTIC = this machine is not authorized to read this field
 forge: DIAGNOSTIC = only an authorized issuer in the data declaration's access plan may construct it
-borrow: DIAGNOSTIC = storage is observed outside its live exclusive reference
+borrow erase_live: DIAGNOSTIC = storage is observed outside its live exclusive reference
 abandon: DIAGNOSTIC = normal edge cannot implicitly dispose storage without an authorized disposition
 limit_zero: DIAGNOSTIC = cannot prove requires contract for call start from main: 0 in RecordBudget
 limit_high: DIAGNOSTIC = cannot prove requires contract for call start from main: |session|::MAX_RECORDS + 1 in RecordBudget

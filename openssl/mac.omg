@@ -4,6 +4,8 @@ use {omega}/language/core/collections/slice.omg;
 use ffi/evp.omg;
 use ffi/authentication.omg as auth;
 
+domain u32::TagLength requires self == 20 || self == 32;
+
 public data Tag [copy] {
     bytes: [u8; 64];
     length: u32;
@@ -73,7 +75,7 @@ public machine verify_sha256(
 ) -> bool8
     ensures !result || expected.length == 32
 {
-    expected.length == 32 && matches(sha256(key, message), expected)
+    expected.length == 32 && matches(sha256(key, message), expected, 32)
 }
 
 // Only for the full-width STUN MESSAGE-INTEGRITY attribute (RFC 8489
@@ -94,7 +96,7 @@ public machine verify_stun_integrity(
 ) -> bool8
     ensures !result || expected.length == 20
 {
-    expected.length == 20 && matches(stun_integrity(key, message), expected)
+    expected.length == 20 && matches(stun_integrity(key, message), expected, 20)
 }
 
 machine sign(
@@ -103,11 +105,25 @@ machine sign(
     algorithm: u64,
     size: u32
 ) -> Tag
-    requires size == 20 || size == 32
+    requires size in TagLength
     ensures result.length == 0 || result.length == size
 {
     mutable secret: [u8; 512];
     mutable input: [u8; 4096];
+    staged_sign(key, message, algorithm, size, @mutable secret, @mutable input)
+}
+
+machine staged_sign(
+    key: @[u8],
+    message: @[u8],
+    algorithm: u64,
+    size: u32,
+    secret: @mutable [u8; 512],
+    input: @mutable [u8; 4096]
+) -> Tag
+    requires size in TagLength
+    ensures result.length == 0 || result.length == size
+{
     mutable tag: Tag;
     let ready: bool8 = algorithm != 0 && key.length > 0 && key.length <= 512 && message.length <= 4096 && |slice|::copy_bytes_range(
         message,
@@ -118,15 +134,15 @@ machine sign(
     ) && |slice|::copy_bytes_range(key, @mutable secret[..], 0, 0, key.length);
     let ok: bool8 = ready && key.length <= 512 && |auth|::Provider::sign(
         algorithm,
-        @secret,
+        secret,
         key.length as i32,
-        @input,
+        input,
         message.length,
         @mutable tag.bytes,
         @mutable tag.length
     ) != 0;
-    |auth|::Provider::wipe(@mutable secret, 512);
-    |auth|::Provider::wipe_message(@mutable input, 4096);
+    |auth|::Provider::wipe(secret, 512);
+    |auth|::Provider::wipe_message(input, 4096);
     |slice|::fill_bytes(@mutable tag.bytes[size as u64..], 0);
     transition ok && tag.length == size {
         true -> tag,
@@ -136,10 +152,13 @@ machine sign(
 
 machine matches(
     tag: Tag,
-    expected: @[u8]
-) -> bool8 {
+    expected: @[u8],
+    width: u64
+) -> bool8
+    requires width in |auth|::TagWidth
+    ensures !result || (expected.length == width && tag.length as u64 == width)
+{
     mutable other: [u8; 64];
-    let tag_bytes: u64 = tag.length as u64;
-    let valid_width: bool8 = tag_bytes != 0 && tag_bytes <= 64 && tag_bytes == expected.length;
-    valid_width && |slice|::copy_bytes_range(expected, @mutable other[..], 0, 0, tag_bytes) && |auth|::Provider::compare(@tag.bytes, @other, tag_bytes) == 0
+    let valid_width: bool8 = tag.length as u64 == width && expected.length == width;
+    valid_width && |slice|::copy_bytes_range(expected, @mutable other[..], 0, 0, width) && |auth|::Provider::compare(@tag.bytes, @other, width) == 0
 }

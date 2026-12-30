@@ -87,6 +87,12 @@ erase other copies, crash dumps or swapped memory. The caller owns and
 must protect successful plaintext output. Keep OpenSSL and the runtime
 environment within the trusted boundary.
 
+The hosted MAC comparison accepts only the selected 20-byte or 32-byte
+profile. STUN credential derivation stages provider output privately and
+copies exactly 16 or 32 bytes after checking the return code and count.
+It clears the remaining caller storage and cleanses the named temporary
+buffers. The caller remains responsible for clearing a successful key.
+
 ## Maintenance and reporting
 
 Keep foreign declarations package-private under `openssl/ffi`. Keep foreign
