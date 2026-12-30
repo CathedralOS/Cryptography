@@ -3,12 +3,12 @@
 Start with the [checked properties](verification.md#what-omega-checks).
 These examples explain why the SHA-2 implementation uses direct byte
 observations, fixed output positions and a separate executable model.
-The library and CI use [Omega beac4b77f16](https://github.com/CathedralOS/Omega/tree/beac4b77f16976c488e7e0eb9cc4ca938ed0b507).
+The library and CI use [Omega 2143f9449db](https://github.com/CathedralOS/Omega/tree/2143f9449dbdd9c88e4d60c400ab8d0d465fc81a).
 Recheck the examples when evaluating a newer compiler.
 
 ## Observing a byte
 
-The core [little-endian load](https://github.com/CathedralOS/Omega/blob/beac4b77f16976c488e7e0eb9cc4ca938ed0b507/source/library/core/collections/byte_observation.omg)
+The core [little-endian load](https://github.com/CathedralOS/Omega/blob/2143f9449dbdd9c88e4d60c400ab8d0d465fc81a/source/library/core/collections/byte_observation.omg)
 requires space for eight bytes. Its declaration supplies no postcondition
 relating the returned bits to indexed input bytes. The following goal
 produced an incomplete proof diagnostic (code 36) on the pinned compiler.
@@ -64,21 +64,30 @@ outputs, so each helper now returns an array with every position checked.
 Enumerating all possible block positions for a variable-length
 message would be impractical.
 
-## Preserving an earlier schedule word
+## Checking the finished schedule
 
 In [the expansion loop](../native/hash/sha2/compress32.omg), `expand_word`
 checks the stored word against the incoming words at offsets 2, 7, 15
-and 16. Both recursive heads require the erased index `earlier` to
+and 16. Both recursive heads require the erased index `preserved` to
 precede the next write. Both guarantee that the selected word equals
 its value on entry. This also covers the base case at position 64.
 Adding `schedule[position - 1] = scheduled;` after the intended store
 prevented verification of the preservation clause.
 
-`prepare_schedule` passes the same arbitrary initial index through
-loading and expansion. Its postcondition relates the final word to
-the original bytes at that index. The compression call selects word
-zero. To connect the whole array to the rounds, the caller still needs
-the recurrence at arbitrary expanded positions in the finished array.
+`prepare_schedule` tracks two independently chosen indices. The initial
+index passes through loading and expansion, so its final word represents
+the four original bytes. A second index selects any expanded word.
+Four erased arguments name its sources and `sources` fixes their exact
+offsets. As soon as a write brings that word into the prefix, the loop
+must establish the recurrence and keep it true through position 64.
+The final equation reads all five cells from the completed array.
+
+The compression call selects words 0 and 16. Using this result in every
+round still requires instantiating the facts at the index that round
+reads. To exercise the recurrence check independently of the executable
+store, change the middle source offset in `sources` from 7 to 6 and
+pass 10 instead of 9 at the compression call. The `expand_word`
+postcondition then fails to verify with incomplete code 36.
 
 ## Transferring the working words
 
@@ -93,8 +102,8 @@ against those arguments. The last round passes its result directly to
 This checks the transfers in the loop for the arrays supplied to it.
 The compression interface still needs a single postcondition relating
 its output to the original block and chaining words. A complete SHA-256
-proof must establish the schedule recurrence at every index, identify
-the constants with the FIPS table and
+proof must connect each round to its verified schedule word,
+identify the constants with the FIPS table and
 preserve the chaining words and pending suffix across every update.
 The padding case must relate the final one or two blocks to the original
 message. The [reference consumer](../tests/reference/main.omg) compares
@@ -112,6 +121,6 @@ refused the view with `UnsupportedOperationInScalarFunction`. The same
 shape reproduced with a linear record containing a fixed byte array and
 a counter, without a hash. Keeping the shared view in the borrowed
 helper works on both supported targets. The
-[native view rules](https://github.com/CathedralOS/Omega/blob/beac4b77f16976c488e7e0eb9cc4ca938ed0b507/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
+[native view rules](https://github.com/CathedralOS/Omega/blob/2143f9449dbdd9c88e4d60c400ab8d0d465fc81a/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
 require a compiler to reject placements it cannot realize. Recheck
 native builds as well as contracts when moving these calls.
