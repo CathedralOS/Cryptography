@@ -2,13 +2,31 @@
 // function with its own starting words and emits the first seven words.
 use hash/sha256.omg;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
 
 public data Digest [copy] {
     bytes: [u8; 28];
 }
 
-public data Stream [linear] {
+public data Stream [linear]
+    access StreamAccess
+{
     state: |sha256|::Stream;
+}
+
+StreamAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(start)] });
+        |access|::allow_writers(@mutable plan, schema, [|reflect|::callable(update)]);
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(finish), |reflect|::callable(discard)]);
+        plan
+    }
 }
 
 public machine start(
@@ -16,15 +34,7 @@ public machine start(
     ensures result.state.total == 0
     reaches none
 {
-    Stream {
-        state: |sha256|::Stream {
-            h: [
-                0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4
-            ],
-            total: 0,
-            ..
-        }
-    }
+    Stream { state: |sha256|::start_sha224() }
 }
 
 public machine update(

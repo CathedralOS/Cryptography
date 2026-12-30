@@ -1,6 +1,9 @@
 // FIPS 202 fixed-output hashes. Share the core Keccak-f[1600] sponge.
 use {omega}/language/core/cryptography/sha3.omg as core;
 use hash/domains.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
 use {omega}/language/core/proof/foundation.omg as proof;
 
 public data Variant [copy] {
@@ -16,9 +19,23 @@ public let has_width(variant: Variant, length: u64): |proof|::Strict<0> = ((vari
 
 public data Stream [linear]
     requires self.sponge in |domains|::Absorbing
+    access StreamAccess
 {
     sponge: |core|::Sponge;
     variant: Variant;
+}
+
+StreamAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(start)] });
+        |access|::allow_writers(@mutable plan, schema, [|reflect|::callable(update)]);
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(finish), |reflect|::callable(discard)]);
+        plan
+    }
 }
 
 public data Digest [copy]

@@ -1,0 +1,7 @@
+use {crypto_native}/hash/sha3.omg;
+
+machine main() {
+    mutable stream: |sha3|::Stream = |sha3|::start(|sha3|::Variant::Sha3_256);
+    stream.variant = |sha3|::Variant::Sha3_512;
+    |sha3|::discard(move stream);
+}

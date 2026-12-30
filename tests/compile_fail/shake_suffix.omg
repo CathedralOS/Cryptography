@@ -1,0 +1,7 @@
+use {crypto_native}/hash/shake.omg;
+
+machine main() {
+    mutable stream: |shake|::Absorber = |shake|::start(|shake|::Variant::Shake128);
+    stream.sponge.domain_separator = 0x06;
+    |shake|::discard(move stream);
+}

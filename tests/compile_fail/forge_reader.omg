@@ -1,0 +1,10 @@
+use {crypto_native}/hash/shake.omg;
+use {omega}/language/core/cryptography/sha3.omg as core;
+
+// Only finish can issue a reader, even with a well-formed squeezing sponge.
+machine main() {
+    mutable sponge: |core|::Sponge = |core|::init_shake128();
+    |core|::finalize(@mutable sponge);
+    let reader: |shake|::Reader = |shake|::Reader { sponge: move sponge };
+    |shake|::close(move reader);
+}

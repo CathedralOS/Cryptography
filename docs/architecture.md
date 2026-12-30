@@ -25,13 +25,16 @@ together to compare results.
   [32-bit block transform](../native/hash/sha2/compress32.omg).
   [SHA-512 and its variants](../native/hash/sha512.omg) share a
   [64-bit transform](../native/hash/sha2/compress64.omg). Variant selection,
-  buffering and padding live in the stream modules.
+  buffering and padding live in the stream modules. The SHA-256 module
+  issues its own initial state and a private alternate state for the
+  SHA-224 wrapper. Both initial word sets are checked.
 * [SHA-3](../native/hash/sha3.omg), [SHAKE](../native/hash/shake.omg) and
   [KMAC256](../native/mac/kmac256.omg) use the pinned Omega core's
   [Keccak sponge](https://github.com/CathedralOS/Omega/blob/de280aa7cf1d19f377a23f460385e5d1633b5fc1/source/library/core/cryptography/sha3.omg).
   The [hash domains](../native/hash/domains.omg) describe cursor, phase and
-  width constraints. Construct streams through `start`. A valid cursor
-  alone cannot establish the history of a supplied sponge.
+  width constraints. Each access plan names its issuers, writers and
+  consumers alongside the type. Only SHAKE finalization can issue a reader,
+  even when another sponge already has a valid squeezing cursor.
 * [BLAKE3](../native/hash/blake3.omg) uses the same [portable Omega core](https://github.com/CathedralOS/Omega/blob/de280aa7cf1d19f377a23f460385e5d1633b5fc1/source/library/core/cryptography/blake3_portable.omg)
   on both targets. Its input loop stops at chunk counter `0xffffffff`.
   The wrapper allows at most that many 1,024-byte chunks. The final full

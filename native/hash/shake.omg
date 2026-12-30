@@ -1,6 +1,9 @@
 // FIPS 202 variable-output functions. Transition to a reader once.
 use {omega}/language/core/cryptography/sha3.omg as core;
 use hash/domains.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
 
 public data Variant [copy] {
     case Shake128;
@@ -9,14 +12,42 @@ public data Variant [copy] {
 
 public data Absorber [linear]
     requires self.sponge in |domains|::Absorbing
+    access AbsorberAccess
 {
     sponge: |core|::Sponge;
 }
 
 public data Reader [linear]
     requires self.sponge in |domains|::Squeezing
+    access ReaderAccess
 {
     sponge: |core|::Sponge;
+}
+
+AbsorberAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(start)] });
+        |access|::allow_writers(@mutable plan, schema, [|reflect|::callable(update)]);
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(finish), |reflect|::callable(discard)]);
+        plan
+    }
+}
+
+ReaderAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(finish)] });
+        |access|::allow_writers(@mutable plan, schema, [|reflect|::callable(read)]);
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
+        plan
+    }
 }
 
 public machine start(
