@@ -24,7 +24,9 @@ machine compress(
     reaches none
 {
     mutable message_schedule: [u32; 64];
-    prepare_schedule(@mutable message_schedule, block, 0);
+    // The erased arguments select one initial word and one recurrence.
+    // Here they witness the first position of each range.
+    prepare_schedule(@mutable message_schedule, block, 0, 16, 14, 9, 1, 0);
     // Round zero takes its working words directly from the incoming state.
     // It has no predecessor, so the eleven erased inputs are unused here.
     rounds(
@@ -58,16 +60,32 @@ machine compress(
 // mathematical integers so the byte weights have no implicit wrap.
 let represents(schedule: @[u32; 64], block: @[u8], slot: u64): |proof|::Strict<0> = embed(schedule[slot]) == embed(block[slot * 4]) * 16777216 + embed(block[slot * 4 + 1]) * 65536 + embed(block[slot * 4 + 2]) * 256 + embed(block[slot * 4 + 3]);
 
+// Each selected expansion word depends on four earlier slots. Naming
+// their indices gives the checker stable observations at loop boundaries.
+let sources(target: u64, recent: u64, middle: u64, earlier: u64, distant: u64): |proof|::Strict<0> = recent == target -2 && middle == target -7
+    && earlier == target -15 && distant == target -16;
+
+let expanded(schedule: @[u32; 64], target: u64, recent: u64, middle: u64, earlier: u64, distant: u64): |proof|::Strict<0> = schedule[target] == small_one(schedule[recent]) +% schedule[middle] +% small_zero(schedule[earlier]) +% schedule[distant];
+
 machine prepare_schedule(
     schedule: @mutable [u32; 64],
     block: @[u8],
-    selected [erased]: u64
+    selected [erased]: u64,
+    target [erased]: u64,
+    recent [erased]: u64,
+    middle [erased]: u64,
+    earlier [erased]: u64,
+    distant [erased]: u64
 )
     requires block.length == 64 && selected in InitialIndex
+    requires target in ExpansionIndex
+    requires recent in RoundIndex && middle in RoundIndex && earlier in RoundIndex && distant in RoundIndex
+    requires sources(target, recent, middle, earlier, distant)
     ensures represents(schedule, block, selected)
+    ensures expanded(schedule, target, recent, middle, earlier, distant)
 {
     load(schedule, block, 0, selected);
-    expand(schedule, 16, selected);
+    expand(schedule, 16, selected, target, recent, middle, earlier, distant);
 }
 
 machine load(
@@ -132,43 +150,75 @@ machine parse_word(
 machine expand(
     message_schedule: @mutable [u32; 64],
     round_index: u64,
-    earlier [erased]: u64
+    preserved [erased]: u64,
+    target [erased]: u64,
+    recent [erased]: u64,
+    middle [erased]: u64,
+    earlier [erased]: u64,
+    distant [erased]: u64
 )
     requires round_index >= 16 && round_index <= 64
-    requires earlier < round_index
-    ensures message_schedule[earlier] == old(message_schedule[earlier])
+    requires preserved < round_index && target in ExpansionIndex
+    requires recent in RoundIndex && middle in RoundIndex && earlier in RoundIndex && distant in RoundIndex
+    requires sources(target, recent, middle, earlier, distant)
+    requires round_index <= target || expanded(message_schedule, target, recent, middle, earlier, distant)
+    ensures message_schedule[preserved] == old(message_schedule[preserved])
+    ensures expanded(message_schedule, target, recent, middle, earlier, distant)
     terminates by 64 - round_index
 {
     transition {
-        round_index < 64 -> word(message_schedule, round_index, earlier),
+        round_index < 64 -> word(message_schedule, round_index, preserved, target, recent, middle, earlier, distant),
         _ -> {}
     }
 
     machine word(
         message_schedule: @mutable [u32; 64],
         round_index: u64,
-        earlier [erased]: u64
+        preserved [erased]: u64,
+        target [erased]: u64,
+        recent [erased]: u64,
+        middle [erased]: u64,
+        earlier [erased]: u64,
+        distant [erased]: u64
     )
-        requires round_index in ExpansionIndex && earlier < round_index
-        ensures message_schedule[earlier] == old(message_schedule[earlier])
+        requires round_index in ExpansionIndex && preserved < round_index && target in ExpansionIndex
+        requires recent in RoundIndex && middle in RoundIndex && earlier in RoundIndex && distant in RoundIndex
+        requires sources(target, recent, middle, earlier, distant)
+        requires round_index <= target || expanded(message_schedule, target, recent, middle, earlier, distant)
+        ensures message_schedule[preserved] == old(message_schedule[preserved])
+        ensures expanded(message_schedule, target, recent, middle, earlier, distant)
         terminates by 64 - round_index
     {
-        expand_word(message_schedule, round_index, earlier);
-        expand(message_schedule, round_index + 1, earlier)
+        expand_word(message_schedule, round_index, preserved, target, recent, middle, earlier, distant);
+        expand(message_schedule, round_index + 1, preserved, target, recent, middle, earlier, distant)
     }
 }
 
-// FIPS 180-4 section 6.2.2. Check the stored value against the four
-// incoming words. The caller may track any one earlier cell across
-// all remaining writes without adding a runtime read.
+// FIPS 180-4 section 6.2.2. Check the store and extend the prefix.
+// Once it contains the target, the four source cells must retain
+// their incoming values so the recurrence holds in the updated array.
 machine expand_word(
     schedule: @mutable [u32; 64],
     position: u64,
-    earlier [erased]: u64
+    preserved [erased]: u64,
+    target [erased]: u64,
+    recent [erased]: u64,
+    middle [erased]: u64,
+    earlier [erased]: u64,
+    distant [erased]: u64
 )
-    requires position in ExpansionIndex && earlier < position
-    ensures schedule[earlier] == old(schedule[earlier])
+    requires position in ExpansionIndex && preserved < position && target in ExpansionIndex
+    requires recent in RoundIndex && middle in RoundIndex && earlier in RoundIndex && distant in RoundIndex
+    requires sources(target, recent, middle, earlier, distant)
+    requires position <= target || expanded(schedule, target, recent, middle, earlier, distant)
+    ensures schedule[preserved] == old(schedule[preserved])
     ensures schedule[position] == small_one(old(schedule[position - 2])) +% old(schedule[position - 7]) +% small_zero(old(schedule[position - 15])) +% old(schedule[position - 16])
+    ensures position + 1 <= target
+        || schedule[target] == small_one(old(schedule[recent])) +% old(schedule[middle]) +% small_zero(old(schedule[earlier])) +% old(schedule[distant])
+    ensures position + 1 <= target || schedule[recent] == old(schedule[recent])
+    ensures position + 1 <= target || schedule[middle] == old(schedule[middle])
+    ensures position + 1 <= target || schedule[earlier] == old(schedule[earlier])
+    ensures position + 1 <= target || schedule[distant] == old(schedule[distant])
 {
     let scheduled: u32 = schedule_word(schedule, position);
     schedule[position] = scheduled;
