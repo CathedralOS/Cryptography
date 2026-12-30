@@ -32,11 +32,11 @@ machine run()
     check(!|kmac256|::accept(@borrowed, @msg[..4], @custom[..0], @signed));
     check(|kmac256|::verify(@key, @msg[..], @custom[..0], @long));
     check(!|kmac256|::verify(@key, @msg[..4], @custom[..0], @short));
+    tamper(@key, @msg[..4], @custom, short, 0);
+    // Exercise the same bit position in the two 32-byte halves.
     mutable changed: [u8; 64] = short;
+    changed[31] = short[31] ^ 1;
     changed[63] = short[63] ^ 1;
-    check(!|kmac256|::verify(@key, @msg[..4], @custom[..], @changed));
-    changed = short;
-    changed[0] = short[0] ^ 1;
     check(!|kmac256|::verify(@key, @msg[..4], @custom[..], @changed));
 
     // OpenSSL KMAC256 with sample 4's key and input, S = 125 ASCII A's.
@@ -49,6 +49,26 @@ machine run()
         0x11, 0xc8, 0xfc, 0x41, 0x13, 0xd3, 0x0d, 0xb0, 0xb7, 0x77, 0x81, 0x15, 0x8e, 0x82
     ];
     check(|kmac256|::verify(@key, @msg[..4], @aligned[..], @exact));
+}
+
+machine tamper(
+    key: @[u8; 32],
+    message: @[u8],
+    customization: @[u8; 21],
+    tag: [u8; 64],
+    byte_index: u64
+)
+    requires byte_index < 64
+    crashes? Trap
+    terminates by 64 - byte_index
+{
+    mutable changed: [u8; 64] = tag;
+    changed[byte_index] = tag[byte_index] ^ 1;
+    check(!|kmac256|::verify(key, message, @customization[..], @changed));
+    transition {
+        byte_index < 63 -> tamper(key, message, customization, tag, byte_index + 1),
+        _ -> {}
+    }
 }
 
 machine sequence(

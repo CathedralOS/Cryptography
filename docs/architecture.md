@@ -23,11 +23,15 @@ together to compare results.
   buffering and padding live in the stream modules.
 * [SHA-3](../native/hash/sha3.omg), [SHAKE](../native/hash/shake.omg) and
   [KMAC256](../native/mac/kmac256.omg) use the pinned Omega core's
-  [Keccak sponge](https://github.com/CathedralOS/Omega/blob/91593256d64b05e3d3ddcf10c75e6e240e1c533f/source/library/core/cryptography/sha3.omg).
+  [Keccak sponge](https://github.com/CathedralOS/Omega/blob/de280aa7cf1d19f377a23f460385e5d1633b5fc1/source/library/core/cryptography/sha3.omg).
   The [hash domains](../native/hash/domains.omg) describe cursor, phase and
   width constraints. Construct streams through `start`. A valid cursor
   alone cannot establish the history of a supplied sponge.
 * Both MACs compare full tags using [fixed-width comparison](../native/mac/comparison.omg).
+  `block_difference` reads four pairs of words from each 32-byte block.
+  `Block<Start>` identifies the half of the tag and `Pair<Offset>`
+  identifies the position within the block. The contract
+  on `reduce_words` requires every pair to match for the block to pass.
   Keep tag types separate at the protocol boundary.
 
 ## Trace a hosted operation
