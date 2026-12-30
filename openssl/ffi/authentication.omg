@@ -1,5 +1,7 @@
 use {omega}/language/core/memory/unsafe.omg as trust;
 
+domain u64::TagWidth requires self == 20 || self == 32;
+
 boundary trait Provider {
     machine sign(
         algorithm: u64,
@@ -18,7 +20,7 @@ boundary trait Provider {
         right: @[u8; 64],
         size: u64
     ) -> i32
-        requires size > 0 && size <= 64
+        requires size in TagWidth
         reaches |trust|::ForeignCodeExecution;
 
     machine wipe(

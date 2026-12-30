@@ -46,12 +46,15 @@ machine derive(
 {
     clear(key);
     mutable input: [u8; 512];
+    mutable candidate: [u8; 512];
     mutable written: u32;
     let total: u64 = username.length +| realm.length +| password.length +| 2;
     let valid: bool8 = algorithm != 0 && total <= 512 && valid_fields(username, realm, password);
     let staged: bool8 = valid && encode(username, realm, password, @mutable input);
-    let ok: bool8 = staged && |auth|::Provider::calculate(@input, total, key, @mutable written, algorithm, 0) == 1 && written == width;
+    let ok: bool8 = staged && |auth|::Provider::calculate(@input, total, @mutable candidate, @mutable written, algorithm, 0) == 1 && written == width
+        && |slice|::copy_bytes_range(@candidate[..], @mutable key[..], 0, 0, width as u64);
     clear(@mutable input);
+    clear(@mutable candidate);
     match !ok {
         true -> {
             clear(key);

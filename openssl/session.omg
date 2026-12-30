@@ -3,8 +3,6 @@
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
-use {omega}/language/core/collections/byte_observation.omg as bytes;
-use {omega}/language/core/numeric/integer.omg as int_ops;
 use ffi/cipher.omg;
 use ffi/authentication.omg as auth;
 use aead.omg;
@@ -101,8 +99,7 @@ public machine seal<'s>(
         sender.next >= sender.limit -> exhausted(ciphertext, tag),
         _ -> {
             let count: u64 = reserve(@mutable sender.next);
-            mutable candidate: |aead|::Nonce;
-            |bytes|::store_u64_le(@mutable candidate.bytes[..], 4, |int_ops|::swap_bytes_u64(count));
+            let candidate: |aead|::Nonce = record_nonce(count);
             let key: |aead|::Key<'_> = |aead|::Key { bytes: @$sender.secret };
             let outcome: |aead|::Status = |aead|::seal_with_nonce(sender.algorithm, @key, @candidate, aad, plaintext, ciphertext, tag);
             match outcome {
@@ -115,6 +112,38 @@ public machine seal<'s>(
         }
     };
     status
+}
+
+// The highest valid index fits in 24 bits. An increase in MAX_RECORDS
+// must prove this precondition again or widen the encoding.
+machine record_nonce(
+    count: u64
+) -> |aead|::Nonce
+    requires count < 0x1000000
+    ensures result.bytes[0] == 0 && result.bytes[1] == 0 && result.bytes[2] == 0
+    ensures result.bytes[3] == 0 && result.bytes[4] == 0 && result.bytes[5] == 0
+    ensures result.bytes[6] == 0 && result.bytes[7] == 0 && result.bytes[8] == 0
+    ensures result.bytes[9] == (((count >> 16) & 255) as u8)
+    ensures result.bytes[10] == (((count >> 8) & 255) as u8)
+    ensures result.bytes[11] == ((count & 255) as u8)
+    reaches none
+{
+    |aead|::Nonce {
+        bytes: [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            ((count >> 16) & 255) as u8,
+            ((count >> 8) & 255) as u8,
+            (count & 255) as u8
+        ]
+    }
 }
 
 machine reserve(

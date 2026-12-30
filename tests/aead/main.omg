@@ -8,6 +8,8 @@ machine main()
     gcm();
     lifecycle(|aead|::Algorithm::Aes256Gcm);
     lifecycle(|aead|::Algorithm::ChaCha20Poly1305);
+    carry(|aead|::Algorithm::Aes256Gcm);
+    carry(|aead|::Algorithm::ChaCha20Poly1305);
     chacha();
     limits(|aead|::Algorithm::Aes256Gcm);
     limits(|aead|::Algorithm::ChaCha20Poly1305);
@@ -38,6 +40,9 @@ machine lifecycle(
             check(|session|::open(@active, @nonce, "context", @ciphertext[..4], @tag, @mutable plain) in |aead|::Status::Success);
             check(|slice|::bytes_equal(@plain[..4], "data"));
             check(|slice|::bytes_equal(@plain[4..], @zero[4..]));
+            |slice|::fill_bytes(@mutable plain[..], 0xf2);
+            check(|session|::open(@active, @nonce, "contexT", @ciphertext[..4], @tag, @mutable plain) in |aead|::Status::Rejected);
+            check(|slice|::bytes_equal(@plain[..], @zero[..]));
             |slice|::fill_bytes(@mutable nonce.bytes[..], 0xf3);
             check(|session|::seal(@mutable active, "", @large[..], @mutable ciphertext, @mutable nonce, @mutable tag) in |aead|::Status::TooLong);
             check(|slice|::bytes_equal(@nonce.bytes[..], @zero[..12]));
@@ -57,6 +62,76 @@ machine lifecycle(
         }
     };
     check(|slice|::bytes_equal(@storage[..], @zero[..32]));
+    |slice|::fill_bytes(@mutable storage[..], 0xf3);
+    |session|::erase(@mutable storage);
+    check(|slice|::bytes_equal(@storage[..], @zero[..32]));
+}
+
+machine carry(
+    algorithm: |aead|::Algorithm
+)
+    crashes? Trap
+{
+    mutable storage: [u8; 32];
+    let issued: |session|::Generation<'_> = |session|::start(@mutable storage, algorithm, 257);
+    match move issued {
+        |session|::Generation::Unavailable -> check(false),
+        |session|::Generation::Ready { sender } -> {
+            mutable active: |session|::Sender<'_> = move sender;
+            count_records(@mutable active, 0);
+            |session|::close(move active);
+        }
+    };
+    mutable zero: [u8; 32];
+    check(|slice|::bytes_equal(@storage[..], @zero[..]));
+}
+
+machine count_records<'storage>(
+    sender: @mutable |session|::Sender<'storage>,
+    index: u64
+)
+    requires index <= 257
+    crashes? Trap
+    terminates by 257 - index
+{
+    record(sender, index);
+    transition {
+        index == 257 -> {},
+        _ -> count_records(sender, index + 1)
+    }
+}
+
+machine record<'storage>(
+    sender: @mutable |session|::Sender<'storage>,
+    index: u64
+)
+    requires index <= 257
+    crashes? Trap
+{
+    mutable nonce: |aead|::Nonce;
+    mutable tag: |aead|::Tag;
+    mutable data: [u8; 4096];
+    mutable zero: [u8; 4096];
+    |slice|::fill_bytes(@mutable nonce.bytes[..], 0xf1);
+    |slice|::fill_bytes(@mutable tag.bytes[..], 0xf2);
+    |slice|::fill_bytes(@mutable data[..], 0xf3);
+    let status: |aead|::Status = |session|::seal(sender, "aad", "x", @mutable data, @mutable nonce, @mutable tag);
+    match index == 257 {
+        true -> {
+            check(status in |aead|::Status::Exhausted);
+            check(|slice|::bytes_equal(@nonce.bytes[..], @zero[..12]));
+            check(|slice|::bytes_equal(@tag.bytes[..], @zero[..16]));
+            check(|slice|::bytes_equal(@data[..], @zero[..]));
+        },
+        false -> {
+            check(status in |aead|::Status::Success);
+            check(|slice|::bytes_equal(@nonce.bytes[..10], @zero[..10]));
+            check((nonce.bytes[10] as u64) * 256 + (nonce.bytes[11] as u64) == index);
+            mutable opened: [u8; 4096];
+            check(|session|::open(sender, @nonce, "aad", @data[..1], @tag, @mutable opened) in |aead|::Status::Success);
+            check(opened[0] == 0x78 && |slice|::bytes_equal(@opened[1..], @zero[1..]));
+        }
+    };
 }
 
 machine gcm()

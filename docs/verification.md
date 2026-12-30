@@ -24,7 +24,7 @@ proof search.
 | [HKDF](../native/kdf/hkdf_sha256.omg) | The accepted output length is exactly 1–8160. The helper selects a zero-byte prefix for the first block and 32 bytes thereafter. The counter byte equals the zero-based index plus one. Each end offset is the smaller of the next block boundary and the requested length. The emitter returns the destination length and the final offset equals the output length. |
 | [BLAKE3](../native/hash/blake3.omg) | The wrapper limits the cumulative input to 4,398,046,510,080 bytes. An update adds exactly the supplied length to its counter. Only authorized machines can issue, change, or consume a stream. The underlying core has no consumed-length postcondition. |
 | [OpenSSL](../openssl/digest.omg) | Context operations require nonzero handles, updates fit the 4096-byte buffer and API results have either zero length or exactly the algorithm's width. |
-| [Managed sender](../openssl/session.omg) | The sender carries a valid budget and a counter at most equal to that budget. Each reservation returns the old counter and increases it by exactly one. The access plan limits issuance, field access, mutation and consumption. |
+| [Managed sender](../openssl/session.omg) | The sender carries a valid budget and a counter at most equal to that budget. Each reservation returns the old counter and increases it by exactly one. The nonce encoder requires a 24-bit index and checks the nine zero bytes and three big-endian index bytes. The access plan limits issuance, field access, mutation and consumption. |
 | [MAC](../openssl/mac.omg) and [STUN](../openssl/stun.omg) | Hosted MAC and credential calls return zero length or the selected profile width. Successful raw MAC verification requires the full tag length. |
 | [AEAD boundary](../openssl/ffi/cipher.omg) | Handles are nonzero, mode is 0 or 1, lengths fit their buffers and only the two 16-byte tag controls are admitted. These preconditions apply at calls into trusted code. |
 
@@ -121,8 +121,8 @@ It gives no guarantee about the calculation of a tag or execution time.
 * [Negative compilation tests](../tests/compile_fail/) use the regular
   consumer plans. Each program must exit the checker with status 1 and
   produce the expected diagnostic in its own source. Hosted cases cover
-  sender issuance, secret reads, counter writes, access to borrowed key
-  storage, missing or repeated close, and budgets of zero or one above
+  sender issuance, secret reads, counter writes, reading or erasing key
+  storage during an exclusive borrow, missing or repeated close, and budgets of zero or one above
   the maximum. Native cases cover double finalization, closing a SHAKE
   reader twice, creating a reader from an unfinalized sponge, a 31-byte
   digest and an incorrect 28-byte postcondition for streamed SHA-512/256.
@@ -143,6 +143,10 @@ It gives no guarantee about the calculation of a tag or execution time.
   complete RFC 8439 section 2.8.2 example, empty and maximum records,
   oversized inputs, tampering, key and nonce mismatch, reservation on
   failure, zero outputs, reopening after exhaustion and key cleanup.
+  Each algorithm also seals and opens records numbered 0 through 256,
+  checking the carry into the second counter byte, then rejects the next
+  reservation. A same-length alteration of the associated data must
+  reject the record and zero the entire prefilled output.
   The null-provider suite checks
   both ciphers and key generation. The record lifecycle test generates
   an ephemeral key and never logs it.
@@ -151,7 +155,12 @@ It gives no guarantee about the calculation of a tag or execution time.
   a null descriptor, null context, failed initialization, first and second
   update failures, dirty output on failure, wrong sizes, failed tag
   controls, incorrect or missing byte counts (including empty headers and
-  payloads), failed random generation and failed finalization.
+  payloads), failed random generation and failed finalization. The tests
+  inject record faults on both encryption and decryption. A failed final
+  operation must report rejection on open and provider failure on seal.
+  Other checks cover matching MAC bytes left by a failed operation,
+  missing or unexpected counts, complete MAC staging-buffer cleanup and
+  dirty bytes beyond a successful provider credential result.
   A successful synthetic key generation
   followed by two failed seals must exhaust a budget of two and clear
   both sets of outputs. It has no

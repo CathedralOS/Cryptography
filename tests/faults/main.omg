@@ -11,6 +11,8 @@ machine main()
 {
     mutable data: [u8; 4097];
     records();
+    authentication();
+    credential();
     let control: |digest|::Digest = |digest|::sha256(@data[..]);
     check(control.length == 32 && control.bytes[0] == 0xa5);
     rejected(|digest|::calculate(@data[..], 0, 32));
@@ -35,11 +37,95 @@ machine main()
     check(|slice|::bytes_equal(@output[..], @zero[..]));
 }
 
+machine authentication()
+    crashes? Trap
+{
+    mutable expected: [u8; 33];
+    |slice|::fill_bytes(@mutable expected[..], 0xa5);
+    check(|mac|::verify_sha256("key", "abc", @expected[..32]));
+    check(|mac|::verify_stun_integrity("key", "abc", @expected[..20]));
+    check(!|mac|::verify_sha256("key", "abc", @expected[..31]));
+    check(!|mac|::verify_sha256("key", "abc", @expected[..]));
+    check(!|mac|::verify_stun_integrity("key", "abc", @expected[..19]));
+    check(!|mac|::verify_stun_integrity("key", "abc", @expected[..21]));
+    rejected_mac("a", @expected);
+    rejected_mac("ab", @expected);
+    rejected_mac("abcd", @expected);
+    rejected_mac("abcde", @expected);
+    rejected_mac("abcdef", @expected);
+    expected[31] = 0;
+    check(!|mac|::verify_sha256("key", "abc", @expected[..32]));
+    expected[19] = 0;
+    check(!|mac|::verify_stun_integrity("key", "abc", @expected[..20]));
+    check_cleanup("key", "abc", 32, 32);
+    check_cleanup("key", "abc", 20, 20);
+    check_cleanup("key", "a", 32, 0);
+    check_cleanup("key", "abcd", 20, 0);
+    check_cleanup("", "abc", 32, 0);
+    check_cleanup("", "abc", 20, 0);
+}
+
+machine rejected_mac(
+    message: @[u8],
+    expected: @[u8; 33]
+)
+    crashes? Trap
+{
+    check(!|mac|::verify_sha256("key", message, @expected[..32]));
+    check(!|mac|::verify_stun_integrity("key", message, @expected[..20]));
+}
+
+machine check_cleanup(
+    key: @[u8],
+    message: @[u8],
+    width: u32,
+    expected_length: u32
+)
+    requires width in |mac|::TagLength
+    crashes? Trap
+{
+    mutable secret: [u8; 512];
+    mutable staged: [u8; 4096];
+    mutable zero: [u8; 4096];
+    |slice|::fill_bytes(@mutable secret[..], 0x42);
+    |slice|::fill_bytes(@mutable staged[..], 0x24);
+    let tag: |mac|::Tag = |mac|::staged_sign(key, message, width as u64, width, @mutable secret, @mutable staged);
+    check(tag.length == expected_length);
+    check(|slice|::bytes_equal(@tag.bytes[tag.length as u64..], @zero[tag.length as u64..64]));
+    check(|slice|::bytes_equal(@secret[..], @zero[..512]));
+    check(|slice|::bytes_equal(@staged[..], @zero[..]));
+}
+
+machine credential()
+    crashes? Trap
+{
+    mutable output: [u8; 512];
+    mutable zero: [u8; 512];
+    mutable expected: [u8; 32];
+    |slice|::fill_bytes(@mutable expected[..], 0xa5);
+    check(|stun|::derive_sha256("u", "r", "pw", @mutable output) == 32);
+    check(|slice|::bytes_equal(@output[..32], @expected[..]) && |slice|::bytes_equal(@output[32..], @zero[32..]));
+    check(|stun|::derive_legacy("u", "r", "pw", @mutable output) == 16);
+    check(|slice|::bytes_equal(@output[..16], @expected[..16]) && |slice|::bytes_equal(@output[16..], @zero[16..]));
+    check(|stun|::derive_legacy("u", "r", "p", @mutable output) == 0);
+    check(|slice|::bytes_equal(@output[..], @zero[..]));
+    check(|stun|::derive_sha256("u", "r", "pwd", @mutable output) == 0);
+    check(|slice|::bytes_equal(@output[..], @zero[..]));
+    check(|stun|::derive_sha256("u", "r", "pass", @mutable output) == 0);
+    check(|slice|::bytes_equal(@output[..], @zero[..]));
+}
+
 machine records()
     crashes? Trap
 {
     mutable zero: [u8; 4096];
     mutable storage: [u8; 32];
+    let highest: |aead|::Nonce = |session|::record_nonce(|session|::MAX_RECORDS - 1);
+    check(|slice|::bytes_equal(@highest.bytes[..9], @zero[..9]));
+    check(highest.bytes[9] == 255 && highest.bytes[10] == 255 && highest.bytes[11] == 255);
+    let distinct: |aead|::Nonce = |session|::record_nonce(0x010203);
+    check(|slice|::bytes_equal(@distinct.bytes[..9], @zero[..9]));
+    check(distinct.bytes[9] == 1 && distinct.bytes[10] == 2 && distinct.bytes[11] == 3);
     generation(@mutable storage);
     check(|slice|::bytes_equal(@storage[..], @zero[..32]));
     storage[0] = 0x42;
@@ -56,6 +142,10 @@ machine records()
     check(|aead|::open(|aead|::Algorithm::ChaCha20Poly1305, @key, @nonce, "", "data", @tag, @mutable out) in |aead|::Status::ProviderFailure);
     check(|aead|::run(|fault|::SUCCESS, "aad", "data", @mutable out, @mutable tag, |aead|::Direction::Open) in |aead|::Status::Success);
     check(out[0] == 0xa5 && out[3] == 0xa5 && out[4] == 0);
+    |slice|::fill_bytes(@mutable out[..], 0x24);
+    |slice|::fill_bytes(@mutable tag.bytes[..], 0x42);
+    check(|aead|::run(|fault|::SUCCESS, "aad", "data", @mutable out, @mutable tag, |aead|::Direction::Seal) in |aead|::Status::Success);
+    check(tag.bytes[0] == 0xa5 && tag.bytes[15] == 0xa5 && out[0] == 0xa5 && out[3] == 0xa5 && out[4] == 0x24);
     failed_record(|fault|::TAG_FAILURE);
     failed_record(|fault|::AAD_FAILURE);
     failed_record(|fault|::EMPTY_AAD);
@@ -155,6 +245,9 @@ machine failed_update(
         true -> check(status in |aead|::Status::Rejected),
         false -> check(status in |aead|::Status::ProviderFailure)
     };
+    check(|slice|::bytes_equal(@out[..], @zero[..]));
+    let sealed: |aead|::Status = |aead|::run(context, header, ciphertext, @mutable out, @mutable tag, |aead|::Direction::Seal);
+    check(sealed in |aead|::Status::ProviderFailure);
     check(|slice|::bytes_equal(@out[..], @zero[..]));
 }
 
