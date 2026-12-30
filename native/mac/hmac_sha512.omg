@@ -1,0 +1,84 @@
+// RFC 2104 with SHA-512. This profile always produces a 64-byte tag.
+use hash/sha512.omg;
+use mac/comparison.omg;
+use mac/hmac_pads.omg as pads;
+
+public const MAX_MESSAGE: u64 = 0xffffffffffffffffu64 - 128;
+public domain u64::MessageLength requires self <= MAX_MESSAGE;
+
+public data Key<'storage> {
+    bytes: @'storage [u8; 64];
+}
+
+public data Tag [copy] {
+    bytes: [u8; 64];
+}
+
+public machine sign<'s>(
+    key: @Key<'s>,
+    message: @[u8]
+) -> Tag
+    requires message.length in MessageLength
+    reaches none
+{
+    Tag { bytes: authenticate(@key.bytes[..], message) }
+}
+
+public machine accept<'s>(
+    key: @Key<'s>,
+    message: @[u8],
+    tag: @Tag
+) -> bool8
+    requires message.length in MessageLength
+    reaches none
+{
+    verify(@key.bytes[..], message, @tag.bytes)
+}
+
+public machine authenticate(
+    key: @[u8],
+    message: @[u8]
+) -> [u8; 64]
+    requires message.length in MessageLength
+    reaches none
+{
+    mutable inner_pad: [u8; 128];
+    mutable outer_pad: [u8; 128];
+    match key.length > 128 {
+        true -> {
+            let reduced: |sha512|::Digest = |sha512|::hash(|sha512|::Variant::Sha512, key);
+            |pads|::prepare::<128>(@reduced.bytes[..], @mutable inner_pad, @mutable outer_pad);
+        },
+        false -> {
+            |pads|::prepare::<128>(key, @mutable inner_pad, @mutable outer_pad);
+        }
+    };
+    let inner: [u8; 64] = prefixed(@inner_pad, message);
+    prefixed(@outer_pad, @inner[..])
+}
+
+machine prefixed(
+    pad: @[u8; 128],
+    message: @[u8]
+) -> [u8; 64]
+    requires message.length in MessageLength
+    reaches none
+{
+    mutable stream: |sha512|::Stream = |sha512|::start(|sha512|::Variant::Sha512);
+    |sha512|::update(@mutable stream, @pad[..]);
+    |sha512|::update(@mutable stream, message);
+    let digest: |sha512|::Digest = |sha512|::finish(move stream);
+    digest.bytes
+}
+
+public machine verify(
+    key: @[u8],
+    message: @[u8],
+    tag: @[u8; 64]
+) -> bool8
+    requires message.length in MessageLength
+    reaches none
+{
+    let expected: [u8; 64] = authenticate(key, message);
+    |comparison|::equal64(@expected, tag)
+}

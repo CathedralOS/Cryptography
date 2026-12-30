@@ -1,0 +1,9 @@
+use {crypto_native}/mac/hmac_sha512.omg as hmac;
+use {crypto_native}/mac/kmac256.omg as kmac;
+
+machine main() {
+    mutable storage: [u8; 64];
+    let key: |hmac|::Key<'_> = |hmac|::Key { bytes: @storage };
+    let unrelated: |kmac|::Tag = |kmac|::Tag { .. };
+    let invalid: bool8 = |hmac|::accept(@key, "message", @unrelated);
+}

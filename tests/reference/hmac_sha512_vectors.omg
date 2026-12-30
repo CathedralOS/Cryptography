@@ -1,0 +1,87 @@
+// RFC 4231 sections 4.2–4.5 and 4.7–4.8. Case 5 tests truncation,
+// which this API does not support.
+use {crypto_native}/mac/hmac_sha512.omg as hmac;
+use {omega}/language/core/collections/slice.omg;
+use checks.omg;
+
+machine run()
+    crashes? Trap
+{
+    mutable key: [u8; 131];
+    |slice|::fill_bytes(@mutable key[..20], 0x0b);
+    vector(
+        @key[..20],
+        "Hi There",
+        "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"
+    );
+    vector(
+        "Jefe",
+        "what do ya want for nothing?",
+        "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737"
+    );
+    |slice|::fill_bytes(@mutable key[..], 0xaa);
+    mutable repeated: [u8; 50];
+    |slice|::fill_bytes(@mutable repeated[..], 0xdd);
+    vector(
+        @key[..20],
+        @repeated[..],
+        "fa73b0089d56a284efb0f0756c890be9b1b5dbdd8ee81a3655f83e33b2279d39bf3e848279a722c806b485a47e67c807b946a337bee8942674278859e13292fb"
+    );
+    let sequential: [u8; 25] = [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25
+    ];
+    |slice|::fill_bytes(@mutable repeated[..], 0xcd);
+    vector(
+        @sequential[..],
+        @repeated[..],
+        "b0ba465637458c6990e5a8c5f61d4af7e576d97ff94b872de76f8050361ee3dba91ca5c11aa25eb4d679275cc5788063a5f19741120c4f2de2adebeb10a298dd"
+    );
+    vector(
+        @key[..],
+        "Test Using Larger Than Block-Size Key - Hash Key First",
+        "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598"
+    );
+    vector(
+        @key[..],
+        "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.",
+        "e37b6a775dc87dbaa4dfa9f96e5e3ffddebd71f8867289865df5a32d20cdc944b6022cac3c4982b10d5eeb55c3e4de15134676fb6de0446065c97440fa8c6a58"
+    );
+    mutable storage: [u8; 64];
+    |slice|::fill_bytes(@mutable storage[..], 0x42);
+    let typed: |hmac|::Key<'_> = |hmac|::Key { bytes: @storage };
+    let tag: |hmac|::Tag = |hmac|::sign(@typed, "message");
+    |checks|::check(|hmac|::accept(@typed, "message", @tag));
+    |checks|::check(!|hmac|::accept(@typed, "Message", @tag));
+    reject_changed(@typed, tag, 0);
+}
+
+machine vector(
+    key: @[u8],
+    message: @[u8],
+    expected: @[u8]
+)
+    requires message.length in |hmac|::MessageLength && expected.length == 128
+    crashes? Trap
+{
+    let bytes: [u8; 64] = |hmac|::authenticate(key, message);
+    |checks|::hex::<64>(@bytes, expected, 0);
+    |checks|::check(|hmac|::verify(key, message, @bytes));
+}
+
+machine reject_changed<'s>(
+    key: @|hmac|::Key<'s>,
+    original: |hmac|::Tag,
+    index: u64
+)
+    requires index < 64
+    crashes? Trap
+    terminates by 64 - index
+{
+    mutable altered: |hmac|::Tag = original;
+    altered.bytes[index] = altered.bytes[index] ^ 1;
+    |checks|::check(!|hmac|::accept(key, "message", @altered));
+    transition {
+        index == 63 -> {},
+        _ -> reject_changed(key, original, index + 1)
+    }
+}

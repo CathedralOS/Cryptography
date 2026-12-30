@@ -4,6 +4,7 @@ use sha256.omg as model_hash;
 use checks.omg as reference;
 use authentication.omg;
 use blake3_vectors.omg;
+use hmac_sha512_vectors.omg;
 
 machine main()
     crashes? Trap
@@ -29,6 +30,7 @@ machine main()
     |reference|::check(|slice|::bytes_equal(@streamed.bytes[..], @full[..]));
     |authentication|::run(@input);
     |blake3_vectors|::run();
+    |hmac_sha512_vectors|::run();
 }
 
 machine populate(

@@ -20,7 +20,7 @@ proof search.
 | [SHA-3](../native/hash/sha3.omg) and [SHAKE](../native/hash/shake.omg) | SHA-3 rate plus twice the output width is 200 bytes. Sponge operations respect phase and cursor bounds. Linear SHAKE readers are consumed on close. |
 | [MAC comparison](../native/mac/comparison.omg) | For arbitrary fixed arrays, `equal32` and `equal64` return true exactly when every corresponding byte is equal. |
 | [KMAC256](../native/mac/kmac256.omg) | The encoded customization bit count fits in 64 bits and uses the minimal positive byte width. Padding ends on the sponge rate boundary, adding less than one block. |
-| [HMAC-SHA-256](../native/mac/hmac_sha256.omg) | For any padded key byte, the two masks are exactly 0x36 and 0x5c and the resulting bytes differ by XOR 0x6a. |
+| [HMAC pads](../native/mac/hmac_pads.omg) | Both SHA-256 and SHA-512 use the same checked byte operation. For any padded key byte, the two masks are exactly 0x36 and 0x5c and the resulting bytes differ by XOR 0x6a. |
 | [HKDF](../native/kdf/hkdf_sha256.omg) | The accepted output length is exactly 1–8160. The helper selects a zero-byte prefix for the first block and 32 bytes thereafter. The counter byte equals the zero-based index plus one. Each end offset is the smaller of the next block boundary and the requested length. The emitter returns the destination length and the final offset equals the output length. |
 | [BLAKE3](../native/hash/blake3.omg) | The wrapper limits the cumulative input to 4,398,046,510,080 bytes. An update adds exactly the supplied length to its counter. Only authorized machines can issue, change, or consume a stream. The underlying core has no consumed-length postcondition. |
 | [OpenSSL](../openssl/digest.omg) | Context operations require nonzero handles, updates fit the 4096-byte buffer and API results have either zero length or exactly the algorithm's width. |
@@ -65,6 +65,12 @@ It gives no guarantee about the calculation of a tag or execution time.
   preserve the byte after the requested output. The consumer for A.3
   checks the exported HKDF success condition against the numeric interval
   1–8160, independently of the `OutputLength` domain definition.
+* [HMAC-SHA-512](../tests/reference/hmac_sha512_vectors.omg) checks all
+  six full-width [RFC 4231](https://www.rfc-editor.org/rfc/rfc4231) vectors,
+  an altered message and each altered tag byte. The interpreter also
+  checks case 2. The API excludes case 5, which specifies truncation.
+  A [rejected consumer](../tests/compile_fail/wrong_tag.omg) passes a
+  KMAC256 tag of the same width to the typed HMAC-SHA-512 verifier.
 * [KMAC256 vectors](../tests/native/kmac_vectors.omg) cover
   [NIST samples 4 and 5](https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/KMAC_samples.pdf),
   changed customization and sample 4 with 125 ASCII A bytes as customization.
@@ -98,8 +104,9 @@ It gives no guarantee about the calculation of a tag or execution time.
   cover the exact maximum, an empty append there, and one byte over.
 * [Differential tests](../tests/differential/) use nonuniform bytes,
   unaligned starts and every message length from 0 through 256. Key length
-  is 256 minus message length. The tag oracle calls OpenSSL HMAC directly.
-  The HKDF oracle uses that tag as PRK and assembles two complete HMAC
+  is 256 minus message length. The tag oracle calls OpenSSL HMAC directly
+  for both SHA-256 and SHA-512.
+  The HKDF oracle uses the SHA-256 tag as PRK and assembles two complete HMAC
   messages in contiguous storage. This checks the native multi-slice path
   with a different implementation and layout. SHA-256 also covers lengths
   4095, 4096, 4097, 8193 and 16385.

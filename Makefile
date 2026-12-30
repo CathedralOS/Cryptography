@@ -16,7 +16,7 @@ $(EXAMPLES): format-check
 # An unrelated rejection (including a parser or build failure) is not a pass.
 # Use the ordinary consumer plans and require the pinned compiler diagnostic.
 HOSTED_REJECTIONS := reset read forge borrow erase_live abandon double_close limit_zero limit_high
-NATIVE_REJECTIONS := reuse phase width wrong_variant reader blake3_reset blake3_state
+NATIVE_REJECTIONS := reuse phase width wrong_variant wrong_tag reader blake3_reset blake3_state
 REJECTIONS := $(HOSTED_REJECTIONS) $(NATIVE_REJECTIONS)
 .PHONY: verify-rejections $(REJECTIONS)
 verify-rejections: $(REJECTIONS)
@@ -51,6 +51,7 @@ limit_high: DIAGNOSTIC = cannot prove requires contract for call start from main
 reuse reader double_close: DIAGNOSTIC = unestablished storage: owned storage is used after its value was transferred or consumed
 phase width: DIAGNOSTIC = cannot prove requires clause 1 of a data type
 wrong_variant: DIAGNOSTIC = cannot prove ensures contract for exit from wrong_width
+wrong_tag: DIAGNOSTIC = the parameter it is passed for expects the \`@Tag\` data type but got \`@Tag\`, and these are incompatible data types because their declarations differ
 
 format-check:
 	$(OMEGA) source format --check $(SOURCES)

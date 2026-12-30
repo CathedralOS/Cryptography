@@ -1,6 +1,7 @@
 // RFC 2104. The inner pad consumes the first 64 bytes of SHA-256's budget.
 use hash/sha256.omg;
 use mac/comparison.omg;
+use mac/hmac_pads.omg as pads;
 
 public const MAX_MESSAGE: u64 = |sha256|::MAX_BYTES - 64;
 
@@ -77,62 +78,13 @@ machine parts(
     match key.length > 64 {
         true -> {
             let reduced: [u8; 32] = |sha256|::digest(key);
-            pads(@reduced[..], @mutable inner_pad, @mutable outer_pad, 0);
+            |pads|::prepare::<64>(@reduced[..], @mutable inner_pad, @mutable outer_pad);
         },
         false -> {
-            pads(key, @mutable inner_pad, @mutable outer_pad, 0);
+            |pads|::prepare::<64>(key, @mutable inner_pad, @mutable outer_pad);
         }
     };
     let inner: [u8; 32] = |sha256|::parts(@inner_pad[..], first, second, third);
     let empty: [u8; 0] = [];
     |sha256|::parts(@outer_pad[..], @inner[..], @empty[..], @empty[..])
-}
-
-data PadBytes [copy] {
-    inner: u8;
-    outer: u8;
-}
-
-machine pad_bytes(
-    octet: u8
-) -> PadBytes
-    ensures result.inner == (octet ^ 0x36)
-    ensures result.outer == (octet ^ 0x5c)
-    ensures (result.inner ^ result.outer) == 0x6a
-{
-    PadBytes { inner: octet ^ 0x36, outer: octet ^ 0x5c }
-}
-
-machine pads(
-    key: @[u8],
-    inner_pad: @mutable [u8; 64],
-    outer_pad: @mutable [u8; 64],
-    byte_index: u64
-)
-    requires key.length <= 64 && byte_index <= 64
-    terminates by 64 - byte_index
-{
-    transition {
-        byte_index < 64 -> step(key, inner_pad, outer_pad, byte_index),
-        _ -> {}
-    }
-
-    machine step(
-        key: @[u8],
-        inner_pad: @mutable [u8; 64],
-        outer_pad: @mutable [u8; 64],
-        byte_index: u64
-    )
-        requires key.length <= 64 && byte_index < 64
-        terminates by 64 - byte_index
-    {
-        let octet: u8 = match byte_index < key.length {
-            true -> key[byte_index],
-            false -> 0
-        };
-        let pair: PadBytes = pad_bytes(octet);
-        inner_pad[byte_index] = pair.inner;
-        outer_pad[byte_index] = pair.outer;
-        pads(key, inner_pad, outer_pad, byte_index + 1)
-    }
 }
