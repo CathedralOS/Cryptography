@@ -15,9 +15,10 @@ proof search.
 | Implementation | Checked properties |
 | --- | --- |
 | [SHA-256 compression](../native/hash/sha2/compress32.omg) | Four supplied bytes form a big-endian word. Each expansion word satisfies the FIPS 180-4 recurrence over the four indexed inputs. All eight round outputs satisfy the working-word equations with the selected schedule entry and constant. The reduced Ch and Maj expressions equal the direct Boolean definitions. Each of the eight final additions uses the corresponding incoming word. |
-| [SHA-224 and SHA-256 streams](../native/hash/sha256.omg) | Both initializers return their respective eight IV words. Updates advance the total by the input length. Direct blocks start at aligned positions. A staged byte uses the absolute position modulo 64. The marker and padding leave exactly eight length bytes in one or two blocks. All eight stores encode the bit length, and each word encoder returns four big-endian bytes. |
+| [SHA-224 and SHA-256 streams](../native/hash/sha256.omg) | SHA-256's public `start` and its internal `start_sha224` return their respective eight IV words. Updates advance the total by the input length. Direct blocks start at aligned positions. A staged byte uses the absolute position modulo 64. The marker and padding leave exactly eight length bytes in one or two blocks. All eight stores encode the bit length, and each word encoder returns four big-endian bytes. |
 | [SHA-512 compression](../native/hash/sha2/compress64.omg) | Eight supplied bytes form a big-endian word. The four indexed schedule inputs, 64-bit Ch and Maj identities, eight working-word equations and eight final additions are checked as in the 32-bit transform. |
 | [Wide SHA-2 streams](../native/hash/sha512.omg) | Exact byte counts, aligned direct blocks, staged byte position modulo 128, padding with room for the 16-byte length and allowed digest widths. For a byte count n the high word is floor(n / 2⁶¹) ≤ 7 and the low word is 8 × (n mod 2⁶¹). All 16 stores encode the supplied high and low words. Each word encoder returns eight big-endian bytes. |
+| [SHA-2 output](../native/hash/sha2/encode32.omg) and [wide output](../native/hash/sha2/encode64.omg) | For arbitrary input words, all 32 or 64 output positions contain the corresponding big-endian byte. The SHA-224 prefix keeps exactly the first 28 supplied bytes. The wide truncation helper retains the specified words and clears every unused bit for widths 28, 32, 48 and 64. |
 | [SHA-3](../native/hash/sha3.omg) and [SHAKE](../native/hash/shake.omg) | SHA-3 rate plus twice the output width is 200 bytes. Sponge operations respect phase and cursor bounds. Linear SHAKE readers are consumed on close. |
 | [MAC comparison](../native/mac/comparison.omg) | For arbitrary fixed arrays, `equal32` and `equal64` return true exactly when every corresponding byte is equal. |
 | [KMAC256](../native/mac/kmac256.omg) | The encoded customization bit count fits in 64 bits and uses the minimal positive byte width. Padding ends on the sponge rate boundary, adding less than one block. |
@@ -37,9 +38,11 @@ to OR in Ch failed verification. Reducing the HKDF loop limit by one also
 failed the end-offset proof. Both mutations were reverted.
 
 The SHA-2 postconditions cover individual operations for arbitrary
-operands. They leave the choice of round constants, the order of calls,
-preservation of the schedule and pending bytes across iterations, and
-assembly of the final digest to the implementation and tests. For example,
+operands. The [proof boundaries](proof-boundaries.md) include examples
+that reproduce the remaining limits. Tests still cover the choice of
+round constants, the order of calls, preservation of the schedule and
+pending bytes across iterations, and delivery of the final chaining
+words to the encoder. For example,
 changing the schedule read from position − 7 to position − 6 leaves the
 index in bounds but fails the recurrence check. A swapped pair of input
 bytes, a duplicated round term, a wrong working-word shift, a mismatched
@@ -47,6 +50,10 @@ final addend and a repeated length byte also failed verification in a
 temporary copy. For SHA-512, changing the seventh working word failed
 its postcondition. Repeating a length byte and moving a schedule read
 by one each produced an incomplete proof diagnostic (code 36).
+Replacing SHA-256 output byte 31 with byte 27 failed the postcondition
+for the word starting at offset 28. The checker also rejected selecting
+byte 28 instead of 27 for the end of SHA-224 and retaining the low half
+of word four in SHA-512/224.
 An unsupported proof goal blocks a build just as an
 incorrect equation does. Only a successful check counts as evidence.
 

@@ -1,6 +1,7 @@
 // FIPS 180-4 sections 5.3.4–5.3.6 and 6.4–6.7. Distinct initial
 // values are mandatory even for variants with matching output widths.
 use hash/sha2/compress64.omg as compression64;
+use hash/sha2/encode64.omg as encoding;
 use hash/domains.omg;
 use {omega}/language/core/proof/foundation.omg as proof;
 use {omega}/language/core/collections/slice.omg;
@@ -234,10 +235,8 @@ public machine finish(
         Variant::Sha512_224 -> 28,
         Variant::Sha512_256 -> 32
     };
-    mutable output: Digest = Digest { length: length, .. };
-    encode(@words, @mutable output.bytes, 0);
-    |slice|::fill_bytes(@mutable output.bytes[length..], 0);
-    output
+    let visible: [u64; 8] = |encoding|::truncate(@words, length);
+    Digest { bytes: |encoding|::encode(visible), length: length }
 }
 
 // The byte count fits in u64. Only the last three bits of the high
@@ -267,7 +266,7 @@ machine write_length(
     last[117] = 0;
     last[118] = 0;
     last[119] = high as u8;
-    let bytes: [u8; 8] = encode_word(low);
+    let bytes: [u8; 8] = |encoding|::encode_word(low);
     last[120] = bytes[0];
     last[121] = bytes[1];
     last[122] = bytes[2];
@@ -276,65 +275,6 @@ machine write_length(
     last[125] = bytes[5];
     last[126] = bytes[6];
     last[127] = bytes[7];
-}
-
-machine encode(
-    chaining_words: @[u64; 8],
-    destination: @mutable [u8; 64],
-    word_index: u64
-)
-    requires word_index <= 8
-    terminates by 8 - word_index
-{
-    transition {
-        word_index < 8 -> word(chaining_words, destination, word_index),
-        _ -> {}
-    }
-
-    machine word(
-        chaining_words: @[u64; 8],
-        destination: @mutable [u8; 64],
-        word_index: u64
-    )
-        requires word_index < 8
-        terminates by 8 - word_index
-    {
-        let start: u64 = word_index * 8;
-        let bytes: [u8; 8] = encode_word(chaining_words[word_index]);
-        destination[start] = bytes[0];
-        destination[start + 1] = bytes[1];
-        destination[start + 2] = bytes[2];
-        destination[start + 3] = bytes[3];
-        destination[start + 4] = bytes[4];
-        destination[start + 5] = bytes[5];
-        destination[start + 6] = bytes[6];
-        destination[start + 7] = bytes[7];
-        encode(chaining_words, destination, word_index + 1)
-    }
-}
-
-machine encode_word(
-    word: u64
-) -> [u8; 8]
-    ensures result[0] == (((word >> 56) & 255) as u8)
-    ensures result[1] == (((word >> 48) & 255) as u8)
-    ensures result[2] == (((word >> 40) & 255) as u8)
-    ensures result[3] == (((word >> 32) & 255) as u8)
-    ensures result[4] == (((word >> 24) & 255) as u8)
-    ensures result[5] == (((word >> 16) & 255) as u8)
-    ensures result[6] == (((word >> 8) & 255) as u8)
-    ensures result[7] == ((word & 255) as u8)
-{
-    [
-        ((word >> 56) & 255) as u8,
-        ((word >> 48) & 255) as u8,
-        ((word >> 40) & 255) as u8,
-        ((word >> 32) & 255) as u8,
-        ((word >> 24) & 255) as u8,
-        ((word >> 16) & 255) as u8,
-        ((word >> 8) & 255) as u8,
-        (word & 255) as u8
-    ]
 }
 
 public machine discard(

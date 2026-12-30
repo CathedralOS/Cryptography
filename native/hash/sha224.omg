@@ -1,7 +1,7 @@
 // FIPS 180-4 sections 5.3.2 and 6.3. SHA-224 uses the SHA-256 block
 // function with its own starting words and emits the first seven words.
 use hash/sha256.omg;
-use {omega}/language/core/collections/byte_observation.omg as bytes;
+use hash/sha2/encode32.omg as encoding;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
@@ -55,12 +55,7 @@ public machine finish(
 {
     let Stream { state } = move stream;
     let full: |sha256|::Digest = |sha256|::finish(move state);
-    mutable output: Digest;
-    |bytes|::store_u64_le(@mutable output.bytes[..], 0, |bytes|::load_u64_le(@full.bytes[..], 0));
-    |bytes|::store_u64_le(@mutable output.bytes[..], 8, |bytes|::load_u64_le(@full.bytes[..], 8));
-    |bytes|::store_u64_le(@mutable output.bytes[..], 16, |bytes|::load_u64_le(@full.bytes[..], 16));
-    |bytes|::store_u32_le(@mutable output.bytes[..], 24, |bytes|::load_u32_le(@full.bytes[..], 24));
-    output
+    Digest { bytes: |encoding|::prefix(@full.bytes) }
 }
 
 public machine discard(

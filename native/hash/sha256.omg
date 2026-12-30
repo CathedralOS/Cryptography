@@ -1,4 +1,5 @@
 use hash/sha2/compress32.omg as compression;
+use hash/sha2/encode32.omg as encoding;
 use {omega}/language/core/collections/slice.omg;
 use {omega}/language/core/proof/foundation.omg as proof;
 use {omega}/language/core/memory/access.omg;
@@ -128,9 +129,7 @@ public machine finish(
     mutable words: [u32; 8] = chaining_words;
     mutable last: [u8; 64] = tail;
     pad(@mutable words, @mutable last, pending(total), total);
-    mutable output: Digest;
-    encode(@words, @mutable output.bytes, 0);
-    output
+    Digest { bytes: |encoding|::encode(@words) }
 }
 
 public machine discard(
@@ -290,51 +289,4 @@ machine write_length(
     tail[61] = ((bits >> 16) & 255) as u8;
     tail[62] = ((bits >> 8) & 255) as u8;
     tail[63] = (bits & 255) as u8;
-}
-
-machine encode(
-    chaining_words: @[u32; 8],
-    destination: @mutable [u8; 32],
-    word_index: u64
-)
-    requires word_index <= 8
-    terminates by 8 - word_index
-{
-    transition {
-        word_index < 8 -> word(chaining_words, destination, word_index),
-        _ -> {}
-    }
-
-    machine word(
-        chaining_words: @[u32; 8],
-        destination: @mutable [u8; 32],
-        word_index: u64
-    )
-        requires word_index < 8
-        terminates by 8 - word_index
-    {
-        let start: u64 = word_index * 4;
-        let encoded: [u8; 4] = encode_word(chaining_words[word_index]);
-        destination[start] = encoded[0];
-        destination[start + 1] = encoded[1];
-        destination[start + 2] = encoded[2];
-        destination[start + 3] = encoded[3];
-        encode(chaining_words, destination, word_index + 1)
-    }
-}
-
-machine encode_word(
-    word: u32
-) -> [u8; 4]
-    ensures result[0] == (((word >> 24) & 255) as u8)
-    ensures result[1] == (((word >> 16) & 255) as u8)
-    ensures result[2] == (((word >> 8) & 255) as u8)
-    ensures result[3] == ((word & 255) as u8)
-{
-    [
-        ((word >> 24) & 255) as u8,
-        ((word >> 16) & 255) as u8,
-        ((word >> 8) & 255) as u8,
-        (word & 255) as u8
-    ]
 }
