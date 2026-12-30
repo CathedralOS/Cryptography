@@ -2,12 +2,14 @@ use {omega}/language/core/memory/unsafe.omg as trust;
 use {omega}/language/core/process/external_binding.omg as native;
 use ffi/evp.omg;
 use ffi/authentication.omg as auth;
+use ffi/cipher.omg;
 
 machine build(
     plan: @mutable BuildPlan
 ) {
     plan.product = BuildProduct::Package { name: "crypto_openssl" };
     Build::enable_unsafe::<|trust|::ForeignCodeExecution>(plan);
+    bind_ciphers(plan);
     Build::bind_native::<|evp|::Provider::create>(
         plan,
         linux_x86_64,
@@ -163,6 +165,143 @@ machine build(
         }
     );
     Build::bind_native::<|auth|::Provider::wipe>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "OPENSSL_cleanse",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+}
+
+machine bind_ciphers(
+    plan: @mutable BuildPlan
+) {
+    Build::bind_native::<|cipher|::Provider::create>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_CIPHER_CTX_new",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|cipher|::Provider::release>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_CIPHER_CTX_free",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|cipher|::Provider::gcm>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_aes_256_gcm",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|cipher|::Provider::chacha>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_chacha20_poly1305",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|cipher|::Provider::init>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_CipherInit_ex",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|cipher|::Provider::aad>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_CipherUpdate",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|cipher|::Provider::update>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_CipherUpdate",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|cipher|::Provider::tag>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_CIPHER_CTX_ctrl",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|cipher|::Provider::finish>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_CipherFinal_ex",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|cipher|::Provider::wipe_final>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "OPENSSL_cleanse",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|cipher|::Provider::generate>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "RAND_priv_bytes",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|cipher|::Provider::wipe_key>(
         plan,
         linux_x86_64,
         |native|::ForeignBinding::DllImport {

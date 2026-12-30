@@ -21,6 +21,8 @@ proof search.
 | [KMAC256](../native/mac/kmac256.omg) | The encoded customization bit count fits in 64 bits and uses the minimal positive byte width. Padding ends on the sponge rate boundary, adding less than one block. |
 | [HKDF](../native/kdf/hkdf_sha256.omg) | The accepted output length is exactly 1–8160. The block index stays below 255, the one-based counter fits in a byte and the returned end offset equals the output length. Writes are bounded. |
 | [OpenSSL](../openssl/digest.omg) | Context operations require nonzero handles, updates fit the 4096-byte buffer and API results have either zero length or exactly the algorithm's width. |
+| [Managed sender](../openssl/session.omg) | Each reservation returns the old counter, increases it by exactly one and stays within 2²⁴. The access plan limits issuance, field access, mutation and consumption. |
+| [AEAD boundary](../openssl/ffi/cipher.omg) | Handles are nonzero, mode is 0 or 1, lengths fit their buffers and only the two 16-byte tag controls are admitted. These preconditions apply at calls into trusted code. |
 
 Native entry points require no services. Ranked loops carry termination
 obligations. The checker does not prove that all output bytes equal the
@@ -63,10 +65,17 @@ failed the end-offset proof. Both mutations were reverted.
   full-tag verification and STUN/TURN credential derivation. A
   [separate process](../tests/unavailable/) loads OpenSSL's null provider
   and checks that every operation fails with zero length and zero bytes.
+* [AEAD tests](../tests/aead/) cover zero-key AES-256-GCM vectors, the
+  complete RFC 8439 section 2.8.2 example, empty and maximum records,
+  oversized inputs, tampering, key and nonce mismatch, reservation on
+  failure, exhaustion and key cleanup. The null-provider suite checks
+  both ciphers and key generation. The record lifecycle test generates
+  an ephemeral key and never logs it.
 * The [fault harness](../tests/faults/) builds an isolated copy of the
   real wrappers and ABI declarations with Omega test providers. It exercises
   a null descriptor, null context, failed initialization, first and second
-  update failures, dirty output on failure, and wrong sizes. It has no
+  update failures, dirty output on failure, wrong sizes, failed tag
+  controls, failed random generation and failed finalization. It has no
   OpenSSL imports. This checks how the wrapper handles provider responses.
   It makes no claim about allocation or failure behavior inside OpenSSL.
 

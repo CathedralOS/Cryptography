@@ -1,0 +1,160 @@
+// Bounded, detached authenticated encryption. Keep candidate plaintext in
+// the wrapper until EVP finalization authenticates the complete record.
+use {omega}/language/core/collections/slice.omg;
+use ffi/cipher.omg as evp;
+use ffi/authentication.omg as auth;
+
+public data Algorithm [copy] {
+    case Aes256Gcm;
+    case ChaCha20Poly1305;
+}
+
+public data Key<'storage> {
+    bytes: @'storage [u8; 32];
+}
+
+public data Nonce [copy] {
+    bytes: [u8; 12];
+}
+
+public data Tag [copy] {
+    bytes: [u8; 16];
+}
+
+public data Status [copy] {
+    case Success;
+    case TooLong;
+    case Rejected;
+    case ProviderFailure;
+    case Exhausted;
+}
+
+// Low-level interoperability API. Each (key, nonce) must be unique.
+public machine seal_with_nonce<'s>(
+    algorithm: Algorithm,
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    plaintext: @[u8],
+    ciphertext: @mutable [u8; 4096],
+    tag: @mutable Tag
+) -> Status {
+    |slice|::fill_bytes(@mutable tag.bytes[..], 0);
+    mutable generated: Tag;
+    let status: Status = process(algorithm, key.bytes, nonce, aad, plaintext, ciphertext, @mutable generated, 1);
+    match status {
+        Status::Success -> {
+            $tag = generated;
+        },
+        _ -> {}
+    };
+    status
+}
+
+public machine open<'s>(
+    algorithm: Algorithm,
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [u8; 4096]
+) -> Status {
+    mutable expected: Tag = $tag;
+    process(algorithm, key.bytes, nonce, aad, ciphertext, plaintext, @mutable expected, 0)
+}
+
+machine process(
+    algorithm: Algorithm,
+    key: @[u8; 32],
+    nonce: @Nonce,
+    aad: @[u8],
+    input: @[u8],
+    output: @mutable [u8; 4096],
+    tag: @mutable Tag,
+    enc: i32
+) -> Status
+    requires enc == 0 || enc == 1
+{
+    |auth|::Provider::wipe_message(output, 4096);
+    transition {
+        aad.length > 4096 || input.length > 4096 -> Status::TooLong,
+        _ -> bounded(algorithm, key, nonce, aad, input, output, tag, enc)
+    }
+}
+
+machine bounded(
+    algorithm: Algorithm,
+    key: @[u8; 32],
+    nonce: @Nonce,
+    aad: @[u8],
+    input: @[u8],
+    output: @mutable [u8; 4096],
+    tag: @mutable Tag,
+    enc: i32
+) -> Status
+    requires aad.length <= 4096 && input.length <= 4096 && (enc == 0 || enc == 1)
+{
+    let method: u64 = match algorithm {
+        Algorithm::Aes256Gcm -> |evp|::Provider::gcm(),
+        Algorithm::ChaCha20Poly1305 -> |evp|::Provider::chacha()
+    };
+    let ctx: u64 = |evp|::Provider::create();
+    let status: Status = match {
+        ctx != 0 && method != 0 && |evp|::Provider::init(ctx, method, 0, key, @nonce.bytes, enc) == 1 -> run(ctx, aad, input, output, tag, enc),
+        _ -> Status::ProviderFailure
+    };
+    match ctx != 0 {
+        true -> |evp|::Provider::release(ctx),
+        false -> {}
+    };
+    status
+}
+
+// EVP_CTRL_AEAD_GET_TAG and EVP_CTRL_AEAD_SET_TAG from openssl/evp.h.
+const GET_TAG: i32 = 0x10;
+const SET_TAG: i32 = 0x11;
+
+machine run(
+    ctx: u64,
+    aad: @[u8],
+    input: @[u8],
+    output: @mutable [u8; 4096],
+    tag: @mutable Tag,
+    enc: i32
+) -> Status
+    requires ctx != 0 && aad.length <= 4096 && input.length <= 4096 && (enc == 0 || enc == 1)
+{
+    mutable buffer: [u8; 4096];
+    mutable candidate: [u8; 4096];
+    mutable scratch: [u8; 16];
+    mutable ignored: i32;
+    mutable written: i32 = -1;
+    mutable last: i32 = -1;
+    let ready: bool8 = (enc == 1 || |evp|::Provider::tag(ctx, SET_TAG, 16, @mutable tag.bytes) == 1) && |slice|::copy_bytes_range(
+        aad,
+        @mutable buffer[..],
+        0,
+        0,
+        aad.length
+    ) && |evp|::Provider::aad(ctx, 0, @mutable ignored, @buffer, aad.length as i32) == 1 && |slice|::copy_bytes_range(
+        input,
+        @mutable buffer[..],
+        0,
+        0,
+        input.length
+    ) && |evp|::Provider::update(ctx, @mutable candidate, @mutable written, @buffer, input.length as i32) == 1 && written == input.length as i32;
+    let finalized: bool8 = ready && |evp|::Provider::finish(ctx, @mutable scratch, @mutable last) == 1;
+    let status: Status = match {
+        !ready -> Status::ProviderFailure,
+        !finalized && enc == 0 -> Status::Rejected,
+        !finalized || last != 0 -> Status::ProviderFailure,
+        enc == 1 && |evp|::Provider::tag(ctx, GET_TAG, 16, @mutable tag.bytes) != 1 -> Status::ProviderFailure,
+        |slice|::copy_bytes_range(@candidate[..], @mutable output[..], 0, 0, input.length) -> Status::Success,
+        _ -> Status::ProviderFailure
+    };
+    |evp|::Provider::wipe_final(@mutable scratch, 16);
+    |auth|::Provider::wipe_message(@mutable candidate, 4096);
+    |auth|::Provider::wipe_message(@mutable buffer, 4096);
+    status
+}

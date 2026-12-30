@@ -1,0 +1,125 @@
+use ffi/cipher.omg;
+use {omega}/language/core/collections/slice.omg;
+
+// Synthetic handles select faults. Dirty output even on failure to make
+// publication of an unauthenticated prefix observable to the tests.
+Cipher satisfies |cipher|::Provider {
+    machine create(
+    ) -> u64 {
+        1
+    }
+
+    machine release(
+        ctx: u64
+    ) {
+    }
+
+    machine gcm(
+    ) -> u64 {
+        1
+    }
+
+    machine chacha(
+    ) -> u64 {
+        2
+    }
+
+    machine init(
+        ctx: u64,
+        algorithm: u64,
+        engine: u64,
+        key: @[u8; 32],
+        nonce: @[u8; 12],
+        enc: i32
+    ) -> i32 {
+        transition algorithm == 1 {
+            true -> 1,
+            false -> 0
+        }
+    }
+
+    machine aad(
+        ctx: u64,
+        null_output: u64,
+        written: @mutable i32,
+        input: @[u8; 4096],
+        n: i32
+    ) -> i32 {
+        $written = n;
+        transition ctx == 2 {
+            true -> 0,
+            false -> 1
+        }
+    }
+
+    machine update(
+        ctx: u64,
+        output: @mutable [u8; 4096],
+        written: @mutable i32,
+        input: @[u8; 4096],
+        n: i32
+    ) -> i32 {
+        |slice|::fill_bytes(@mutable output[..], 0xa5);
+        $written = match {
+            ctx == 4 -> 0,
+            ctx == 5 -> 4097,
+            ctx == 6 -> -1,
+            _ -> n
+        };
+        transition ctx == 3 {
+            true -> 0,
+            false -> 1
+        }
+    }
+
+    machine tag(
+        ctx: u64,
+        command: i32,
+        size: i32,
+        bytes: @mutable [u8; 16]
+    ) -> i32 {
+        |slice|::fill_bytes(@mutable bytes[..], 0xa5);
+        transition ctx == 1 || ctx == 7 {
+            true -> 0,
+            false -> 1
+        }
+    }
+
+    machine finish(
+        ctx: u64,
+        scratch: @mutable [u8; 16],
+        written: @mutable i32
+    ) -> i32 {
+        |slice|::fill_bytes(@mutable scratch[..], 0xa5);
+        $written = match ctx == 8 {
+            true -> 1,
+            false -> 0
+        };
+        transition ctx == 9 {
+            true -> 0,
+            false -> 1
+        }
+    }
+
+    machine wipe_final(
+        bytes: @mutable [u8; 16],
+        n: u64
+    ) {
+        |slice|::fill_bytes(@mutable bytes[..], 0);
+    }
+
+    machine generate(
+        bytes: @mutable [u8; 32],
+        n: i32
+    ) -> i32 {
+        |slice|::fill_bytes(@mutable bytes[..], 0xa5);
+        -1
+    }
+
+    machine wipe_key(
+        bytes: @mutable [u8; 32],
+        n: u64
+    ) {
+        |slice|::fill_bytes(@mutable bytes[..], 0);
+    }
+}

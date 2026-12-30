@@ -47,6 +47,37 @@ storage and its lifetime. Hosted digest and HMAC calls cleanse their
 also cleanses its key staging buffer. These guarantees apply to the named
 buffers on normal return, including provider errors.
 
+## Authenticated records
+
+Use a distinct key per algorithm, protocol, sender and direction. Authenticate
+an unambiguous encoding of the version, purpose and record identity as
+associated data. Enforce replay policy and rate limits externally. An
+authentic record may still be stale. Never negotiate an algorithm by
+trying multiple decryptions. Validate tag and nonce widths before parsing.
+
+The managed sender owns an exclusive borrow of a fresh key. Its access
+plan restricts issuance to `start`, mutation to `seal` and consumption to
+`close`. Each reserved nonce has four zero bytes followed by an unsigned
+64-bit big-endian counter starting at zero. The hard limit of 2²⁴ attempts
+per sender is a library policy. Set a lower budget where appropriate.
+Use a fresh sender after a fork, snapshot restore, process migration that
+could duplicate state, or restart. No sender state can safely be resumed
+from a copy. The API provides no durable key store or recovery service.
+
+The interoperability API delegates key generation, nonce allocation,
+rotation and destruction to the caller. A repeated nonce under one key can
+compromise confidentiality and authenticity. Never use a fixed nonce from
+the known-answer tests with a real key. Protect externally supplied keys
+and any copies separately.
+
+The wrapper publishes decrypted bytes only after successful finalization
+and exact output-length checks. The named input, candidate output and final
+scratch buffers are cleansed on return. Generation failure and explicit
+close cleanse the caller's 32-byte key buffer. None of these operations
+erase other copies, crash dumps or swapped memory. The caller owns and
+must protect successful plaintext output. Keep OpenSSL and the runtime
+environment within the trusted boundary.
+
 ## Maintenance and reporting
 
 Keep foreign declarations package-private under `openssl/ffi`. Keep foreign

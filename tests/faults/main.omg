@@ -1,12 +1,15 @@
 use digest.omg;
 use mac.omg;
 use stun.omg;
+use aead.omg;
+use session.omg;
 use {omega}/language/core/collections/slice.omg;
 
 machine main()
     crashes? Trap
 {
     mutable data: [u8; 4097];
+    records();
     let control: |digest|::Digest = |digest|::sha256(@data[..]);
     check(control.length == 32 && control.bytes[0] == 0xa5);
     rejected(|digest|::calculate(@data[..], 0, 32));
@@ -29,6 +32,66 @@ machine main()
     mutable output: [u8; 512];
     check(|stun|::derive_sha256("u", "r", "p", @mutable output) == 0);
     check(|slice|::bytes_equal(@output[..], @zero[..]));
+}
+
+machine records()
+    crashes? Trap
+{
+    mutable zero: [u8; 4096];
+    mutable storage: [u8; 32];
+    generation(@mutable storage);
+    check(|slice|::bytes_equal(@storage[..], @zero[..32]));
+    let key: |aead|::Key<'_> = |aead|::Key { bytes: @storage };
+    mutable out: [u8; 4096];
+    mutable nonce: |aead|::Nonce;
+    mutable tag: |aead|::Tag;
+    |slice|::fill_bytes(@mutable out[..], 1);
+    |slice|::fill_bytes(@mutable tag.bytes[..], 1);
+    check(|aead|::seal_with_nonce(|aead|::Algorithm::Aes256Gcm, @key, @nonce, "", "payload", @mutable out, @mutable tag) in |aead|::Status::ProviderFailure);
+    check(|slice|::bytes_equal(@out[..], @zero[..]) && |slice|::bytes_equal(@tag.bytes[..], @zero[..16]));
+    check(|aead|::open(|aead|::Algorithm::ChaCha20Poly1305, @key, @nonce, "", "data", @tag, @mutable out) in |aead|::Status::ProviderFailure);
+    check(|aead|::run(10, "", "data", @mutable out, @mutable tag, 0) in |aead|::Status::Success);
+    check(out[0] == 0xa5 && out[3] == 0xa5 && out[4] == 0);
+    failed_record(2);
+    failed_record(3);
+    failed_record(4);
+    failed_record(5);
+    failed_record(6);
+    failed_record(7);
+    failed_record(8);
+    failed_record(9);
+}
+
+machine generation(
+    storage: @mutable [u8; 32]
+)
+    crashes? Trap
+{
+    let generated: |session|::Generation<'_> = |session|::start(storage, |aead|::Algorithm::Aes256Gcm, 1);
+    match move generated {
+        |session|::Generation::Unavailable -> {},
+        |session|::Generation::Ready { sender } -> {
+            |session|::close(move sender);
+            check(false);
+        }
+    };
+}
+
+machine failed_record(
+    ctx: u64
+)
+    requires ctx > 0
+    crashes? Trap
+{
+    mutable tag: |aead|::Tag;
+    mutable out: [u8; 4096];
+    mutable zero: [u8; 4096];
+    let status: |aead|::Status = |aead|::run(ctx, "aad", "data", @mutable out, @mutable tag, 0);
+    match ctx == 9 {
+        true -> check(status in |aead|::Status::Rejected),
+        false -> check(status in |aead|::Status::ProviderFailure)
+    };
+    check(|slice|::bytes_equal(@out[..], @zero[..]));
 }
 
 machine rejected(

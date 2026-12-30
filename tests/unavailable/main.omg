@@ -1,12 +1,16 @@
 use {crypto_openssl}/stun.omg;
 use {crypto_openssl}/mac.omg;
 use {crypto_openssl}/digest.omg;
+use {crypto_openssl}/aead.omg;
+use {crypto_openssl}/session.omg;
 use {omega}/language/core/collections/slice.omg;
 
 machine main()
     crashes? Trap
 {
     mutable empty: [u8; 64];
+    encryption(|aead|::Algorithm::Aes256Gcm);
+    encryption(|aead|::Algorithm::ChaCha20Poly1305);
     mutable challenge: [u8; 60];
     reject(|digest|::sha256(@empty[..0]));
     reject(|digest|::sha384(@empty[..]));
@@ -29,6 +33,46 @@ machine main()
     check(|stun|::derive_sha256("u", "r", "p", @mutable key) == 0 && |slice|::bytes_equal(@key[..], @zeros[..]));
     |slice|::fill_bytes(@mutable key[..], 1);
     check(|stun|::derive_legacy("u", "r", "p", @mutable key) == 0 && |slice|::bytes_equal(@key[..], @zeros[..]));
+}
+
+machine encryption(
+    algorithm: |aead|::Algorithm
+)
+    crashes? Trap
+{
+    mutable key_bytes: [u8; 32];
+    mutable zero: [u8; 4096];
+    mutable output: [u8; 4096];
+    mutable tag: |aead|::Tag;
+    mutable nonce: |aead|::Nonce;
+    |slice|::fill_bytes(@mutable key_bytes[..], 0x8f);
+    unavailable_key(@mutable key_bytes, algorithm);
+    check(|slice|::bytes_equal(@key_bytes[..], @zero[..32]));
+    mutable raw: [u8; 32];
+    let key: |aead|::Key<'_> = |aead|::Key { bytes: @raw };
+    |slice|::fill_bytes(@mutable output[..], 0xff);
+    |slice|::fill_bytes(@mutable tag.bytes[..], 1);
+    check(|aead|::seal_with_nonce(algorithm, @key, @nonce, "aad", "test", @mutable output, @mutable tag) in |aead|::Status::ProviderFailure);
+    check(|slice|::bytes_equal(@output[..], @zero[..]) && |slice|::bytes_equal(@tag.bytes[..], @zero[..16]));
+    |slice|::fill_bytes(@mutable output[..], 0xff);
+    check(|aead|::open(algorithm, @key, @nonce, "aad", "test", @tag, @mutable output) in |aead|::Status::ProviderFailure);
+    check(|slice|::bytes_equal(@output[..], @zero[..]));
+}
+
+machine unavailable_key(
+    storage: @mutable [u8; 32],
+    algorithm: |aead|::Algorithm
+)
+    crashes? Trap
+{
+    let generated: |session|::Generation<'_> = |session|::start(storage, algorithm, 1);
+    match move generated {
+        |session|::Generation::Unavailable -> {},
+        |session|::Generation::Ready { sender } -> {
+            |session|::close(move sender);
+            check(false);
+        }
+    };
 }
 
 machine reject(

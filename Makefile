@@ -1,6 +1,6 @@
 OMEGA ?= omega
 SOURCES := openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg tests/*/*.omg benchmarks/*.omg
-SUITES := digests authentication unavailable native long differential
+SUITES := digests authentication aead unavailable native long differential
 
 .PHONY: verify format-check verify-native verify-openssl verify-differential verify-faults interpreted $(SUITES)
 verify: verify-native verify-openssl verify-differential verify-faults
@@ -21,9 +21,10 @@ verify-native: native long interpreted
 	timeout 20 build/native/native_vectors </dev/null
 	timeout 20 build/long/million </dev/null
 
-verify-openssl: digests authentication unavailable
+verify-openssl: digests authentication aead unavailable
 	timeout 10 build/digests/vectors </dev/null
 	timeout 10 build/authentication/authentication </dev/null
+	timeout 10 build/aead/records </dev/null
 	OPENSSL_CONF="$(CURDIR)/tests/no-digests.cnf" timeout 10 build/unavailable/unavailable </dev/null
 
 verify-differential: differential
@@ -31,8 +32,8 @@ verify-differential: differential
 
 verify-faults: format-check
 	mkdir -p build/fault-fixture/ffi
-	cp tests/faults/*.omg openssl/digest.omg openssl/mac.omg openssl/stun.omg build/fault-fixture/
-	cp openssl/ffi/evp.omg openssl/ffi/authentication.omg build/fault-fixture/ffi/
+	cp tests/faults/*.omg openssl/digest.omg openssl/mac.omg openssl/stun.omg openssl/aead.omg openssl/session.omg build/fault-fixture/
+	cp openssl/ffi/*.omg build/fault-fixture/ffi/
 	timeout 120 $(OMEGA) --check --verify build/fault-fixture/build.omg </dev/null
 	timeout 120 $(OMEGA) build --build-dir build/faults build/fault-fixture/build.omg </dev/null
 	timeout 10 build/faults/faults </dev/null
