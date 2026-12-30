@@ -3,12 +3,12 @@
 Start with the [checked properties](verification.md#what-omega-checks).
 These examples explain why the SHA-2 implementation uses direct byte
 observations, fixed output positions and a separate executable model.
-The library and CI use [Omega 852e2be64ef](https://github.com/CathedralOS/Omega/tree/852e2be64ef53597ac237f3d892739226e8862fe).
+The library and CI use [Omega beac4b77f16](https://github.com/CathedralOS/Omega/tree/beac4b77f16976c488e7e0eb9cc4ca938ed0b507).
 Recheck the examples when evaluating a newer compiler.
 
 ## Observing a byte
 
-The core [little-endian load](https://github.com/CathedralOS/Omega/blob/852e2be64ef53597ac237f3d892739226e8862fe/source/library/core/collections/byte_observation.omg)
+The core [little-endian load](https://github.com/CathedralOS/Omega/blob/beac4b77f16976c488e7e0eb9cc4ca938ed0b507/source/library/core/collections/byte_observation.omg)
 requires space for eight bytes. Its declaration supplies no postcondition
 relating the returned bits to indexed input bytes. The following goal
 produced an incomplete proof diagnostic (code 36) on the pinned compiler.
@@ -30,8 +30,10 @@ checks successfully. Both SHA-2 word parsers now take individual bytes.
 Their contracts state the big-endian sum in mathematical integers.
 For SHA-256, [`load_word`](../native/hash/sha2/compress32.omg) also
 connects that sum to the indexed source bytes and the cell just written.
-This checks a single initial store. The load loop still needs a proof
-that its first 16 cells together represent the original block.
+The load loop tracks an arbitrary initial index. Before each write,
+the chosen slot is either outside the prefix or already represents the
+corresponding four bytes. Each write extends this prefix by one. At
+position 16 the chosen slot must be inside it.
 The [MAC comparison](../native/mac/comparison.omg) also uses individual
 bytes and specifies equality over the original arrays.
 
@@ -72,9 +74,11 @@ its value on entry. This also covers the base case at position 64.
 Adding `schedule[position - 1] = scheduled;` after the intended store
 prevented verification of the preservation clause.
 
-The proof is parametric in that index. The compression call selects
-word zero. This call yields one equality, so the caller still needs a
-way to establish the complete recurrence over the final array.
+`prepare_schedule` passes the same arbitrary initial index through
+loading and expansion. Its postcondition relates the final word to
+the original bytes at that index. The compression call selects word
+zero. To connect the whole array to the rounds, the caller still needs
+the recurrence at arbitrary expanded positions in the finished array.
 
 ## Transferring the working words
 
@@ -108,6 +112,6 @@ refused the view with `UnsupportedOperationInScalarFunction`. The same
 shape reproduced with a linear record containing a fixed byte array and
 a counter, without a hash. Keeping the shared view in the borrowed
 helper works on both supported targets. The
-[native view rules](https://github.com/CathedralOS/Omega/blob/852e2be64ef53597ac237f3d892739226e8862fe/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
+[native view rules](https://github.com/CathedralOS/Omega/blob/beac4b77f16976c488e7e0eb9cc4ca938ed0b507/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
 require a compiler to reject placements it cannot realize. Recheck
 native builds as well as contracts when moving these calls.

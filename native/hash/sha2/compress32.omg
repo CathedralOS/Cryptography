@@ -1,5 +1,7 @@
 // FIPS 180-4 sections 4.1.2, 4.2.2 and 6.2.2. Only the word
 // operations wrap. All addressing and round counts use checked arithmetic.
+use {omega}/language/core/proof/foundation.omg as proof;
+
 domain u64::InitialIndex requires self < 16;
 
 domain u64::ExpansionIndex requires self >= 16 && self < 64;
@@ -22,8 +24,7 @@ machine compress(
     reaches none
 {
     mutable message_schedule: [u32; 64];
-    load(@mutable message_schedule, block, 0);
-    expand(@mutable message_schedule, 16, 0);
+    prepare_schedule(@mutable message_schedule, block, 0);
     // Round zero takes its working words directly from the incoming state.
     // It has no predecessor, so the eleven erased inputs are unused here.
     rounds(
@@ -53,41 +54,65 @@ machine compress(
     );
 }
 
+// FIPS 180-4 section 5.2.1. The selected word is interpreted in
+// mathematical integers so the byte weights have no implicit wrap.
+let represents(schedule: @[u32; 64], block: @[u8], slot: u64): |proof|::Strict<0> = embed(schedule[slot]) == embed(block[slot * 4]) * 16777216 + embed(block[slot * 4 + 1]) * 65536 + embed(block[slot * 4 + 2]) * 256 + embed(block[slot * 4 + 3]);
+
+machine prepare_schedule(
+    schedule: @mutable [u32; 64],
+    block: @[u8],
+    selected [erased]: u64
+)
+    requires block.length == 64 && selected in InitialIndex
+    ensures represents(schedule, block, selected)
+{
+    load(schedule, block, 0, selected);
+    expand(schedule, 16, selected);
+}
+
 machine load(
     message_schedule: @mutable [u32; 64],
     block: @[u8],
-    round_index: u64
+    round_index: u64,
+    selected [erased]: u64
 )
-    requires block.length == 64 && round_index <= 16
+    requires block.length == 64 && round_index <= 16 && selected in InitialIndex
+    requires round_index <= selected || represents(message_schedule, block, selected)
+    ensures represents(message_schedule, block, selected)
     terminates by 16 - round_index
 {
     transition {
-        round_index < 16 -> word(message_schedule, block, round_index),
+        round_index < 16 -> word(message_schedule, block, round_index, selected),
         _ -> {}
     }
 
     machine word(
         message_schedule: @mutable [u32; 64],
         block: @[u8],
-        round_index: u64
+        round_index: u64,
+        selected [erased]: u64
     )
-        requires block.length == 64 && round_index in InitialIndex
+        requires block.length == 64 && round_index in InitialIndex && selected in InitialIndex
+        requires round_index <= selected || represents(message_schedule, block, selected)
+        ensures represents(message_schedule, block, selected)
         terminates by 16 - round_index
     {
-        load_word(message_schedule, block, round_index);
-        load(message_schedule, block, round_index + 1)
+        load_word(message_schedule, block, round_index, selected);
+        load(message_schedule, block, round_index + 1, selected)
     }
 }
 
-// FIPS 180-4 section 5.2.1. Check both the byte offsets and the
-// destination of the store for an arbitrary initial schedule index.
+// Extend the checked prefix by exactly one slot.
 machine load_word(
     schedule: @mutable [u32; 64],
     block: @[u8],
-    position: u64
+    position: u64,
+    selected [erased]: u64
 )
-    requires block.length == 64 && position in InitialIndex
-    ensures embed(schedule[position]) == embed(block[position * 4]) * 16777216 + embed(block[position * 4 + 1]) * 65536 + embed(block[position * 4 + 2]) * 256 + embed(block[position * 4 + 3])
+    requires block.length == 64 && position in InitialIndex && selected in InitialIndex
+    requires position <= selected || represents(schedule, block, selected)
+    ensures represents(schedule, block, position)
+    ensures position + 1 <= selected || represents(schedule, block, selected)
 {
     let start: u64 = position * 4;
     schedule[position] = parse_word(block[start], block[start + 1], block[start + 2], block[start + 3]);
