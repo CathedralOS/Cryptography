@@ -89,21 +89,39 @@ store, change the middle source offset in `sources` from 7 to 6 and
 pass 10 instead of 9 at the compression call. The `expand_word`
 postcondition then fails to verify with incomplete code 36.
 
+## Checking the round constants
+
+At the call to `begin_rounds`, the checker sees the actual constant
+array. The [specification](../native/hash/sha2/constants32.omg) lists
+the first 64 primes in order and the integer part of each cube root.
+Let `scale = 2^32` and `root = whole * scale + word`. For each slot,
+the checker proves both inequalities in mathematical integers.
+
+```text
+root³ ≤ prime × scale³ < (root + 1)³
+```
+
+These bounds determine the integer part and the 32 fractional bits
+without rounding. The proof takes the prime list as input. Primality
+and completeness of that list are outside its scope.
+Changing the final word from `0xc67178f2` to `0xc67178f3` failed the
+requirement for rounds 56 through 63 at the call from `compress`.
+
 ## Transferring the working words
 
 The [SHA-256 loop](../native/hash/sha2/compress32.omg) checks its two
 entry cases separately. At position zero the working words equal the
 incoming state. On each recursive call the previous position, eight
 operands, selected constant and schedule word travel as erased arguments.
-The caller must establish the next position and all eight equations
-against those arguments. The last round passes its result directly to
+The caller must establish that the two selected words match the arrays
+at the preceding index, advance the position by one and establish all
+eight equations. The last round passes its result directly to
 `finish`, which requires position 63 and checks all eight additions.
 
 This checks the transfers in the loop for the arrays supplied to it.
 The compression interface still needs a single postcondition relating
 its output to the original block and chaining words. A complete SHA-256
-proof must connect each round to its verified schedule word,
-identify the constants with the FIPS table and
+proof must connect each round to the schedule equation for its index and
 preserve the chaining words and pending suffix across every update.
 The padding case must relate the final one or two blocks to the original
 message. The [reference consumer](../tests/reference/main.omg) compares

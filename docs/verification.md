@@ -15,7 +15,8 @@ proof search.
 | Implementation | Checked properties |
 | --- | --- |
 | [SHA-256 schedule](../native/hash/sha2/compress32.omg) | In the completed array, `prepare_schedule` proves that an arbitrary initial word (0–15) represents its four big-endian block bytes and an arbitrary expanded word (16–63) satisfies the recurrence over the final words at offsets 2, 7, 15 and 16. The compression call instantiates those guarantees at 0 and 16. |
-| [SHA-256 rounds](../native/hash/sha2/compress32.omg) | Round zero starts with the eight incoming chaining words. Every recursive call advances the index by one and checks all eight working words against the preceding round’s inputs. The reduced Ch and Maj expressions equal the direct Boolean definitions. Only round 63 can enter `finish`, where each addition uses the corresponding incoming word. |
+| [SHA-256 constants](../native/hash/sha2/constants32.omg) | The 64 words passed into the round loop are the first 32 fractional bits of the cube roots of the listed primes, in order. The list itself is specification data. |
+| [SHA-256 rounds](../native/hash/sha2/compress32.omg) | Round zero starts with the eight incoming chaining words. Every recursive call advances the index by one, identifies the constant and schedule word at the previous index, and checks all eight working words against the preceding round’s inputs. The reduced Ch and Maj expressions equal the direct Boolean definitions. Only round 63 can enter `finish`, where each addition uses the corresponding incoming word. |
 | [SHA-224](../native/hash/sha224.omg) and [SHA-256 streams](../native/hash/sha256.omg) | Both public `start` calls guarantee their respective eight IV words. Updates advance the total by the input length. Direct blocks start at aligned positions. A staged byte uses the absolute position modulo 64. The marker and padding leave exactly eight length bytes in one or two blocks. All eight stores encode the bit length, and each word encoder returns four big-endian bytes. |
 | [SHA-512 compression](../native/hash/sha2/compress64.omg) | Eight supplied bytes form a big-endian word. The four indexed schedule inputs, 64-bit Ch and Maj identities, eight working-word equations and eight final additions are checked as in the 32-bit transform. |
 | [Wide SHA-2 streams](../native/hash/sha512.omg) | Exact byte counts, aligned direct blocks, staged byte position modulo 128, padding with room for the 16-byte length and allowed digest widths. For a byte count n the high word is floor(n / 2⁶¹) ≤ 7 and the low word is 8 × (n mod 2⁶¹). All 16 stores encode the supplied high and low words. Each word encoder returns eight big-endian bytes. |
@@ -41,8 +42,8 @@ failed the end-offset proof. Both mutations were reverted.
 The [proof boundaries](proof-boundaries.md) describe what the SHA-2
 contracts establish. Swapping the second and third working words in the
 recursive SHA-256 call blocked verification at the call with an incomplete
-proof diagnostic (code 36). Tests still cover the choice of
-round constants, use of the schedule by the rounds, preservation of pending
+proof diagnostic (code 36). Tests still cover the full path from block
+bytes through the schedule to the rounds, preservation of pending
 bytes across iterations, and delivery of the final chaining
 words to the encoder. For example,
 changing the schedule read from position − 7 to position − 6 leaves the

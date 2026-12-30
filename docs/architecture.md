@@ -23,6 +23,8 @@ together to compare results.
   tag types, input limits and choice of hash.
 * [SHA-224](../native/hash/sha224.omg) shares the SHA-256 stream and
   [32-bit block transform](../native/hash/sha2/compress32.omg).
+  The [round constant specification](../native/hash/sha2/constants32.omg)
+  checks the table used by both variants against exact cube-root bounds.
   [SHA-512 and its variants](../native/hash/sha512.omg) share a
   [64-bit transform](../native/hash/sha2/compress64.omg). Variant selection,
   buffering and padding live in the stream modules. The SHA-256 module
