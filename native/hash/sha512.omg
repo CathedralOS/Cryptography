@@ -1,10 +1,11 @@
 // FIPS 180-4 sections 5.3.4–5.3.6 and 6.4–6.7. Distinct initial
 // values are mandatory even for variants with matching output widths.
 use hash/sha2/compress64.omg as compression64;
+use hash/sha2/constants64.omg as fips;
 use hash/sha2/encode64.omg as encoding;
+use hash/sha2/padding64.omg as padding;
 use hash/domains.omg;
 use {omega}/language/core/proof/foundation.omg as proof;
-use {omega}/language/core/collections/slice.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
@@ -23,6 +24,9 @@ public let has_width(variant: Variant, length: u64): |proof|::Strict<0> = ((vari
     && ((variant in Variant::Sha384) == (length == 48)) && ((variant in Variant::Sha512) == (length == 64));
 
 public let can_append(prior_bytes: u64, additional_bytes: u64): |proof|::Strict<0> = additional_bytes <= 0xffffffffffffffffu64 - prior_bytes;
+
+let same_chaining(words: @[u64; 8], word0: u64, word1: u64, word2: u64, word3: u64, word4: u64, word5: u64, word6: u64, word7: u64): |proof|::Strict<0> = words[0] == word0
+    && words[1] == word1 && words[2] == word2 && words[3] == word3 && words[4] == word4 && words[5] == word5 && words[6] == word6 && words[7] == word7;
 
 public data Stream [linear]
     access StreamAccess
@@ -62,31 +66,54 @@ public machine start(
     ensures (result.variant in Variant::Sha512_256) == (variant in Variant::Sha512_256)
     ensures (result.variant in Variant::Sha384) == (variant in Variant::Sha384)
     ensures (result.variant in Variant::Sha512) == (variant in Variant::Sha512)
+    ensures !(variant in Variant::Sha384) || |fips|::sha384_initial(result.h)
+    ensures !(variant in Variant::Sha512) || |fips|::sha512_initial(result.h)
+    ensures !(variant in Variant::Sha512_224) || |fips|::sha512_224_initial(result.h)
+    ensures !(variant in Variant::Sha512_256) || |fips|::sha512_256_initial(result.h)
     reaches none
 {
-    let words: [u64; 8] = match variant {
+    transition variant {
         Variant::Sha384 ->
-            [
-                0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939, 0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7,
-                0x47b5481dbefa4fa4
-            ],
+            Stream {
+                variant: variant,
+                h: [
+                    0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939, 0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7,
+                    0x47b5481dbefa4fa4
+                ],
+                total: 0,
+                ..
+            },
         Variant::Sha512 ->
-            [
-                0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b,
-                0x5be0cd19137e2179
-            ],
+            Stream {
+                variant: variant,
+                h: [
+                    0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b,
+                    0x5be0cd19137e2179
+                ],
+                total: 0,
+                ..
+            },
         Variant::Sha512_224 ->
-            [
-                0x8c3d37c819544da2, 0x73e1996689dcd4d6, 0x1dfab7ae32ff9c82, 0x679dd514582f9fcf, 0x0f6d2b697bd44da8, 0x77e36f7304c48942, 0x3f9d85a86a1d36c8,
-                0x1112e6ad91d692a1
-            ],
+            Stream {
+                variant: variant,
+                h: [
+                    0x8c3d37c819544da2, 0x73e1996689dcd4d6, 0x1dfab7ae32ff9c82, 0x679dd514582f9fcf, 0x0f6d2b697bd44da8, 0x77e36f7304c48942, 0x3f9d85a86a1d36c8,
+                    0x1112e6ad91d692a1
+                ],
+                total: 0,
+                ..
+            },
         Variant::Sha512_256 ->
-            [
-                0x22312194fc2bf72c, 0x9f555fa3c84c64c2, 0x2393b86b6f53b151, 0x963877195940eabd, 0x96283ee2a88effe3, 0xbe5e1e2553863992, 0x2b0199fc2c85b8aa,
-                0x0eb72ddc81c52ca2
-            ]
-    };
-    Stream { variant: variant, h: words, total: 0, .. }
+            Stream {
+                variant: variant,
+                h: [
+                    0x22312194fc2bf72c, 0x9f555fa3c84c64c2, 0x2393b86b6f53b151, 0x963877195940eabd, 0x96283ee2a88effe3, 0xbe5e1e2553863992, 0x2b0199fc2c85b8aa,
+                    0x0eb72ddc81c52ca2
+                ],
+                total: 0,
+                ..
+            }
+    }
 }
 
 public machine update(
@@ -99,10 +126,200 @@ public machine update(
     ensures (stream.variant in Variant::Sha512_256) == (old(stream.variant) in Variant::Sha512_256)
     ensures (stream.variant in Variant::Sha384) == (old(stream.variant) in Variant::Sha384)
     ensures (stream.variant in Variant::Sha512) == (old(stream.variant) in Variant::Sha512)
+    ensures input.length > 0
+        || same_chaining(@stream.h, old(stream.h[0]), old(stream.h[1]), old(stream.h[2]), old(stream.h[3]), old(stream.h[4]), old(stream.h[5]), old(stream.h[6]), old(stream.h[7]))
     reaches none
 {
     let prior_bytes: u64 = stream.total;
-    stream.total = feed(@mutable stream.h, @mutable stream.tail, prior_bytes, input, 0);
+    let start_pending: u64 = pending(prior_bytes);
+    transition {
+        input.length == 0 -> {},
+        input.length < 128 - start_pending -> update_partial(stream, prior_bytes, start_pending, input),
+        _ -> update_full(stream, prior_bytes, input)
+    }
+
+    machine update_partial(
+        stream: @mutable Stream,
+        prior_bytes: u64,
+        start_pending: u64,
+        input: @[u8]
+    )
+        requires stream.total == prior_bytes && can_append(prior_bytes, input.length)
+        requires start_pending in PendingBytes && start_pending == prior_bytes % 128
+        requires input.length > 0 && input.length < 128 - start_pending
+        ensures stream.total == old(stream.total) + input.length
+        ensures (stream.variant in Variant::Sha512_224) == (old(stream.variant) in Variant::Sha512_224)
+        ensures (stream.variant in Variant::Sha512_256) == (old(stream.variant) in Variant::Sha512_256)
+        ensures (stream.variant in Variant::Sha384) == (old(stream.variant) in Variant::Sha384)
+        ensures (stream.variant in Variant::Sha512) == (old(stream.variant) in Variant::Sha512)
+        ensures same_chaining(@stream.h, old(stream.h[0]), old(stream.h[1]), old(stream.h[2]), old(stream.h[3]), old(stream.h[4]), old(stream.h[5]), old(stream.h[6]), old(stream.h[7]))
+    {
+        let end_pending: u64 = start_pending + input.length;
+        stage_partial_entry(@mutable stream.tail, start_pending, end_pending, input);
+        stream.total = prior_bytes + input.length;
+    }
+
+    machine update_full(
+        stream: @mutable Stream,
+        prior_bytes: u64,
+        input: @[u8]
+    )
+        requires stream.total == prior_bytes && can_append(prior_bytes, input.length) && input.length > 0
+        ensures stream.total == old(stream.total) + input.length
+        ensures (stream.variant in Variant::Sha512_224) == (old(stream.variant) in Variant::Sha512_224)
+        ensures (stream.variant in Variant::Sha512_256) == (old(stream.variant) in Variant::Sha512_256)
+        ensures (stream.variant in Variant::Sha384) == (old(stream.variant) in Variant::Sha384)
+        ensures (stream.variant in Variant::Sha512) == (old(stream.variant) in Variant::Sha512)
+    {
+        stream.total = feed(@mutable stream.h, @mutable stream.tail, prior_bytes, input, 0);
+    }
+}
+
+machine stage_partial_entry(
+    tail: @mutable [u8; 128],
+    start_pending: u64,
+    end_pending: u64,
+    input: @[u8]
+)
+    requires start_pending in PendingBytes && end_pending in PendingBytes && input.length < 128 - start_pending
+    requires start_pending < end_pending && end_pending == start_pending + input.length
+{
+    let first_pending: u8 = tail[0];
+    transition {
+        start_pending == 0 -> stage_partial_from_zero(tail, start_pending, end_pending, input, 0, 0),
+        _ -> stage_partial_append(tail, start_pending, end_pending, input, start_pending, 0, first_pending, start_pending)
+    }
+}
+
+machine stage_partial_from_zero(
+    tail: @mutable [u8; 128],
+    start_pending: u64,
+    end_pending: u64,
+    input: @[u8],
+    slot: u64,
+    target [erased]: u64
+)
+    requires start_pending == 0 && end_pending in PendingBytes && end_pending > 0 && end_pending == start_pending + input.length
+    requires slot >= start_pending && slot <= end_pending
+    requires target in PendingBytes && target >= start_pending && target < end_pending && target -start_pending < input.length
+    requires slot <= target || tail[target] == input[target -start_pending]
+    ensures tail[target] == input[target -start_pending]
+    terminates by end_pending - slot
+{
+    transition {
+        slot < end_pending -> step(tail, start_pending, end_pending, input, slot, target),
+        _ -> {}
+    }
+
+    machine step(
+        tail: @mutable [u8; 128],
+        start_pending: u64,
+        end_pending: u64,
+        input: @[u8],
+        slot: u64,
+        target [erased]: u64
+    )
+        requires start_pending == 0 && end_pending in PendingBytes && end_pending > 0 && end_pending == start_pending + input.length
+        requires slot in PendingBytes && slot >= start_pending && slot < end_pending && slot - start_pending < input.length
+        requires target in PendingBytes && target >= start_pending && target < end_pending && target -start_pending < input.length
+        requires slot <= target || tail[target] == input[target -start_pending]
+        ensures tail[target] == input[target -start_pending]
+        terminates by end_pending - slot
+    {
+        stage_byte_from_zero(tail, start_pending, end_pending, input, slot, target);
+        stage_partial_from_zero(tail, start_pending, end_pending, input, slot + 1, target)
+    }
+}
+
+machine stage_byte_from_zero(
+    tail: @mutable [u8; 128],
+    start_pending: u64,
+    end_pending [erased]: u64,
+    input: @[u8],
+    slot: u64,
+    target [erased]: u64
+)
+    requires start_pending == 0 && end_pending in PendingBytes && end_pending > 0 && end_pending == start_pending + input.length
+    requires slot in PendingBytes && slot >= start_pending && slot < end_pending && slot - start_pending < input.length
+    requires target in PendingBytes && target >= start_pending && target < end_pending && target -start_pending < input.length
+    requires slot <= target || tail[target] == input[target -start_pending]
+    ensures tail[slot] == input[slot - start_pending]
+    ensures slot + 1 <= target || tail[target] == input[target -start_pending]
+{
+    tail[slot] = input[slot - start_pending];
+}
+
+machine stage_partial_append(
+    tail: @mutable [u8; 128],
+    start_pending: u64,
+    end_pending: u64,
+    input: @[u8],
+    slot: u64,
+    earlier [erased]: u64,
+    prior_byte [erased]: u8,
+    target [erased]: u64
+)
+    requires start_pending in PendingBytes && start_pending > 0 && end_pending in PendingBytes && input.length < 128 - start_pending
+    requires start_pending < end_pending && end_pending == start_pending + input.length
+    requires slot >= start_pending && slot <= end_pending
+    requires earlier in PendingBytes && earlier < start_pending && tail[earlier] == prior_byte
+    requires target in PendingBytes && target >= start_pending && target < end_pending && target -start_pending < input.length
+    requires slot <= target || tail[target] == input[target -start_pending]
+    ensures tail[earlier] == prior_byte
+    ensures tail[target] == input[target -start_pending]
+    terminates by end_pending - slot
+{
+    transition {
+        slot < end_pending -> step(tail, start_pending, end_pending, input, slot, earlier, prior_byte, target),
+        _ -> {}
+    }
+
+    machine step(
+        tail: @mutable [u8; 128],
+        start_pending: u64,
+        end_pending: u64,
+        input: @[u8],
+        slot: u64,
+        earlier [erased]: u64,
+        prior_byte [erased]: u8,
+        target [erased]: u64
+    )
+        requires start_pending in PendingBytes && start_pending > 0 && end_pending in PendingBytes && input.length < 128 - start_pending
+        requires start_pending < end_pending && end_pending == start_pending + input.length
+        requires slot in PendingBytes && slot >= start_pending && slot < end_pending && slot - start_pending < input.length
+        requires earlier in PendingBytes && earlier < start_pending && tail[earlier] == prior_byte
+        requires target in PendingBytes && target >= start_pending && target < end_pending && target -start_pending < input.length
+        requires slot <= target || tail[target] == input[target -start_pending]
+        ensures tail[earlier] == prior_byte
+        ensures tail[target] == input[target -start_pending]
+        terminates by end_pending - slot
+    {
+        stage_byte_append(tail, start_pending, end_pending, input, slot, earlier, prior_byte, target);
+        stage_partial_append(tail, start_pending, end_pending, input, slot + 1, earlier, prior_byte, target)
+    }
+}
+
+machine stage_byte_append(
+    tail: @mutable [u8; 128],
+    start_pending: u64,
+    end_pending [erased]: u64,
+    input: @[u8],
+    slot: u64,
+    earlier [erased]: u64,
+    prior_byte [erased]: u8,
+    target [erased]: u64
+)
+    requires start_pending in PendingBytes && start_pending > 0 && end_pending in PendingBytes && input.length < 128 - start_pending
+    requires start_pending < end_pending && end_pending == start_pending + input.length
+    requires slot in PendingBytes && slot >= start_pending && slot < end_pending && slot - start_pending < input.length
+    requires earlier in PendingBytes && earlier < start_pending && tail[earlier] == prior_byte
+    requires target in PendingBytes && target >= start_pending && target < end_pending && target -start_pending < input.length
+    requires slot <= target || tail[target] == input[target -start_pending]
+    ensures tail[earlier] == prior_byte
+    ensures tail[slot] == input[slot - start_pending]
+    ensures slot + 1 <= target || tail[target] == input[target -start_pending]
+{
+    tail[slot] = input[slot - start_pending];
 }
 
 machine pending(
@@ -176,6 +393,8 @@ machine padding_bytes(
 ) -> u64
     requires pending_bytes in PendingBytes
     ensures result >= 1 && result <= 128
+    ensures (pending_bytes + result == 112) == (pending_bytes < 112)
+    ensures pending_bytes + result <= 128 || pending_bytes >= 112
     ensures pending_bytes + result + 16 == 128 || pending_bytes + result + 16 == 256
 {
     transition {
@@ -215,20 +434,7 @@ public machine finish(
     let Stream { variant, h as chaining_words, tail, total } = move stream;
     mutable words: [u64; 8] = chaining_words;
     mutable last: [u8; 128] = tail;
-    let pending_bytes: u64 = pending(total);
-    last[pending_bytes] = 0x80;
-    |slice|::fill_bytes(@mutable last[pending_bytes + 1..], 0);
-    match pending_bytes + padding_bytes(pending_bytes) > 128 {
-        true -> {
-            |compression64|::compress(@mutable words, @last[..]);
-            |slice|::fill_bytes(@mutable last[..112], 0);
-        },
-        false -> {}
-    };
-    // Encode the u64 byte count as a 128-bit, big-endian bit count.
-    let bits: BitCount = bit_count(total);
-    write_length(@mutable last, bits.high, bits.low);
-    |compression64|::compress(@mutable words, @last[..]);
+    pad(@mutable words, @mutable last, pending(total), total);
     let length: u64 = match variant {
         Variant::Sha384 -> 48,
         Variant::Sha512 -> 64,
@@ -239,24 +445,105 @@ public machine finish(
     Digest { bytes: |encoding|::encode(visible), length: length }
 }
 
+let length_at_end(last: @[u8; 128], high: u64, low: u64): |proof|::Strict<0> = last[112] == 0 && last[113] == 0 && last[114] == 0 && last[115] == 0
+    && last[116] == 0 && last[117] == 0 && last[118] == 0 && last[119] == (high as u8) && last[120] == (((low >> 56) & 255) as u8) && last[121] == (((low >> 48) & 255) as u8)
+    && last[122] == (((low >> 40) & 255) as u8) && last[123] == (((low >> 32) & 255) as u8) && last[124] == (((low >> 24) & 255) as u8) && last[125] == (((low >> 16) & 255) as u8)
+    && last[126] == (((low >> 8) & 255) as u8) && last[127] == ((low & 255) as u8);
+
+machine pad(
+    chaining_words: @mutable [u64; 8],
+    tail: @mutable [u8; 128],
+    pending_bytes: u64,
+    total: u64
+)
+    requires pending_bytes in PendingBytes && pending_bytes == total % 128
+    ensures length_at_end(tail, total / BYTES_PER_CARRY, (total % BYTES_PER_CARRY) * 8)
+{
+    let padding_count: u64 = padding_bytes(pending_bytes);
+    transition {
+        pending_bytes + padding_count > 128 -> pad_two_blocks(chaining_words, tail, pending_bytes, total),
+        _ -> pad_single_block(chaining_words, tail, pending_bytes, total)
+    }
+
+    machine pad_two_blocks(
+        chaining_words: @mutable [u64; 8],
+        tail: @mutable [u8; 128],
+        pending_bytes: u64,
+        total: u64
+    )
+        requires pending_bytes in PendingBytes && pending_bytes == total % 128 && pending_bytes >= 112
+        ensures length_at_end(tail, total / BYTES_PER_CARRY, (total % BYTES_PER_CARRY) * 8)
+    {
+        |padding|::begin(tail, pending_bytes, 0, 127);
+        |compression64|::compress(chaining_words, @tail[..]);
+        second_block(tail, total, pending_bytes, 0);
+        |compression64|::compress_witnessed(chaining_words, @tail[..], 15, 79, 77, 72, 64, 63);
+    }
+
+    machine pad_single_block(
+        chaining_words: @mutable [u64; 8],
+        tail: @mutable [u8; 128],
+        pending_bytes: u64,
+        total: u64
+    )
+        requires pending_bytes in PendingBytes && pending_bytes == total % 128 && pending_bytes in |padding|::BeforeLength
+        ensures length_at_end(tail, total / BYTES_PER_CARRY, (total % BYTES_PER_CARRY) * 8)
+    {
+        single_block(tail, total, pending_bytes, 0, 111);
+        |compression64|::compress_witnessed(chaining_words, @tail[..], 15, 79, 77, 72, 64, 63);
+    }
+}
+
+machine single_block(
+    tail: @mutable [u8; 128],
+    total: u64,
+    pending_bytes: u64,
+    earlier [erased]: u64,
+    selected [erased]: u64
+)
+    requires pending_bytes == total % 128 && pending_bytes in |padding|::BeforeLength && earlier <= pending_bytes
+    requires selected in |padding|::BeforeLength
+    ensures earlier == pending_bytes || tail[earlier] == old(tail[earlier])
+    ensures tail[pending_bytes] == 0x80
+    ensures selected <= pending_bytes || tail[selected] == 0
+    ensures length_at_end(tail, total / BYTES_PER_CARRY, (total % BYTES_PER_CARRY) * 8)
+{
+    |padding|::begin(tail, pending_bytes, earlier, selected);
+    let bits: BitCount = bit_count(total);
+    write_length(tail, bits.high, bits.low, earlier, pending_bytes, selected);
+}
+
+machine second_block(
+    tail: @mutable [u8; 128],
+    total: u64,
+    pending_bytes [erased]: u64,
+    selected [erased]: u64
+)
+    requires pending_bytes == total % 128 && pending_bytes >= 112 && selected in |padding|::BeforeLength
+    ensures tail[selected] == 0
+    ensures length_at_end(tail, total / BYTES_PER_CARRY, (total % BYTES_PER_CARRY) * 8)
+{
+    |padding|::clear_prefix(tail, 0, selected);
+    let bits: BitCount = bit_count(total);
+    write_length(tail, bits.high, bits.low, selected, selected, selected);
+}
+
 // The byte count fits in u64. Only the last three bits of the high
 // word can be set after converting the count to bits.
 machine write_length(
     last: @mutable [u8; 128],
     high: u64,
-    low: u64
+    low: u64,
+    earlier [erased]: u64,
+    marker [erased]: u64,
+    selected [erased]: u64
 )
     requires high <= 7
-    ensures last[112] == 0 && last[113] == 0 && last[114] == 0 && last[115] == 0
-    ensures last[116] == 0 && last[117] == 0 && last[118] == 0 && last[119] == (high as u8)
-    ensures last[120] == (((low >> 56) & 255) as u8)
-    ensures last[121] == (((low >> 48) & 255) as u8)
-    ensures last[122] == (((low >> 40) & 255) as u8)
-    ensures last[123] == (((low >> 32) & 255) as u8)
-    ensures last[124] == (((low >> 24) & 255) as u8)
-    ensures last[125] == (((low >> 16) & 255) as u8)
-    ensures last[126] == (((low >> 8) & 255) as u8)
-    ensures last[127] == ((low & 255) as u8)
+    requires earlier in |padding|::BeforeLength && marker in |padding|::BeforeLength && selected in |padding|::BeforeLength
+    ensures last[earlier] == old(last[earlier])
+    ensures last[marker] == old(last[marker])
+    ensures last[selected] == old(last[selected])
+    ensures length_at_end(last, high, low)
 {
     last[112] = 0;
     last[113] = 0;

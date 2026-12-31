@@ -62,16 +62,64 @@ public machine derive(
     ensures result == (output.length in OutputLength)
     reaches none
 {
-    let complete: bool8 = match {
-        output.length in OutputLength -> {
-            let extracted_key: [u8; 32] = |hmac|::authenticate(salt, input_key_material);
-            mutable empty: [u8; 32];
-            let written: u64 = expand(@extracted_key, info, output, 0, empty);
-            written == output.length
-        },
+    transition {
+        output.length == 0 -> false,
+        _ -> derive_nonempty_entry(salt, input_key_material, info, output)
+    }
+}
+
+machine derive_nonempty_entry(
+    salt: @[u8],
+    input_key_material: @[u8],
+    info: @[u8],
+    output: @mutable [u8]
+) -> bool8
+    requires salt.length in |sha256|::InputLength && input_key_material.length in |hmac|::MessageLength && info.length in InfoLength
+    requires output.length > 0
+    ensures result == (output.length in OutputLength)
+    reaches none
+{
+    let first_byte: u8 = output[0];
+    derive_nonempty(salt, input_key_material, info, output, 0, first_byte)
+}
+
+machine derive_nonempty(
+    salt: @[u8],
+    input_key_material: @[u8],
+    info: @[u8],
+    output: @mutable [u8],
+    untouched [erased]: u64,
+    prior_byte [erased]: u8
+) -> bool8
+    requires salt.length in |sha256|::InputLength && input_key_material.length in |hmac|::MessageLength && info.length in InfoLength
+    requires output.length > 0
+    requires untouched < output.length
+    requires output[untouched] == prior_byte
+    ensures result == (output.length in OutputLength)
+    ensures untouched < output.length
+    ensures result || output[untouched] == prior_byte
+    reaches none
+{
+    transition {
+        output.length in OutputLength -> derive_valid(salt, input_key_material, info, output),
         _ -> false
-    };
-    complete
+    }
+
+    machine derive_valid(
+        salt: @[u8],
+        input_key_material: @[u8],
+        info: @[u8],
+        output: @mutable [u8]
+    ) -> bool8
+        requires salt.length in |sha256|::InputLength && input_key_material.length in |hmac|::MessageLength && info.length in InfoLength
+        requires output.length in OutputLength
+        ensures result == true
+    {
+        let extracted_key: [u8; 32] = |hmac|::authenticate(salt, input_key_material);
+        mutable empty: [u8; 32];
+        let written: u64 = expand(@extracted_key, info, output, 0, empty);
+        written == output.length
+    }
 }
 
 machine expand(

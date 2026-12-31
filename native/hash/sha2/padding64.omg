@@ -1,0 +1,112 @@
+// FIPS 180-4 section 5.1.2. The marker goes immediately after the
+// pending bytes. If the 16-byte bit count needs a second block, its
+// first 112 bytes must all be zero.
+use {omega}/language/core/proof/foundation.omg as proof;
+
+domain u64::BlockIndex requires self < 128;
+domain u64::BeforeLength requires self < 112;
+
+// The open interval from the marker to the next write is already zero.
+let cleared(tail: @[u8; 128], pending: u64, position: u64, selected: u64): |proof|::Strict<0> = selected <= pending || position <= selected || tail[selected] == 0;
+
+// With an empty message prefix, the marker itself is the only allowed
+// choice for earlier. Otherwise any preceding byte can be tracked.
+machine begin(
+    tail: @mutable [u8; 128],
+    pending: u64,
+    earlier [erased]: u64,
+    selected [erased]: u64
+)
+    requires pending in BlockIndex && earlier <= pending && selected in BlockIndex
+    ensures earlier == pending || tail[earlier] == old(tail[earlier])
+    ensures tail[pending] == 0x80
+    ensures selected <= pending || tail[selected] == 0
+{
+    place_marker(tail, pending, earlier, selected);
+    clear_suffix(tail, pending, pending + 1, earlier, selected);
+}
+
+machine place_marker(
+    tail: @mutable [u8; 128],
+    pending: u64,
+    earlier [erased]: u64,
+    selected [erased]: u64
+)
+    requires pending in BlockIndex && earlier <= pending && selected in BlockIndex
+    ensures cleared(tail, pending, pending + 1, selected)
+    ensures earlier == pending || tail[earlier] == old(tail[earlier])
+    ensures tail[pending] == 0x80
+{
+    tail[pending] = 0x80;
+}
+
+machine clear_suffix(
+    tail: @mutable [u8; 128],
+    pending [erased]: u64,
+    position: u64,
+    earlier [erased]: u64,
+    selected [erased]: u64
+)
+    requires earlier < position && pending < position && position <= 128 && selected in BlockIndex
+    requires tail[pending] == 0x80
+    requires cleared(tail, pending, position, selected)
+    ensures tail[earlier] == old(tail[earlier])
+    ensures tail[pending] == 0x80
+    ensures selected <= pending || tail[selected] == 0
+    terminates by 128 - position
+{
+    transition {
+        position < 128 -> byte(tail, pending, position, earlier, selected),
+        _ -> {}
+    }
+
+    machine byte(
+        tail: @mutable [u8; 128],
+        pending [erased]: u64,
+        position: u64,
+        earlier [erased]: u64,
+        selected [erased]: u64
+    )
+        requires earlier < position && pending < position && position in BlockIndex && selected in BlockIndex
+        requires tail[pending] == 0x80
+        requires cleared(tail, pending, position, selected)
+        ensures tail[earlier] == old(tail[earlier])
+        ensures tail[pending] == 0x80
+        ensures selected <= pending || tail[selected] == 0
+        terminates by 128 - position
+    {
+        tail[position] = 0;
+        clear_suffix(tail, pending, position + 1, earlier, selected)
+    }
+}
+
+// The caller overwrites the remaining sixteen bytes with the bit count.
+machine clear_prefix(
+    tail: @mutable [u8; 128],
+    position: u64,
+    selected [erased]: u64
+)
+    requires position <= 112 && selected in BeforeLength
+    requires position <= selected || tail[selected] == 0
+    ensures tail[selected] == 0
+    terminates by 112 - position
+{
+    transition {
+        position < 112 -> byte(tail, position, selected),
+        _ -> {}
+    }
+
+    machine byte(
+        tail: @mutable [u8; 128],
+        position: u64,
+        selected [erased]: u64
+    )
+        requires position in BeforeLength && selected in BeforeLength
+        requires position <= selected || tail[selected] == 0
+        ensures tail[selected] == 0
+        terminates by 112 - position
+    {
+        tail[position] = 0;
+        clear_prefix(tail, position + 1, selected)
+    }
+}

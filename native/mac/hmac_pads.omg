@@ -1,11 +1,17 @@
 // RFC 2104 section 2. The hash-specific modules reduce long keys.
 // Expand each remaining octet into the two block-sized prefixes.
+use {omega}/language/core/proof/foundation.omg as proof;
+
 domain u64::BlockLength requires self == 64 || self == 128;
 
 data PadBytes [copy] {
     inner: u8;
     outer: u8;
 }
+
+let inner_zero_at < const Block: u64 >(inner_pad: @[u8; Block], selected: u64): |proof|::Strict<0> = inner_pad[selected] == 0x36;
+
+let outer_zero_at < const Block: u64 >(outer_pad: @[u8; Block], selected: u64): |proof|::Strict<0> = outer_pad[selected] == 0x5c;
 
 machine pad_bytes(
     octet: u8
@@ -25,20 +31,42 @@ machine prepare<const Block: u64>(
     requires Block in BlockLength && key.length <= Block
     reaches none
 {
-    fill::<Block>(key, inner_pad, outer_pad, 0)
+    let key_len: u64 = key.length;
+    transition {
+        key_len == 0 -> fill_zero_only::<Block>(inner_pad, outer_pad, 0, 0),
+        key_len == Block -> fill_key_prefix::<Block>(key, inner_pad, outer_pad, 0),
+        _ -> prepare_mixed::<Block>(key, inner_pad, outer_pad, 0, key_len)
+    }
 }
 
-machine fill<const Block: u64>(
+machine prepare_mixed<const Block: u64>(
+    key: @[u8],
+    inner_pad: @mutable [u8; Block],
+    outer_pad: @mutable [u8; Block],
+    key_target [erased]: u64,
+    zero_target [erased]: u64
+)
+    requires Block in BlockLength && key.length > 0 && key.length < Block
+    requires key_target < key.length && zero_target >= key.length && zero_target < Block
+    ensures inner_zero_at::<Block>(inner_pad, zero_target)
+    ensures outer_zero_at::<Block>(outer_pad, zero_target)
+    reaches none
+{
+    fill_key_prefix::<Block>(key, inner_pad, outer_pad, 0);
+    fill_zero_suffix::<Block>(key, inner_pad, outer_pad, key.length, key_target, zero_target)
+}
+
+machine fill_key_prefix<const Block: u64>(
     key: @[u8],
     inner_pad: @mutable [u8; Block],
     outer_pad: @mutable [u8; Block],
     index: u64
 )
-    requires key.length <= Block && index <= Block
-    terminates by Block - index
+    requires key.length > 0 && key.length <= Block && index <= key.length
+    terminates by key.length - index
 {
     transition {
-        index < Block -> step(key, inner_pad, outer_pad, index),
+        index < key.length -> step(key, inner_pad, outer_pad, index),
         _ -> {}
     }
 
@@ -48,16 +76,156 @@ machine fill<const Block: u64>(
         outer_pad: @mutable [u8; Block],
         index: u64
     )
-        requires key.length <= Block && index < Block
+        requires key.length > 0 && key.length <= Block && index < key.length
+        terminates by key.length - index
+    {
+        store_key_byte::<Block>(key, inner_pad, outer_pad, index, 0);
+        fill_key_prefix::<Block>(key, inner_pad, outer_pad, index + 1)
+    }
+}
+
+machine store_key_byte<const Block: u64>(
+    key: @[u8],
+    inner_pad: @mutable [u8; Block],
+    outer_pad: @mutable [u8; Block],
+    index: u64,
+    preserved [erased]: u64
+)
+    requires key.length > 0 && key.length <= Block && index < key.length && preserved <= index
+    ensures inner_pad[index] == (key[index] ^ 0x36)
+    ensures outer_pad[index] == (key[index] ^ 0x5c)
+    ensures preserved == index || inner_pad[preserved] == old(inner_pad[preserved])
+    ensures preserved == index || outer_pad[preserved] == old(outer_pad[preserved])
+{
+    let pair: PadBytes = pad_bytes(key[index]);
+    inner_pad[index] = pair.inner;
+    outer_pad[index] = pair.outer;
+}
+
+machine fill_zero_only<const Block: u64>(
+    inner_pad: @mutable [u8; Block],
+    outer_pad: @mutable [u8; Block],
+    index: u64,
+    selected [erased]: u64
+)
+    requires Block in BlockLength && index <= Block && selected < Block
+    requires index <= selected || inner_zero_at::<Block>(inner_pad, selected)
+    requires index <= selected || outer_zero_at::<Block>(outer_pad, selected)
+    ensures inner_zero_at::<Block>(inner_pad, selected)
+    ensures outer_zero_at::<Block>(outer_pad, selected)
+    terminates by Block - index
+{
+    transition {
+        index < Block -> step(inner_pad, outer_pad, index, selected),
+        _ -> {}
+    }
+
+    machine step(
+        inner_pad: @mutable [u8; Block],
+        outer_pad: @mutable [u8; Block],
+        index: u64,
+        selected [erased]: u64
+    )
+        requires Block in BlockLength && index < Block && selected < Block
+        requires index <= selected || inner_zero_at::<Block>(inner_pad, selected)
+        requires index <= selected || outer_zero_at::<Block>(outer_pad, selected)
+        ensures inner_zero_at::<Block>(inner_pad, selected)
+        ensures outer_zero_at::<Block>(outer_pad, selected)
         terminates by Block - index
     {
-        let octet: u8 = match index < key.length {
-            true -> key[index],
-            false -> 0
-        };
-        let pair: PadBytes = pad_bytes(octet);
-        inner_pad[index] = pair.inner;
-        outer_pad[index] = pair.outer;
-        fill::<Block>(key, inner_pad, outer_pad, index + 1)
+        store_zero_only_byte::<Block>(inner_pad, outer_pad, index, selected);
+        fill_zero_only::<Block>(inner_pad, outer_pad, index + 1, selected)
     }
+}
+
+machine store_zero_only_byte<const Block: u64>(
+    inner_pad: @mutable [u8; Block],
+    outer_pad: @mutable [u8; Block],
+    index: u64,
+    selected [erased]: u64
+)
+    requires Block in BlockLength && index < Block && selected < Block
+    requires index <= selected || inner_zero_at::<Block>(inner_pad, selected)
+    requires index <= selected || outer_zero_at::<Block>(outer_pad, selected)
+    ensures inner_zero_at::<Block>(inner_pad, index)
+    ensures outer_zero_at::<Block>(outer_pad, index)
+    ensures index + 1 <= selected || inner_zero_at::<Block>(inner_pad, selected)
+    ensures index + 1 <= selected || outer_zero_at::<Block>(outer_pad, selected)
+{
+    let pair: PadBytes = pad_bytes(0);
+    inner_pad[index] = pair.inner;
+    outer_pad[index] = pair.outer;
+}
+
+machine fill_zero_suffix<const Block: u64>(
+    key: @[u8],
+    inner_pad: @mutable [u8; Block],
+    outer_pad: @mutable [u8; Block],
+    index: u64,
+    key_target [erased]: u64,
+    zero_target [erased]: u64
+)
+    requires Block in BlockLength && key.length > 0 && key.length < Block
+    requires index >= key.length && index <= Block
+    requires key_target < key.length && zero_target >= key.length && zero_target < Block
+    requires index <= zero_target || inner_zero_at::<Block>(inner_pad, zero_target)
+    requires index <= zero_target || outer_zero_at::<Block>(outer_pad, zero_target)
+    ensures inner_pad[key_target] == old(inner_pad[key_target])
+    ensures outer_pad[key_target] == old(outer_pad[key_target])
+    ensures inner_zero_at::<Block>(inner_pad, zero_target)
+    ensures outer_zero_at::<Block>(outer_pad, zero_target)
+    terminates by Block - index
+{
+    transition {
+        index < Block -> step(key, inner_pad, outer_pad, index, key_target, zero_target),
+        _ -> {}
+    }
+
+    machine step(
+        key: @[u8],
+        inner_pad: @mutable [u8; Block],
+        outer_pad: @mutable [u8; Block],
+        index: u64,
+        key_target [erased]: u64,
+        zero_target [erased]: u64
+    )
+        requires Block in BlockLength && key.length > 0 && key.length < Block
+        requires index >= key.length && index < Block
+        requires key_target < key.length && zero_target >= key.length && zero_target < Block
+        requires index <= zero_target || inner_zero_at::<Block>(inner_pad, zero_target)
+        requires index <= zero_target || outer_zero_at::<Block>(outer_pad, zero_target)
+        ensures inner_pad[key_target] == old(inner_pad[key_target])
+        ensures outer_pad[key_target] == old(outer_pad[key_target])
+        ensures inner_zero_at::<Block>(inner_pad, zero_target)
+        ensures outer_zero_at::<Block>(outer_pad, zero_target)
+        terminates by Block - index
+    {
+        store_zero_suffix_byte::<Block>(key, inner_pad, outer_pad, index, key_target, zero_target);
+        fill_zero_suffix::<Block>(key, inner_pad, outer_pad, index + 1, key_target, zero_target)
+    }
+}
+
+machine store_zero_suffix_byte<const Block: u64>(
+    key: @[u8],
+    inner_pad: @mutable [u8; Block],
+    outer_pad: @mutable [u8; Block],
+    index: u64,
+    key_target [erased]: u64,
+    zero_target [erased]: u64
+)
+    requires Block in BlockLength && key.length > 0 && key.length < Block
+    requires index >= key.length && index < Block
+    requires key_target < key.length && zero_target >= key.length && zero_target < Block
+    requires index <= zero_target || inner_zero_at::<Block>(inner_pad, zero_target)
+    requires index <= zero_target || outer_zero_at::<Block>(outer_pad, zero_target)
+    ensures inner_pad[key_target] == old(inner_pad[key_target])
+    ensures outer_pad[key_target] == old(outer_pad[key_target])
+    ensures inner_zero_at::<Block>(inner_pad, index)
+    ensures outer_zero_at::<Block>(outer_pad, index)
+    ensures index + 1 <= zero_target || inner_zero_at::<Block>(inner_pad, zero_target)
+    ensures index + 1 <= zero_target || outer_zero_at::<Block>(outer_pad, zero_target)
+{
+    let pair: PadBytes = pad_bytes(0);
+    inner_pad[index] = pair.inner;
+    outer_pad[index] = pair.outer;
 }
