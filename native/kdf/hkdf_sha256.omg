@@ -1,6 +1,7 @@
 // RFC 5869, Extract followed by Expand. The PRK never crosses the API.
 use mac/hmac_sha256.omg as hmac;
 use hash/sha256.omg;
+use wipe.omg;
 
 public const MAX_OUTPUT: u64 = 255 * 32;
 // Reserve the 64-byte inner pad, 32-byte previous block and one counter.
@@ -115,9 +116,10 @@ machine derive_nonempty(
         requires output.length in OutputLength
         ensures result == true
     {
-        let extracted_key: [u8; 32] = |hmac|::authenticate(salt, input_key_material);
+        mutable extracted_key: [u8; 32] = |hmac|::authenticate(salt, input_key_material);
         mutable empty: [u8; 32];
         let written: u64 = expand(@extracted_key, info, output, 0, empty);
+        |wipe|::wipe(@mutable extracted_key[..]);
         written == output.length
     }
 }

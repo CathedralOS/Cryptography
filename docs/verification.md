@@ -333,23 +333,24 @@ and `linux_arm64`), writing the audit report to `build/constant-time-audit.txt`
 2. **Branchless straight-line secret & core routines:** fails on any unexpected
    conditional branch (`jcc` on x86-64 excluding Omega's exact 17-instruction
    fixed-size inline struct-copy sequence; `b.cond`/`cbz`/`cbnz`/`tbz`/`tbnz`
-   on ARM64) across 65 audited symbols covering MAC comparison (`equal32`,
-   `equal64`), ChaCha20 portable and checked `asm machine` SIMD (`block`,
-   `block_simd`, `run_double_rounds`, `xor_bytes`), Poly1305 (`absorb_block`,
-   `finalize`), bitsliced AES-256 and branchless GHASH (`gf256_mul`,
-   `sbox_planes`, `pack_bytes16`, `unpack_bytes16`, `expand_half_rot`,
-   `expand_half_sub`, `full_round`, `encrypt_block`, `mul_byte`,
-   `compute_tag`), key/plaintext wipes, Field25519 (`sub`, `mul`,
-   `canonicalize_witnessed`, `canonicalize`, `to_bytes`), Ed25519 scalars and
-   point addition (`shift_add_bit_mod_l`, `add_raw_mod_l`, `reduce64_to_bytes`,
-   `muladd_bytes`, `point_add`, `sha512_two`, `sha512_three`), X25519
-   (`ladder_step`), ML-KEM-768 and ML-DSA-65 polynomial, norm, encoding,
-   implicit-rejection, INTT, and wipe loops, plus SHA-2 32/64-bit compression,
-   BLAKE3, SHA-3, HMAC-SHA-256/512 verification, KMAC256, and HKDF-SHA-256.
-   Three remaining nested/multi-diamond NTT/basemul loops (`ml_kem768::block_loop`,
-   `ml_kem768::pair_loop`, `ml_dsa65::block_loop`) currently emit conditional
-   branches on `(x >= q) as u32` and are tracked upstream in
-   [Omega #30689](https://github.com/CathedralOS/Omega/issues/30689).
+   on ARM64) across 70 audited policy entries (72 compiled symbols) covering MAC
+   comparison (`equal32`, `equal64`), ChaCha20 portable and checked `asm machine`
+   SIMD (`block`, `block_simd`, `run_double_rounds`, `xor_bytes`), Poly1305
+   (`absorb_block`, `finalize`), bitsliced AES-256 and branchless GHASH
+   (`gf256_mul`, `sbox_planes`, `pack_bytes16`, `unpack_bytes16`,
+   `expand_half_rot`, `expand_half_sub`, `full_round`, `encrypt_block`,
+   `mul_byte`, `compute_tag`), key/plaintext wipes including
+   [`native/wipe.omg`](../native/wipe.omg) (`write_cell` and `wipe`),
+   Field25519 (`sub`, `mul`, `canonicalize_witnessed`, `canonicalize`,
+   `to_bytes`), Ed25519 scalars and point addition (`shift_add_bit_mod_l`,
+   `add_raw_mod_l`, `reduce64_to_bytes`, `muladd_bytes`, `point_add`,
+   `sha512_two`, `sha512_three`), X25519 (`ladder_step`), 100% of ML-KEM-768
+   and ML-DSA-65 NTT/INTT/basemul (`block_loop`, `pair_loop`), polynomial,
+   norm, encoding, implicit-rejection, and wipe loops (after
+   [Omega PR #30720](https://github.com/CathedralOS/Omega/pull/30720) closed
+   [#30689](https://github.com/CathedralOS/Omega/issues/30689)), plus SHA-2
+   32/64-bit compression, BLAKE3, SHA-3, HMAC-SHA-256/512 verification,
+   KMAC256, and HKDF-SHA-256.
 3. **No secret-indexed memory accesses:** fails on any non-memcpy x86-64 SIB
    load/store or ARM64 register-offset `LDR`/`STR` in straight-line secret
    arithmetic routines (`chacha20::block`, `chacha20_simd::block_simd`,

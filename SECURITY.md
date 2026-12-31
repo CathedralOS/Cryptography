@@ -67,21 +67,21 @@ manage key distribution/PKI, or provide replay protection.
     available.
 * **Timing and erasure boundaries:** Tag comparisons and secret arithmetic in
   `{crypto_native}` are audited on emitted x86-64 and ARM64 machine code by
-  [`tools/constant_time/`](tools/constant_time/) (65 routines across 10
-  binaries, zero `div`/`idiv`/`udiv`/`sdiv`, zero S-box tables in AES-256-GCM).
-  However, Omega does not yet provide first-class constant-time secret tainting
-  ([Omega #30622](https://github.com/CathedralOS/Omega/issues/30622)),
-  nested-loop branchless reduction lowering
-  ([Omega #30689](https://github.com/CathedralOS/Omega/issues/30689) — currently
-  leaving conditional branches in three ML-KEM-768 / ML-DSA-65 NTT/basemul
-  loops), or compiler-guaranteed non-elided zeroization of stack frames,
-  registers, and compiler-generated copies
-  ([Omega #30623](https://github.com/CathedralOS/Omega/issues/30623)). Native
-  `close` and AEAD failure paths prove zeroization of caller-owned storage
-  functionally, and hosted OpenSSL wrappers call `OPENSSL_cleanse` on staging
-  buffers and closed keys, but neither can erase hardware caches, crash dumps,
-  or swapped memory. Treat input lengths and verification outcomes as
-  observable.
+  [`tools/constant_time/`](tools/constant_time/) (70 policy entries / 72
+  compiled symbols across 10 binaries, including 100% of ML-KEM-768 and
+  ML-DSA-65 NTT/INTT/basemul loops and `native/wipe.omg`, zero
+  `div`/`idiv`/`udiv`/`sdiv`, zero S-box tables in AES-256-GCM). However, Omega
+  does not yet provide first-class constant-time secret tainting
+  ([Omega #30622](https://github.com/CathedralOS/Omega/issues/30622)). Native
+  `close` consumers, ephemeral Poly1305 one-time keys, AES-256 round keys,
+  HKDF PRKs, dynamic AEAD failure paths, and `{crypto_entropy}` seeds pair
+  proved zeroization with [`native/wipe.omg`](native/wipe.omg), which uses
+  Omega's `FieldAccess::External` write policy over checked byte recasts so
+  stores to the supplied slice cannot be elided on normal return; hosted
+  OpenSSL wrappers call `OPENSSL_cleanse` on staging buffers and closed keys.
+  Neither mechanism can erase compiler spills, register copies, abnormal exits,
+  hardware caches, crash dumps, or swapped memory. Treat input lengths and
+  verification outcomes as observable.
 * **Live hash states:** SHA-2, SHA-3, SHAKE, and BLAKE3 access policies
   restrict issuance, mutation, and consumption. Never log a live hash state or
   accept a serialized stream as a substitute for hashing original data.

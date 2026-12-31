@@ -78,7 +78,7 @@ $(SUITES): format-check
 
 interpreted: format-check
 	timeout 120 $(OMEGA) run tests/native/build.omg </dev/null
-	timeout 120 $(OMEGA) run tests/native_aead/build.omg </dev/null
+	timeout 240 $(OMEGA) run tests/native_aead/build.omg </dev/null
 
 verify-native: native native_aead curve25519 pq entropy long reference interpreted
 	timeout 20 build/native/native_vectors </dev/null

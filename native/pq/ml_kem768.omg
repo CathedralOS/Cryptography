@@ -6,6 +6,7 @@
 use hash/sha3.omg;
 use hash/shake.omg;
 use mac/comparison.omg;
+use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
@@ -1987,6 +1988,8 @@ machine erase_dk(
     ensures storage[target] == 0u8
     reaches none
 {
+    // Preserve the functional zero postcondition separately from store observability.
+    |wipe|::wipe(@mutable storage[..]);
     clear_loop(storage, 0u64, target);
 
     machine clear_loop(

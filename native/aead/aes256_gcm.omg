@@ -5,6 +5,7 @@
 use aead/aes256.omg;
 use aead/ghash.omg;
 use mac/comparison.omg;
+use wipe.omg;
 
 public const KEY_BYTES: u64 = 32;
 public const NONCE_BYTES: u64 = 12;
@@ -140,6 +141,7 @@ public machine seal<'s>(
         |aes256|::expand_key(key.bytes, @mutable rk);
         |aes256|::gctr_stream(@rk, @nonce.bytes, plaintext, ciphertext);
         let computed: [u8; 16] = compute_tag(@rk, @nonce.bytes, aad, @ciphertext[..]);
+        |wipe|::wipe(@mutable rk[..]);
         |aes256|::clear_round_keys(@mutable rk, 0);
         $tag = Tag { bytes: computed };
         Status::Success
@@ -167,6 +169,7 @@ public machine open<'s>(
     machine invalid_open(
         plaintext: @mutable [u8]
     ) -> Status {
+        |wipe|::wipe(plaintext);
         clear_slice(plaintext, 0);
         Status::InvalidInput
     }
@@ -185,18 +188,35 @@ public machine open<'s>(
         |aes256|::expand_key(key.bytes, @mutable rk);
         let expected: [u8; 16] = compute_tag(@rk, @nonce.bytes, aad, ciphertext);
         let ok: bool8 = equal16(@expected, @tag.bytes);
-        let outcome: Status = match ok {
-            true -> {
-                |aes256|::gctr_stream(@rk, @nonce.bytes, ciphertext, plaintext);
-                Status::Success
-            },
-            false -> {
-                clear_slice(plaintext, 0);
-                Status::Rejected
-            }
-        };
-        |aes256|::clear_round_keys(@mutable rk, 0);
-        outcome
+        transition ok {
+            true -> decrypt_authenticated(@mutable rk, nonce, ciphertext, plaintext),
+            false -> reject_and_clear(@mutable rk, plaintext)
+        }
+    }
+
+    machine decrypt_authenticated(
+        rk: @mutable [u8; 240],
+        nonce: @Nonce,
+        ciphertext: @[u8],
+        plaintext: @mutable [u8]
+    ) -> Status
+        requires ciphertext.length in |aes256|::GctrLength && plaintext.length == ciphertext.length
+    {
+        |aes256|::gctr_stream(@$rk, @nonce.bytes, ciphertext, plaintext);
+        |wipe|::wipe(@mutable rk[..]);
+        |aes256|::clear_round_keys(rk, 0);
+        Status::Success
+    }
+
+    machine reject_and_clear(
+        rk: @mutable [u8; 240],
+        plaintext: @mutable [u8]
+    ) -> Status {
+        |wipe|::wipe(@mutable rk[..]);
+        |aes256|::clear_round_keys(rk, 0);
+        |wipe|::wipe(plaintext);
+        clear_slice(plaintext, 0);
+        Status::Rejected
     }
 }
 
@@ -264,6 +284,7 @@ machine open_record_witnessed<'s>(
     {
         clear_array::<4096>(plaintext, 0, 0);
         |aes256|::gctr_stream(@$rk, @nonce.bytes, ciphertext, @mutable plaintext[..ciphertext.length]);
+        |wipe|::wipe(@mutable rk[..]);
         |aes256|::clear_round_keys(rk, 0);
         Status::Success
     }
@@ -276,6 +297,7 @@ machine open_record_witnessed<'s>(
         requires target < 4096
         ensures result in Status::Rejected && plaintext[target] == 0
     {
+        |wipe|::wipe(@mutable rk[..]);
         |aes256|::clear_round_keys(rk, 0);
         clear_array::<4096>(plaintext, 0, target);
         Status::Rejected

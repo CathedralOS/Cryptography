@@ -2,6 +2,7 @@
 // Uses direct Linux `getrandom` syscalls via `{system}/random/random.omg`
 // with zero dynamic linkage, fail-closed zeroization on read failure, and a
 // constant-time non-degenerate health check rejecting all-zero secret draws.
+use {crypto_native}/wipe.omg;
 use {system}/random/random.omg;
 
 // Zeroize every byte of a mutable byte slice.
@@ -65,7 +66,7 @@ public machine clear_array<const N: u64>(
 }
 
 // Fill an arbitrary mutable byte slice from the OS CSPRNG.
-// On failure, wipes the entire destination slice to zero and returns false.
+// On failure, observably wipes the entire destination slice to zero and returns false.
 public machine fill_bytes(
     destination: @mutable [u8]
 ) -> bool8
@@ -83,6 +84,7 @@ public machine fill_bytes(
     ) -> bool8
         reaches none
     {
+        |wipe|::wipe(destination);
         clear_slice(destination, 0);
         false
     }
@@ -155,6 +157,7 @@ public machine fill_secret_witnessed<const N: u64>(
         ensures !result && destination[target] == 0
         reaches none
     {
+        |wipe|::wipe(@mutable destination[..]);
         clear_array::<M>(destination, 0, target);
         false
     }

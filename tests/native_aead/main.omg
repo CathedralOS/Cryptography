@@ -5,6 +5,7 @@ use {crypto_native}/aead/chacha20_simd.omg;
 use {crypto_native}/aead/poly1305.omg;
 use {crypto_native}/aead/chacha20_poly1305.omg as aead;
 use {crypto_native}/aead/session.omg;
+use {crypto_native}/wipe.omg;
 use aes256_gcm_tests.omg;
 
 machine main()
@@ -18,6 +19,7 @@ machine main()
     check_aead_edge_cases();
     check_wycheproof_aead_edges();
     check_linear_session();
+    check_wipe();
     |aes256_gcm_tests|::run_all();
 }
 
@@ -577,4 +579,14 @@ machine second_byte(
     reaches none
 {
     ((value >> 8) & 255) as u8
+}
+
+machine check_wipe()
+    crashes? Trap
+    reaches none
+{
+    mutable bytes: [u8; 5] = [71u8, 1u8, 2u8, 255u8, 85u8];
+    |wipe|::wipe(@mutable bytes[1u64..4u64]);
+    |wipe|::wipe(@mutable bytes[4u64..4u64]);
+    require_true(bytes[0] == 71u8 && bytes[1] == 0u8 && bytes[2] == 0u8 && bytes[3] == 0u8 && bytes[4] == 85u8);
 }
