@@ -281,27 +281,37 @@ encoding is statically proved canonical without runtime range branches or
 
 ## Bitsliced AES-256-GCM, checked SIMD, constant-time audit, and upstream tracking
 
-- **Bitsliced constant-time AES-256-GCM ([`native/aead/aes256.omg`](../native/aead/aes256.omg), [`ghash.omg`](../native/aead/ghash.omg), [`aes256_gcm.omg`](../native/aead/aes256_gcm.omg), [`aes256_gcm_session.omg`](../native/aead/aes256_gcm_session.omg)):**
-  Implements the FIPS 197 AES-256 S-box via Boyar–Peralta tower-field arithmetic
-  over $\text{GF}(2^8)$ across 8 bit-planes (zero S-box lookup tables) and
-  branchless table-free GHASH multiplication over $\text{GF}(2^{128})$,
-  proving GCTR counter-overflow impossibility (`MAX_GCTR_BYTES = 2^36 - 32`),
-  16-byte constant-time tag comparison, linear `AccessPlan` nonce-safe
+- **4-block parallel bitsliced AES-256-GCM ([`native/aead/aes256.omg`](../native/aead/aes256.omg), [`ghash.omg`](../native/aead/ghash.omg), [`aes256_gcm.omg`](../native/aead/aes256_gcm.omg), [`aes256_gcm_session.omg`](../native/aead/aes256_gcm_session.omg)):**
+  Implements FIPS 197 AES-256 staying in 8 `u64` bit-planes across all 14
+  rounds (4 blocks / 64 bytes per call) using the Boyar–Peralta 115-gate S-box
+  over $\text{GF}(2^8)$, bitsliced `shift_rows64` and `mix_columns64`, a
+  self-inverse 8×8 SWAR bit-matrix transpose (`transpose8x8`), and pre-packed
+  broadcast round keys (`RoundKeys64`), paired with branchless table-free
+  GHASH over $\text{GF}(2^{128})$. Proves 4-block and tail GCTR
+  counter-overflow impossibility (`MAX_GCTR_BYTES = 2^36 - 32`), 16-byte
+  constant-time tag comparison, linear `AccessPlan` nonce-safe
   `Sender<'storage>` lifecycle, and total plaintext/key zeroization. Every
-  AES-256 and GHASH core routine compiles with zero conditional branches and
-  zero divisions on both `linux_x86_64` and `linux_arm64`. Algebraic S-box and
-  GCM equivalence against FIPS 197 / NIST SP 800-38D is checked by test vectors
-  and 131 bidirectional OpenSSL 3 differential tests.
-- **Checked SIMD ChaCha20 ([`native/aead/chacha20_simd.omg`](../native/aead/chacha20_simd.omg)):**
+  straight-line AES-256 and GHASH primitive compiles with zero conditional
+  branches, zero register-indexed loads, and zero divisions on both
+  `linux_x86_64` and `linux_arm64`. Algebraic S-box and GCM equivalence
+  against FIPS 197 / NIST SP 800-38D is checked by exhaustive 256-byte S-box
+  checks, official test vectors, and 131 bidirectional OpenSSL 3 differential
+  tests.
+- **Checked, proved SIMD ChaCha20 ([`native/aead/chacha20_simd.omg`](../native/aead/chacha20_simd.omg)):**
   Uses Omega's checked `asm machine` 4-lane vector operations (`vpaddd`,
   `vpxor_u32x4`, `vpor_u32x4`, `vpslld`, `vpsrld`, `vpshufd`, `vstore_le_u32x4`)
   with `reaches none` and zero `Unsafe`, lowering to SSE2 on `linux_x86_64`,
   NEON on `linux_arm64`, and catalog semantics in Psi, and emitting zero
   conditional branches, zero divisions, and zero register-indexed memory
-  accesses on both targets. Because checked vector `asm machine` ops do not
-  yet supply per-lane scalar postconditions, agreement with portable
-  `chacha20::block` and RFC 8439 §2.3.2 is verified in `tests/native_aead` and
-  pinned by the shared benchmark checksum `6419318`.
+  accesses on both targets. Every vector primitive, 4-lane rotation,
+  quarter-round half-step (`simd_quarter_half_16_12`, `simd_quarter_half_8_7`),
+  diagonal alignment (`align_diagonals`, `unalign_diagonals`),
+  `add_initial_simd`, and 16-byte little-endian store carries formally proved
+  per-lane `ensures` contracts ([Omega #30696](https://github.com/CathedralOS/Omega/issues/30696) /
+  [PR #30714](https://github.com/CathedralOS/Omega/pull/30714)). `block_simd` is
+  wired directly into `chacha20::xor_blocks` and `chacha20_poly1305` while
+  retaining portable `chacha20::block` for differential and benchmark checks
+  (shared checksum `6419318`).
 - **Automated disassembly gate ([`tools/constant_time/`](../tools/constant_time/)):**
   `make verify-constant-time` (run inside `make qualify` and CI) builds the
   pure-Omega ELF64/x86-64/ARM64 decoder with `--every-validator` on both
@@ -309,10 +319,11 @@ encoding is statically proved canonical without runtime range branches or
   10 native crypto executables (`comparison`, `native_aead`, `curve25519`,
   `pq`, and `native_vectors` on both `linux_x86_64` and `linux_arm64`) for
   zero whole-binary `div`/`idiv`/`udiv`/`sdiv` while enforcing tight per-symbol
-  branch and register-indexed memory budgets across 70 secret and core policy
-  entries (72 compiled symbols) — including 100% of ML-KEM-768 and ML-DSA-65
+  branch and register-indexed memory budgets across 74 secret and core policy
+  entries (76 compiled symbols) — including all 12 4-block bitsliced AES-256
+  routines, `chacha20_simd::block_simd`, 100% of ML-KEM-768 and ML-DSA-65
   NTT/INTT/basemul loops (`ml_kem768::block_loop`, `ml_kem768::pair_loop`,
-  `ml_dsa65::block_loop`) plus `wipe.omg::write_cell` and `wipe.omg::wipe`.
+  `ml_dsa65::block_loop`), and `wipe.omg::write_cell` / `wipe.omg::wipe`.
 - **Observable erasure boundary ([`native/wipe.omg`](../native/wipe.omg)):**
   All six linear key handle `close` consumers (`aead/session.omg`,
   `aead/aes256_gcm_session.omg`, `curve25519/x25519.omg`,

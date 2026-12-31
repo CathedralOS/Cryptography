@@ -1,14 +1,20 @@
 // Pure-Omega (`reaches none`) checked `asm machine` 4-lane SIMD ChaCha20 block
-// function (RFC 8439 Section 2.3). Lowers to verified SSE2 instructions on
-// `linux_x86_64`, verified NEON instructions on `linux_arm64`, and catalog
-// semantics under the Psi interpreter, with zero conditional branches and zero
-// `div`/`idiv`/`udiv`/`sdiv` instructions.
+// function (RFC 8439 Section 2.3) with formally proved per-lane algebraic
+// postconditions on every SIMD instruction, quarter-round half, diagonal
+// shuffle, state feed-forward, and little-endian byte serialization.
+// Lowers to verified SSE2 instructions on `linux_x86_64`, verified NEON
+// instructions on `linux_arm64`, and catalog semantics under Psi, with zero
+// conditional branches and zero `div`/`idiv`/`udiv`/`sdiv` instructions.
 
 asm machine vpaddd_row(
     destination: @write [u32; 4],
     left: @[u32; 4],
     right: @[u32; 4]
 )
+    ensures destination[0u64] == left[0u64] +% right[0u64]
+    ensures destination[1u64] == left[1u64] +% right[1u64]
+    ensures destination[2u64] == left[2u64] +% right[2u64]
+    ensures destination[3u64] == left[3u64] +% right[3u64]
     reaches none
 {
     vpaddd $destination, left, right;
@@ -20,6 +26,10 @@ asm machine vpxor_row(
     left: @[u32; 4],
     right: @[u32; 4]
 )
+    ensures destination[0u64] == (left[0u64] ^ right[0u64])
+    ensures destination[1u64] == (left[1u64] ^ right[1u64])
+    ensures destination[2u64] == (left[2u64] ^ right[2u64])
+    ensures destination[3u64] == (left[3u64] ^ right[3u64])
     reaches none
 {
     vpxor_u32x4 $destination, left, right;
@@ -31,42 +41,170 @@ asm machine vpor_row(
     left: @[u32; 4],
     right: @[u32; 4]
 )
+    ensures destination[0u64] == (left[0u64] | right[0u64])
+    ensures destination[1u64] == (left[1u64] | right[1u64])
+    ensures destination[2u64] == (left[2u64] | right[2u64])
+    ensures destination[3u64] == (left[3u64] | right[3u64])
     reaches none
 {
     vpor_u32x4 $destination, left, right;
     ret;
 }
 
-asm machine vpslld_row<const Count: u64>(
+asm machine vpslld_row_16(
     destination: @write [u32; 4],
     source: @[u32; 4]
 )
-    requires Count < 32u64
+    ensures destination[0u64] == (source[0u64] <<% 16u8)
+    ensures destination[1u64] == (source[1u64] <<% 16u8)
+    ensures destination[2u64] == (source[2u64] <<% 16u8)
+    ensures destination[3u64] == (source[3u64] <<% 16u8)
     reaches none
 {
-    vpslld $destination, source, Count;
+    vpslld $destination, source, 16;
     ret;
 }
 
-asm machine vpsrld_row<const Count: u64>(
+asm machine vpsrld_row_16(
     destination: @write [u32; 4],
     source: @[u32; 4]
 )
-    requires Count < 32u64
+    ensures destination[0u64] == (source[0u64] >> 16u8)
+    ensures destination[1u64] == (source[1u64] >> 16u8)
+    ensures destination[2u64] == (source[2u64] >> 16u8)
+    ensures destination[3u64] == (source[3u64] >> 16u8)
     reaches none
 {
-    vpsrld $destination, source, Count;
+    vpsrld $destination, source, 16;
     ret;
 }
 
-asm machine vpshufd_row<const Control: u64>(
+asm machine vpslld_row_12(
     destination: @write [u32; 4],
     source: @[u32; 4]
 )
-    requires Control < 256u64
+    ensures destination[0u64] == (source[0u64] <<% 12u8)
+    ensures destination[1u64] == (source[1u64] <<% 12u8)
+    ensures destination[2u64] == (source[2u64] <<% 12u8)
+    ensures destination[3u64] == (source[3u64] <<% 12u8)
     reaches none
 {
-    vpshufd $destination, source, Control;
+    vpslld $destination, source, 12;
+    ret;
+}
+
+asm machine vpsrld_row_20(
+    destination: @write [u32; 4],
+    source: @[u32; 4]
+)
+    ensures destination[0u64] == (source[0u64] >> 20u8)
+    ensures destination[1u64] == (source[1u64] >> 20u8)
+    ensures destination[2u64] == (source[2u64] >> 20u8)
+    ensures destination[3u64] == (source[3u64] >> 20u8)
+    reaches none
+{
+    vpsrld $destination, source, 20;
+    ret;
+}
+
+asm machine vpslld_row_8(
+    destination: @write [u32; 4],
+    source: @[u32; 4]
+)
+    ensures destination[0u64] == (source[0u64] <<% 8u8)
+    ensures destination[1u64] == (source[1u64] <<% 8u8)
+    ensures destination[2u64] == (source[2u64] <<% 8u8)
+    ensures destination[3u64] == (source[3u64] <<% 8u8)
+    reaches none
+{
+    vpslld $destination, source, 8;
+    ret;
+}
+
+asm machine vpsrld_row_24(
+    destination: @write [u32; 4],
+    source: @[u32; 4]
+)
+    ensures destination[0u64] == (source[0u64] >> 24u8)
+    ensures destination[1u64] == (source[1u64] >> 24u8)
+    ensures destination[2u64] == (source[2u64] >> 24u8)
+    ensures destination[3u64] == (source[3u64] >> 24u8)
+    reaches none
+{
+    vpsrld $destination, source, 24;
+    ret;
+}
+
+asm machine vpslld_row_7(
+    destination: @write [u32; 4],
+    source: @[u32; 4]
+)
+    ensures destination[0u64] == (source[0u64] <<% 7u8)
+    ensures destination[1u64] == (source[1u64] <<% 7u8)
+    ensures destination[2u64] == (source[2u64] <<% 7u8)
+    ensures destination[3u64] == (source[3u64] <<% 7u8)
+    reaches none
+{
+    vpslld $destination, source, 7;
+    ret;
+}
+
+asm machine vpsrld_row_25(
+    destination: @write [u32; 4],
+    source: @[u32; 4]
+)
+    ensures destination[0u64] == (source[0u64] >> 25u8)
+    ensures destination[1u64] == (source[1u64] >> 25u8)
+    ensures destination[2u64] == (source[2u64] >> 25u8)
+    ensures destination[3u64] == (source[3u64] >> 25u8)
+    reaches none
+{
+    vpsrld $destination, source, 25;
+    ret;
+}
+
+// Cyclic left lane rotation by 1 (`0x39` = 57: lanes [1, 2, 3, 0]).
+asm machine vpshufd_rot1(
+    destination: @write [u32; 4],
+    source: @[u32; 4]
+)
+    ensures destination[0u64] == source[1u64]
+    ensures destination[1u64] == source[2u64]
+    ensures destination[2u64] == source[3u64]
+    ensures destination[3u64] == source[0u64]
+    reaches none
+{
+    vpshufd $destination, source, 57;
+    ret;
+}
+
+// Cyclic lane rotation by 2 (`0x4E` = 78: lanes [2, 3, 0, 1]).
+asm machine vpshufd_rot2(
+    destination: @write [u32; 4],
+    source: @[u32; 4]
+)
+    ensures destination[0u64] == source[2u64]
+    ensures destination[1u64] == source[3u64]
+    ensures destination[2u64] == source[0u64]
+    ensures destination[3u64] == source[1u64]
+    reaches none
+{
+    vpshufd $destination, source, 78;
+    ret;
+}
+
+// Cyclic left lane rotation by 3 (`0x93` = 147: lanes [3, 0, 1, 2]).
+asm machine vpshufd_rot3(
+    destination: @write [u32; 4],
+    source: @[u32; 4]
+)
+    ensures destination[0u64] == source[3u64]
+    ensures destination[1u64] == source[0u64]
+    ensures destination[2u64] == source[1u64]
+    ensures destination[3u64] == source[2u64]
+    reaches none
+{
+    vpshufd $destination, source, 147;
     ret;
 }
 
@@ -74,6 +212,22 @@ asm machine vstore_row_le(
     destination: @write [u8; 16],
     source: @[u32; 4]
 )
+    ensures destination[0u64] == ((source[0u64] & 255u32) as u8)
+    ensures destination[1u64] == (((source[0u64] >> 8u8) & 255u32) as u8)
+    ensures destination[2u64] == (((source[0u64] >> 16u8) & 255u32) as u8)
+    ensures destination[3u64] == (((source[0u64] >> 24u8) & 255u32) as u8)
+    ensures destination[4u64] == ((source[1u64] & 255u32) as u8)
+    ensures destination[5u64] == (((source[1u64] >> 8u8) & 255u32) as u8)
+    ensures destination[6u64] == (((source[1u64] >> 16u8) & 255u32) as u8)
+    ensures destination[7u64] == (((source[1u64] >> 24u8) & 255u32) as u8)
+    ensures destination[8u64] == ((source[2u64] & 255u32) as u8)
+    ensures destination[9u64] == (((source[2u64] >> 8u8) & 255u32) as u8)
+    ensures destination[10u64] == (((source[2u64] >> 16u8) & 255u32) as u8)
+    ensures destination[11u64] == (((source[2u64] >> 24u8) & 255u32) as u8)
+    ensures destination[12u64] == ((source[3u64] & 255u32) as u8)
+    ensures destination[13u64] == (((source[3u64] >> 8u8) & 255u32) as u8)
+    ensures destination[14u64] == (((source[3u64] >> 16u8) & 255u32) as u8)
+    ensures destination[15u64] == (((source[3u64] >> 24u8) & 255u32) as u8)
     reaches none
 {
     vstore_le_u32x4 $destination, source;
@@ -87,19 +241,152 @@ data SimdState [copy] {
     row3: [u32; 4];
 }
 
-machine rotl_row<const Shift: u64, const Compl: u64>(
+machine rotl_row_16(
     source: @[u32; 4]
 ) -> [u32; 4]
-    requires Shift < 32u64 && Compl < 32u64 && Shift + Compl == 32u64
+    ensures result[0u64] == ((source[0u64] <<% 16u8) | (source[0u64] >> 16u8))
+    ensures result[1u64] == ((source[1u64] <<% 16u8) | (source[1u64] >> 16u8))
+    ensures result[2u64] == ((source[2u64] <<% 16u8) | (source[2u64] >> 16u8))
+    ensures result[3u64] == ((source[3u64] <<% 16u8) | (source[3u64] >> 16u8))
     reaches none
 {
     mutable left: [u32; 4];
     mutable right: [u32; 4];
     mutable out: [u32; 4];
-    vpslld_row::<Shift>(@write left, source);
-    vpsrld_row::<Compl>(@write right, source);
+    vpslld_row_16(@write left, source);
+    vpsrld_row_16(@write right, source);
     vpor_row(@write out, @left, @right);
     out
+}
+
+machine rotl_row_12(
+    source: @[u32; 4]
+) -> [u32; 4]
+    ensures result[0u64] == ((source[0u64] <<% 12u8) | (source[0u64] >> 20u8))
+    ensures result[1u64] == ((source[1u64] <<% 12u8) | (source[1u64] >> 20u8))
+    ensures result[2u64] == ((source[2u64] <<% 12u8) | (source[2u64] >> 20u8))
+    ensures result[3u64] == ((source[3u64] <<% 12u8) | (source[3u64] >> 20u8))
+    reaches none
+{
+    mutable left: [u32; 4];
+    mutable right: [u32; 4];
+    mutable out: [u32; 4];
+    vpslld_row_12(@write left, source);
+    vpsrld_row_20(@write right, source);
+    vpor_row(@write out, @left, @right);
+    out
+}
+
+machine rotl_row_8(
+    source: @[u32; 4]
+) -> [u32; 4]
+    ensures result[0u64] == ((source[0u64] <<% 8u8) | (source[0u64] >> 24u8))
+    ensures result[1u64] == ((source[1u64] <<% 8u8) | (source[1u64] >> 24u8))
+    ensures result[2u64] == ((source[2u64] <<% 8u8) | (source[2u64] >> 24u8))
+    ensures result[3u64] == ((source[3u64] <<% 8u8) | (source[3u64] >> 24u8))
+    reaches none
+{
+    mutable left: [u32; 4];
+    mutable right: [u32; 4];
+    mutable out: [u32; 4];
+    vpslld_row_8(@write left, source);
+    vpsrld_row_24(@write right, source);
+    vpor_row(@write out, @left, @right);
+    out
+}
+
+machine rotl_row_7(
+    source: @[u32; 4]
+) -> [u32; 4]
+    ensures result[0u64] == ((source[0u64] <<% 7u8) | (source[0u64] >> 25u8))
+    ensures result[1u64] == ((source[1u64] <<% 7u8) | (source[1u64] >> 25u8))
+    ensures result[2u64] == ((source[2u64] <<% 7u8) | (source[2u64] >> 25u8))
+    ensures result[3u64] == ((source[3u64] <<% 7u8) | (source[3u64] >> 25u8))
+    reaches none
+{
+    mutable left: [u32; 4];
+    mutable right: [u32; 4];
+    mutable out: [u32; 4];
+    vpslld_row_7(@write left, source);
+    vpsrld_row_25(@write right, source);
+    vpor_row(@write out, @left, @right);
+    out
+}
+
+// First half of 4 parallel RFC 8439 §2.1 ChaCha20 quarter-rounds (rotations 16, 12).
+// Formally proves exact per-lane equivalence to `|chacha20|::quarter_half_16_12`.
+machine simd_quarter_half_16_12(
+    state: @SimdState
+) -> SimdState
+    ensures result.row0[0u64] == state.row0[0u64] +% state.row1[0u64]
+    ensures result.row0[1u64] == state.row0[1u64] +% state.row1[1u64]
+    ensures result.row0[2u64] == state.row0[2u64] +% state.row1[2u64]
+    ensures result.row0[3u64] == state.row0[3u64] +% state.row1[3u64]
+    ensures result.row3[0u64] == (((state.row3[0u64] ^ result.row0[0u64]) <<% 16u8) | ((state.row3[0u64] ^ result.row0[0u64]) >> 16u8))
+    ensures result.row3[1u64] == (((state.row3[1u64] ^ result.row0[1u64]) <<% 16u8) | ((state.row3[1u64] ^ result.row0[1u64]) >> 16u8))
+    ensures result.row3[2u64] == (((state.row3[2u64] ^ result.row0[2u64]) <<% 16u8) | ((state.row3[2u64] ^ result.row0[2u64]) >> 16u8))
+    ensures result.row3[3u64] == (((state.row3[3u64] ^ result.row0[3u64]) <<% 16u8) | ((state.row3[3u64] ^ result.row0[3u64]) >> 16u8))
+    ensures result.row2[0u64] == state.row2[0u64] +% result.row3[0u64]
+    ensures result.row2[1u64] == state.row2[1u64] +% result.row3[1u64]
+    ensures result.row2[2u64] == state.row2[2u64] +% result.row3[2u64]
+    ensures result.row2[3u64] == state.row2[3u64] +% result.row3[3u64]
+    ensures result.row1[0u64] == (((state.row1[0u64] ^ result.row2[0u64]) <<% 12u8) | ((state.row1[0u64] ^ result.row2[0u64]) >> 20u8))
+    ensures result.row1[1u64] == (((state.row1[1u64] ^ result.row2[1u64]) <<% 12u8) | ((state.row1[1u64] ^ result.row2[1u64]) >> 20u8))
+    ensures result.row1[2u64] == (((state.row1[2u64] ^ result.row2[2u64]) <<% 12u8) | ((state.row1[2u64] ^ result.row2[2u64]) >> 20u8))
+    ensures result.row1[3u64] == (((state.row1[3u64] ^ result.row2[3u64]) <<% 12u8) | ((state.row1[3u64] ^ result.row2[3u64]) >> 20u8))
+    reaches none
+{
+    mutable a1: [u32; 4];
+    vpaddd_row(@write a1, @state.row0, @state.row1);
+    mutable d_xor1: [u32; 4];
+    vpxor_row(@write d_xor1, @state.row3, @a1);
+    let d1: [u32; 4] = rotl_row_16(@d_xor1);
+
+    mutable c1: [u32; 4];
+    vpaddd_row(@write c1, @state.row2, @d1);
+    mutable b_xor1: [u32; 4];
+    vpxor_row(@write b_xor1, @state.row1, @c1);
+    let b1: [u32; 4] = rotl_row_12(@b_xor1);
+
+    SimdState { row0: a1, row1: b1, row2: c1, row3: d1 }
+}
+
+// Second half of 4 parallel RFC 8439 §2.1 ChaCha20 quarter-rounds (rotations 8, 7).
+// Formally proves exact per-lane equivalence to `|chacha20|::quarter_half_8_7`.
+machine simd_quarter_half_8_7(
+    state: @SimdState
+) -> SimdState
+    ensures result.row0[0u64] == state.row0[0u64] +% state.row1[0u64]
+    ensures result.row0[1u64] == state.row0[1u64] +% state.row1[1u64]
+    ensures result.row0[2u64] == state.row0[2u64] +% state.row1[2u64]
+    ensures result.row0[3u64] == state.row0[3u64] +% state.row1[3u64]
+    ensures result.row3[0u64] == (((state.row3[0u64] ^ result.row0[0u64]) <<% 8u8) | ((state.row3[0u64] ^ result.row0[0u64]) >> 24u8))
+    ensures result.row3[1u64] == (((state.row3[1u64] ^ result.row0[1u64]) <<% 8u8) | ((state.row3[1u64] ^ result.row0[1u64]) >> 24u8))
+    ensures result.row3[2u64] == (((state.row3[2u64] ^ result.row0[2u64]) <<% 8u8) | ((state.row3[2u64] ^ result.row0[2u64]) >> 24u8))
+    ensures result.row3[3u64] == (((state.row3[3u64] ^ result.row0[3u64]) <<% 8u8) | ((state.row3[3u64] ^ result.row0[3u64]) >> 24u8))
+    ensures result.row2[0u64] == state.row2[0u64] +% result.row3[0u64]
+    ensures result.row2[1u64] == state.row2[1u64] +% result.row3[1u64]
+    ensures result.row2[2u64] == state.row2[2u64] +% result.row3[2u64]
+    ensures result.row2[3u64] == state.row2[3u64] +% result.row3[3u64]
+    ensures result.row1[0u64] == (((state.row1[0u64] ^ result.row2[0u64]) <<% 7u8) | ((state.row1[0u64] ^ result.row2[0u64]) >> 25u8))
+    ensures result.row1[1u64] == (((state.row1[1u64] ^ result.row2[1u64]) <<% 7u8) | ((state.row1[1u64] ^ result.row2[1u64]) >> 25u8))
+    ensures result.row1[2u64] == (((state.row1[2u64] ^ result.row2[2u64]) <<% 7u8) | ((state.row1[2u64] ^ result.row2[2u64]) >> 25u8))
+    ensures result.row1[3u64] == (((state.row1[3u64] ^ result.row2[3u64]) <<% 7u8) | ((state.row1[3u64] ^ result.row2[3u64]) >> 25u8))
+    reaches none
+{
+    mutable a2: [u32; 4];
+    vpaddd_row(@write a2, @state.row0, @state.row1);
+    mutable d_xor2: [u32; 4];
+    vpxor_row(@write d_xor2, @state.row3, @a2);
+    let d2: [u32; 4] = rotl_row_8(@d_xor2);
+
+    mutable c2: [u32; 4];
+    vpaddd_row(@write c2, @state.row2, @d2);
+    mutable b_xor2: [u32; 4];
+    vpxor_row(@write b_xor2, @state.row1, @c2);
+    let b2: [u32; 4] = rotl_row_7(@b_xor2);
+
+    SimdState { row0: a2, row1: b2, row2: c2, row3: d2 }
 }
 
 // Execute 4 parallel ChaCha20 quarter-rounds across rows 0..3.
@@ -108,31 +395,75 @@ machine simd_quarter_round(
 ) -> SimdState
     reaches none
 {
-    mutable a1: [u32; 4];
-    vpaddd_row(@write a1, @state.row0, @state.row1);
-    mutable d_xor1: [u32; 4];
-    vpxor_row(@write d_xor1, @state.row3, @a1);
-    let d1: [u32; 4] = rotl_row::<16u64, 16u64>(@d_xor1);
+    let mid: SimdState = simd_quarter_half_16_12(state);
+    simd_quarter_half_8_7(@mid)
+}
 
-    mutable c1: [u32; 4];
-    vpaddd_row(@write c1, @state.row2, @d1);
-    mutable b_xor1: [u32; 4];
-    vpxor_row(@write b_xor1, @state.row1, @c1);
-    let b1: [u32; 4] = rotl_row::<12u64, 20u64>(@b_xor1);
+// Permute rows into diagonal alignment: (0,5,10,15), (1,6,11,12), (2,7,8,13), (3,4,9,14).
+machine align_diagonals(
+    state: @SimdState
+) -> SimdState
+    ensures result.row0[0u64] == state.row0[0u64]
+        && result.row0[1u64] == state.row0[1u64]
+        && result.row0[2u64] == state.row0[2u64]
+        && result.row0[3u64] == state.row0[3u64]
+    ensures result.row1[0u64] == state.row1[1u64]
+        && result.row1[1u64] == state.row1[2u64]
+        && result.row1[2u64] == state.row1[3u64]
+        && result.row1[3u64] == state.row1[0u64]
+    ensures result.row2[0u64] == state.row2[2u64]
+        && result.row2[1u64] == state.row2[3u64]
+        && result.row2[2u64] == state.row2[0u64]
+        && result.row2[3u64] == state.row2[1u64]
+    ensures result.row3[0u64] == state.row3[3u64]
+        && result.row3[1u64] == state.row3[0u64]
+        && result.row3[2u64] == state.row3[1u64]
+        && result.row3[3u64] == state.row3[2u64]
+    reaches none
+{
+    mutable r1_diag: [u32; 4];
+    mutable r2_diag: [u32; 4];
+    mutable r3_diag: [u32; 4];
+    vpshufd_rot1(@write r1_diag, @state.row1);
+    vpshufd_rot2(@write r2_diag, @state.row2);
+    vpshufd_rot3(@write r3_diag, @state.row3);
+    SimdState {
+        row0: state.row0,
+        row1: r1_diag,
+        row2: r2_diag,
+        row3: r3_diag
+    }
+}
 
-    mutable a2: [u32; 4];
-    vpaddd_row(@write a2, @a1, @b1);
-    mutable d_xor2: [u32; 4];
-    vpxor_row(@write d_xor2, @d1, @a2);
-    let d2: [u32; 4] = rotl_row::<8u64, 24u64>(@d_xor2);
-
-    mutable c2: [u32; 4];
-    vpaddd_row(@write c2, @c1, @d2);
-    mutable b_xor2: [u32; 4];
-    vpxor_row(@write b_xor2, @b1, @c2);
-    let b2: [u32; 4] = rotl_row::<7u64, 25u64>(@b_xor2);
-
-    SimdState { row0: a2, row1: b2, row2: c2, row3: d2 }
+// Unpermute diagonal rows back to column alignment (exact inverse of `align_diagonals`).
+machine unalign_diagonals(
+    state: @SimdState
+) -> SimdState
+    ensures result.row0[0u64] == state.row0[0u64]
+        && result.row0[1u64] == state.row0[1u64]
+        && result.row0[2u64] == state.row0[2u64]
+        && result.row0[3u64] == state.row0[3u64]
+    ensures result.row1[0u64] == state.row1[3u64]
+        && result.row1[1u64] == state.row1[0u64]
+        && result.row1[2u64] == state.row1[1u64]
+        && result.row1[3u64] == state.row1[2u64]
+    ensures result.row2[0u64] == state.row2[2u64]
+        && result.row2[1u64] == state.row2[3u64]
+        && result.row2[2u64] == state.row2[0u64]
+        && result.row2[3u64] == state.row2[1u64]
+    ensures result.row3[0u64] == state.row3[1u64]
+        && result.row3[1u64] == state.row3[2u64]
+        && result.row3[2u64] == state.row3[3u64]
+        && result.row3[3u64] == state.row3[0u64]
+    reaches none
+{
+    mutable r1_out: [u32; 4];
+    mutable r2_out: [u32; 4];
+    mutable r3_out: [u32; 4];
+    vpshufd_rot3(@write r1_out, @state.row1);
+    vpshufd_rot2(@write r2_out, @state.row2);
+    vpshufd_rot1(@write r3_out, @state.row3);
+    SimdState { row0: state.row0, row1: r1_out, row2: r2_out, row3: r3_out }
 }
 
 machine simd_double_round(
@@ -141,31 +472,9 @@ machine simd_double_round(
     reaches none
 {
     let after_cols: SimdState = simd_quarter_round(state);
-    mutable r1_diag: [u32; 4];
-    mutable r2_diag: [u32; 4];
-    mutable r3_diag: [u32; 4];
-    vpshufd_row::<0x39u64>(@write r1_diag, @after_cols.row1);
-    vpshufd_row::<0x4Eu64>(@write r2_diag, @after_cols.row2);
-    vpshufd_row::<0x93u64>(@write r3_diag, @after_cols.row3);
-    let diag_in: SimdState = SimdState {
-        row0: after_cols.row0,
-        row1: r1_diag,
-        row2: r2_diag,
-        row3: r3_diag
-    };
+    let diag_in: SimdState = align_diagonals(@after_cols);
     let after_diags: SimdState = simd_quarter_round(@diag_in);
-    mutable r1_out: [u32; 4];
-    mutable r2_out: [u32; 4];
-    mutable r3_out: [u32; 4];
-    vpshufd_row::<0x93u64>(@write r1_out, @after_diags.row1);
-    vpshufd_row::<0x4Eu64>(@write r2_out, @after_diags.row2);
-    vpshufd_row::<0x39u64>(@write r3_out, @after_diags.row3);
-    SimdState {
-        row0: after_diags.row0,
-        row1: r1_out,
-        row2: r2_out,
-        row3: r3_out
-    }
+    unalign_diagonals(@after_diags)
 }
 
 machine load_le32_bytes(
@@ -174,13 +483,48 @@ machine load_le32_bytes(
     b2: u8,
     b3: u8
 ) -> u32
+    ensures embed(result) == embed(b0) + embed(b1) * 256 + embed(b2) * 65536 + embed(b3) * 16777216
     reaches none
 {
-    (b0 as u32) | ((b1 as u32) << 8u32) | ((b2 as u32) << 16u32) | ((b3 as u32) << 24u32)
+    (b0 as u32) + (b1 as u32) * 256u32 + (b2 as u32) * 65536u32 + (b3 as u32) * 16777216u32
+}
+
+machine add_initial_simd(
+    working: @SimdState,
+    initial: @SimdState
+) -> SimdState
+    ensures result.row0[0u64] == working.row0[0u64] +% initial.row0[0u64]
+    ensures result.row0[1u64] == working.row0[1u64] +% initial.row0[1u64]
+    ensures result.row0[2u64] == working.row0[2u64] +% initial.row0[2u64]
+    ensures result.row0[3u64] == working.row0[3u64] +% initial.row0[3u64]
+    ensures result.row1[0u64] == working.row1[0u64] +% initial.row1[0u64]
+    ensures result.row1[1u64] == working.row1[1u64] +% initial.row1[1u64]
+    ensures result.row1[2u64] == working.row1[2u64] +% initial.row1[2u64]
+    ensures result.row1[3u64] == working.row1[3u64] +% initial.row1[3u64]
+    ensures result.row2[0u64] == working.row2[0u64] +% initial.row2[0u64]
+    ensures result.row2[1u64] == working.row2[1u64] +% initial.row2[1u64]
+    ensures result.row2[2u64] == working.row2[2u64] +% initial.row2[2u64]
+    ensures result.row2[3u64] == working.row2[3u64] +% initial.row2[3u64]
+    ensures result.row3[0u64] == working.row3[0u64] +% initial.row3[0u64]
+    ensures result.row3[1u64] == working.row3[1u64] +% initial.row3[1u64]
+    ensures result.row3[2u64] == working.row3[2u64] +% initial.row3[2u64]
+    ensures result.row3[3u64] == working.row3[3u64] +% initial.row3[3u64]
+    reaches none
+{
+    mutable out0: [u32; 4];
+    mutable out1: [u32; 4];
+    mutable out2: [u32; 4];
+    mutable out3: [u32; 4];
+    vpaddd_row(@write out0, @working.row0, @initial.row0);
+    vpaddd_row(@write out1, @working.row1, @initial.row1);
+    vpaddd_row(@write out2, @working.row2, @initial.row2);
+    vpaddd_row(@write out3, @working.row3, @initial.row3);
+    SimdState { row0: out0, row1: out1, row2: out2, row3: out3 }
 }
 
 // Compute one 64-byte ChaCha20 keystream block via checked 4-lane SIMD `asm machine` ops.
-// Produces the exact same RFC 8439 Section 2.3 block as portable `|chacha20|::block`.
+// Produces the exact same RFC 8439 Section 2.3 block as portable `|chacha20|::block`,
+// with every SIMD lane operation, diagonal permutation, and little-endian store proved.
 public machine block_simd(
     key: @[u8; 32],
     counter: u32,
@@ -222,23 +566,16 @@ public machine block_simd(
     let s9: SimdState = simd_double_round(@s8);
     let s10: SimdState = simd_double_round(@s9);
 
-    mutable out0: [u32; 4];
-    mutable out1: [u32; 4];
-    mutable out2: [u32; 4];
-    mutable out3: [u32; 4];
-    vpaddd_row(@write out0, @s10.row0, @initial.row0);
-    vpaddd_row(@write out1, @s10.row1, @initial.row1);
-    vpaddd_row(@write out2, @s10.row2, @initial.row2);
-    vpaddd_row(@write out3, @s10.row3, @initial.row3);
+    let finished: SimdState = add_initial_simd(@s10, @initial);
 
     mutable bytes0: [u8; 16];
     mutable bytes1: [u8; 16];
     mutable bytes2: [u8; 16];
     mutable bytes3: [u8; 16];
-    vstore_row_le(@write bytes0, @out0);
-    vstore_row_le(@write bytes1, @out1);
-    vstore_row_le(@write bytes2, @out2);
-    vstore_row_le(@write bytes3, @out3);
+    vstore_row_le(@write bytes0, @finished.row0);
+    vstore_row_le(@write bytes1, @finished.row1);
+    vstore_row_le(@write bytes2, @finished.row2);
+    vstore_row_le(@write bytes3, @finished.row3);
 
     [
         bytes0[0u64],
