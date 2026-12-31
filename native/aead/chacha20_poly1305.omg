@@ -3,6 +3,7 @@
 // arithmetic mod 2^130 - 5, proved 16-byte constant-time tag comparison,
 // and guaranteed plaintext zeroization on authentication failure.
 use aead/chacha20.omg;
+use aead/chacha20_simd.omg;
 use aead/poly1305.omg;
 use mac/comparison.omg;
 use wipe.omg;
@@ -43,14 +44,14 @@ public machine equal16(
 }
 
 // RFC 8439 section 2.6: Poly1305 one-time key is the first 32 bytes of
-// ChaCha20(key, counter = 0, nonce).
+// ChaCha20(key, counter = 0, nonce), computed via proved 4-lane SIMD block_simd.
 machine poly1305_key_gen(
     key: @[u8; 32],
     nonce: @[u8; 12]
 ) -> [u8; 32]
     reaches none
 {
-    let block0: [u8; 64] = |chacha20|::block(key, 0, nonce);
+    let block0: [u8; 64] = |chacha20_simd|::block_simd(key, 0, nonce);
     [
         block0[0],
         block0[1],

@@ -1,5 +1,6 @@
 // RFC 8439 sections 2.1-2.4: pure-Omega ChaCha20 block function and
 // counter-overflow-proved stream XOR.
+use aead/chacha20_simd.omg;
 use {omega}/language/core/proof/foundation.omg as proof;
 
 // RFC 8439 section 2.8 reserves block counter 0 for the Poly1305 one-time key
@@ -415,7 +416,7 @@ machine xor_blocks(
     terminates by input.length - offset
     reaches none
 {
-    let keystream: [u8; 64] = block(key, counter as u32, nonce);
+    let keystream: [u8; 64] = |chacha20_simd|::block_simd(key, counter as u32, nonce);
     let remaining: u64 = input.length - offset;
     transition {
         remaining > 64 -> step_more(key, counter, nonce, @keystream, input, output, offset),
