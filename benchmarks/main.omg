@@ -2,6 +2,14 @@ use {crypto_native}/hash/sha256.omg;
 use {crypto_native}/hash/sha512.omg;
 use {crypto_native}/hash/sha3.omg;
 use {crypto_native}/mac/hmac_sha256.omg as hmac;
+use {crypto_native}/aead/chacha20.omg;
+use {crypto_native}/aead/chacha20_simd.omg;
+use {crypto_native}/aead/chacha20_poly1305.omg as chacha_aead;
+use {crypto_native}/aead/aes256_gcm.omg as aes_aead;
+use {crypto_native}/curve25519/x25519.omg;
+use {crypto_native}/curve25519/ed25519.omg;
+use {crypto_native}/pq/ml_kem768.omg;
+use {crypto_native}/pq/ml_dsa65.omg;
 use {omega}/language/core/collections/slice.omg;
 use {system}/time/time_host.omg;
 use {system}/console/console.omg;
@@ -11,6 +19,23 @@ data Operation [copy] {
     case Sha512;
     case Sha3;
     case Hmac;
+    case ChaCha20Block;
+    case ChaCha20SimdBlock;
+    case ChaCha20Poly1305;
+    case Aes256Gcm;
+    case X25519;
+    case Ed25519Sign;
+    case MlKem768Encap;
+    case MlDsa65Verify;
+}
+
+data BenchFixtures {
+    key32: [u8; 32];
+    peer32: [u8; 32];
+    nonce12: [u8; 12];
+    kem_ek: |ml_kem768|::EncapsulationKey;
+    dsa_pk: |ml_dsa65|::PublicKey;
+    dsa_sig: |ml_dsa65|::Signature;
 }
 
 machine main()
@@ -19,13 +44,62 @@ machine main()
     check_median();
     mutable data: [u8; 65536];
     |slice|::fill_bytes(@mutable data[..], 97);
+    let fixtures: BenchFixtures = build_fixtures(@data[..64]);
     |console|::Console::write_line("algorithm,bytes_per_call,calls,ticks,ticks_per_second,checksum");
-    // Fixed workload checksums from the original x86-64 benchmark. They
-    // detect workload drift independently of clock rate and elapsed time.
-    measure(Operation::Sha256, "sha256", @data, [6418468, 345795, 17411]);
-    measure(Operation::Sha512, "sha512", @data, [5533632, 490802, 15244]);
-    measure(Operation::Sha3, "sha3_256", @data, [5952946, 481020, 18381]);
-    measure(Operation::Hmac, "hmac_sha256", @data, [7046578, 574749, 16546]);
+    // Fixed workload checksums detect workload drift independently of clock
+    // rate and elapsed time, and verify cross-architecture equivalence.
+    measure_hash(Operation::Sha256, "sha256", @data, @fixtures, [6418468, 345795, 17411]);
+    measure_hash(Operation::Sha512, "sha512", @data, @fixtures, [5533632, 490802, 15244]);
+    measure_hash(Operation::Sha3, "sha3_256", @data, @fixtures, [5952946, 481020, 18381]);
+    measure_hash(Operation::Hmac, "hmac_sha256", @data, @fixtures, [7046578, 574749, 16546]);
+    run(Operation::ChaCha20Block, "chacha20_block", @data[..64], @fixtures, 50000, 6419318);
+    run(Operation::ChaCha20SimdBlock, "chacha20_simd_block", @data[..64], @fixtures, 50000, 6419318);
+    run(Operation::ChaCha20Poly1305, "chacha20_poly1305", @data[..1024], @fixtures, 2048, 275836);
+    run(Operation::Aes256Gcm, "aes256_gcm", @data[..1024], @fixtures, 256, 29479);
+    run(Operation::X25519, "x25519", @data[..32], @fixtures, 32, 5257);
+    run(Operation::Ed25519Sign, "ed25519_sign", @data[..64], @fixtures, 32, 5724);
+    run(Operation::MlKem768Encap, "ml_kem768_encap", @data[..32], @fixtures, 32, 4853);
+    run(Operation::MlDsa65Verify, "ml_dsa65_verify", @data[..64], @fixtures, 32, 40);
+}
+
+machine build_fixtures(
+    message64: @[u8]
+) -> BenchFixtures
+    requires message64.length == 64
+    crashes? Trap
+{
+    mutable key32: [u8; 32];
+    |slice|::fill_bytes(@mutable key32[..], 0x42u8);
+    mutable seed_z: [u8; 32];
+    |slice|::fill_bytes(@mutable seed_z[..], 0x5au8);
+    mutable nonce12: [u8; 12];
+    |slice|::fill_bytes(@mutable nonce12[..], 0x11u8);
+    let peer32: [u8; 32] = |x25519|::scalarmult_base(@seed_z);
+
+    mutable kem_dk_buf: [u8; 2400];
+    mutable kem_ek: |ml_kem768|::EncapsulationKey;
+    let kem_dk: |ml_kem768|::DecapsulationKey<'_> = |ml_kem768|::generate(@mutable kem_dk_buf, @key32, @seed_z, @mutable kem_ek);
+    |ml_kem768|::close(move kem_dk);
+
+    mutable dsa_sk_buf: [u8; 4032];
+    mutable dsa_pk: |ml_dsa65|::PublicKey;
+    let dsa_sk: |ml_dsa65|::SigningKey<'_> = |ml_dsa65|::generate(@mutable dsa_sk_buf, @key32, @mutable dsa_pk);
+    let signed: |ml_dsa65|::SignResult = |ml_dsa65|::sign_deterministic(@dsa_sk, message64, "");
+    |ml_dsa65|::close(move dsa_sk);
+
+    transition signed.status in |ml_dsa65|::Status::Success {
+        true -> BenchFixtures {
+                key32: key32,
+                peer32: peer32,
+                nonce12: nonce12,
+                kem_ek: kem_ek,
+                dsa_pk: dsa_pk,
+                dsa_sig: signed.signature
+            },
+        false -> {
+            crash Trap;
+        }
+    }
 }
 
 machine check_median()
@@ -44,23 +118,30 @@ machine check_median()
     }
 }
 
-machine measure(
+machine measure_hash(
     op: Operation,
     name: @[u8],
     data: @[u8; 65536],
+    fixtures: @BenchFixtures,
     expected: [u64; 3]
 )
     crashes? Trap
 {
-    run(op, name, @data[..32], 50000, expected[0]);
-    run(op, name, @data[..1024], 4096, expected[1]);
-    run(op, name, @data[..], 128, expected[2]);
+    run(op, name, @data[..32], fixtures, 50000, expected[0]);
+    run(op, name, @data[..1024], fixtures, 4096, expected[1]);
+    run(op, name, @data[..], fixtures, 128, expected[2]);
+}
+
+data TrialResult [copy] {
+    ticks: u64;
+    checksum: u64;
 }
 
 machine run(
     op: Operation,
     name: @[u8],
     input: @[u8],
+    fixtures: @BenchFixtures,
     calls: u64,
     expected: u64
 )
@@ -68,16 +149,15 @@ machine run(
     crashes? Trap
 {
     let hz: u64 = |time_host|::TimeHost::monotonic_ticks_per_second();
-    let samples: [u64; 5] = [
-        trial(op, input, calls, expected),
-        trial(op, input, calls, expected),
-        trial(op, input, calls, expected),
-        trial(op, input, calls, expected),
-        trial(op, input, calls, expected)
-    ];
+    let r0: TrialResult = trial(op, input, fixtures, calls, expected);
+    let r1: TrialResult = trial(op, input, fixtures, calls, expected);
+    let r2: TrialResult = trial(op, input, fixtures, calls, expected);
+    let r3: TrialResult = trial(op, input, fixtures, calls, expected);
+    let r4: TrialResult = trial(op, input, fixtures, calls, expected);
+    let samples: [u64; 5] = [r0.ticks, r1.ticks, r2.ticks, r3.ticks, r4.ticks];
     let ticks: u64 = median(@samples, 0);
     transition {
-        hz > 0 -> report(name, input.length, calls, ticks, hz, expected),
+        hz > 0 -> report(name, input.length, calls, ticks, hz, r0.checksum),
         _ -> {
             crash Trap;
         }
@@ -87,19 +167,20 @@ machine run(
 machine trial(
     op: Operation,
     input: @[u8],
+    fixtures: @BenchFixtures,
     calls: u64,
     expected: u64
-) -> u64
+) -> TrialResult
     requires input.length >= 32 && input.length <= 65536
-    ensures result > 0
+    ensures result.ticks > 0
     crashes? Trap
 {
-    let warm: u64 = loop_calls(op, input, 8, 0);
+    let warm: u64 = loop_calls(op, input, fixtures, 8, 0);
     let before: u64 = |time_host|::TimeHost::monotonic_ticks();
-    let checksum: u64 = loop_calls(op, input, calls, warm);
+    let checksum: u64 = loop_calls(op, input, fixtures, calls, warm);
     let after: u64 = |time_host|::TimeHost::monotonic_ticks();
     transition {
-        after > before && checksum == expected -> after - before,
+        after > before && checksum == expected -> TrialResult { ticks: after - before, checksum: checksum },
         _ -> {
             crash Trap;
         }
@@ -148,9 +229,110 @@ machine less(
     }
 }
 
+machine eval_chacha_aead(
+    input: @[u8],
+    fixtures: @BenchFixtures,
+    index: u64
+) -> u8
+    requires input.length >= 32 && input.length <= 1024 && index < 32
+    reaches none
+{
+    let key: |chacha_aead|::Key<'_> = |chacha_aead|::Key { bytes: @fixtures.key32 };
+    let nonce: |chacha_aead|::Nonce = |chacha_aead|::Nonce { bytes: fixtures.nonce12 };
+    mutable ct: [u8; 1024];
+    mutable tag: |chacha_aead|::Tag;
+    _ = |chacha_aead|::seal(@key, @nonce, @input[..32], input, @mutable ct[..input.length], @mutable tag);
+    ct[index] ^ tag.bytes[index % 16]
+}
+
+machine eval_aes_gcm(
+    input: @[u8],
+    fixtures: @BenchFixtures,
+    index: u64
+) -> u8
+    requires input.length >= 32 && input.length <= 1024 && index < 32
+    reaches none
+{
+    let key: |aes_aead|::Key<'_> = |aes_aead|::Key { bytes: @fixtures.key32 };
+    let nonce: |aes_aead|::Nonce = |aes_aead|::Nonce { bytes: fixtures.nonce12 };
+    mutable ct: [u8; 1024];
+    mutable tag: |aes_aead|::Tag;
+    _ = |aes_aead|::seal(@key, @nonce, @input[..32], input, @mutable ct[..input.length], @mutable tag);
+    ct[index] ^ tag.bytes[index % 16]
+}
+
+machine eval_op(
+    op: Operation,
+    input: @[u8],
+    fixtures: @BenchFixtures,
+    left: u64,
+    index: u64
+) -> u8
+    requires input.length >= 32 && input.length <= 65536 && index < 32
+    reaches none
+{
+    let byte: u8 = match op {
+        Operation::Sha256 -> |sha256|::hash(input).bytes[index],
+        Operation::Sha512 -> |sha512|::hash(|sha512|::Variant::Sha512, input).bytes[index],
+        Operation::Sha3 -> |sha3|::hash(|sha3|::Variant::Sha3_256, input).bytes[index],
+        Operation::Hmac -> |hmac|::authenticate(@input[..32], input)[index],
+        Operation::ChaCha20Block -> |chacha20|::block(@fixtures.key32, (left % 4294967296) as u32, @fixtures.nonce12)[index],
+        Operation::ChaCha20SimdBlock -> |chacha20_simd|::block_simd(@fixtures.key32, (left % 4294967296) as u32, @fixtures.nonce12)[index],
+        Operation::ChaCha20Poly1305 -> eval_chacha_aead_checked(input, fixtures, index),
+        Operation::Aes256Gcm -> eval_aes_gcm_checked(input, fixtures, index),
+        Operation::X25519 -> |x25519|::scalarmult(@fixtures.key32, @fixtures.peer32)[index],
+        Operation::Ed25519Sign -> |ed25519|::sign_with_seed(@fixtures.key32, input)[index],
+        Operation::MlKem768Encap -> |ml_kem768|::encapsulate_deterministic(@fixtures.kem_ek, @fixtures.key32).shared_secret.bytes[index],
+        Operation::MlDsa65Verify -> eval_ml_dsa_verify(input, fixtures)
+    };
+    byte
+}
+
+machine eval_chacha_aead_checked(
+    input: @[u8],
+    fixtures: @BenchFixtures,
+    index: u64
+) -> u8
+    requires input.length >= 32 && input.length <= 65536 && index < 32
+    reaches none
+{
+    transition input.length <= 1024 {
+        true -> eval_chacha_aead(input, fixtures, index),
+        false -> 0u8
+    }
+}
+
+machine eval_aes_gcm_checked(
+    input: @[u8],
+    fixtures: @BenchFixtures,
+    index: u64
+) -> u8
+    requires input.length >= 32 && input.length <= 65536 && index < 32
+    reaches none
+{
+    transition input.length <= 1024 {
+        true -> eval_aes_gcm(input, fixtures, index),
+        false -> 0u8
+    }
+}
+
+machine eval_ml_dsa_verify(
+    input: @[u8],
+    fixtures: @BenchFixtures
+) -> u8
+    reaches none
+{
+    let ok: bool8 = |ml_dsa65|::verify_pure(@fixtures.dsa_pk, input, "", @fixtures.dsa_sig);
+    transition ok {
+        true -> 1u8,
+        false -> 0u8
+    }
+}
+
 machine loop_calls(
     op: Operation,
     input: @[u8],
+    fixtures: @BenchFixtures,
     left: u64,
     checksum: u64
 ) -> u64
@@ -158,13 +340,14 @@ machine loop_calls(
     terminates by left
 {
     transition {
-        left > 0 -> step(op, input, left, checksum),
+        left > 0 -> step(op, input, fixtures, left, checksum),
         _ -> checksum
     }
 
     machine step(
         op: Operation,
         input: @[u8],
+        fixtures: @BenchFixtures,
         left: u64,
         checksum: u64
     ) -> u64
@@ -172,13 +355,8 @@ machine loop_calls(
         terminates by left
     {
         let index: u64 = left % 32;
-        let byte: u8 = match op {
-            Operation::Sha256 -> |sha256|::hash(input).bytes[index],
-            Operation::Sha512 -> |sha512|::hash(|sha512|::Variant::Sha512, input).bytes[index],
-            Operation::Sha3 -> |sha3|::hash(|sha3|::Variant::Sha3_256, input).bytes[index],
-            Operation::Hmac -> |hmac|::authenticate(@input[..32], input)[index]
-        };
-        loop_calls(op, input, left - 1, checksum +% (byte as u64))
+        let byte: u8 = eval_op(op, input, fixtures, left, index);
+        loop_calls(op, input, fixtures, left - 1, checksum +% (byte as u64))
     }
 }
 
