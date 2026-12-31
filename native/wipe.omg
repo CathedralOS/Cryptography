@@ -1,0 +1,107 @@
+// The External write makes each store observable even after the caller's
+// final read. This covers only the supplied storage on normal return.
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+
+data ByteCell {
+    value: u8;
+}
+domain ByteCell::Observable access WipeAccess;
+data WipeStorage = |layout|::LayoutStorage<ByteCell, ByteLayout>;
+
+ByteLayout satisfies |layout|::Layout<ByteCell> {
+    machine plan(
+        schema: |layout|::Schema,
+        target: |layout|::LayoutTarget
+    ) -> |layout|::LayoutPlan
+        reaches none
+    {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry {
+            key: schema.fields[0].key,
+            representation: |layout|::FieldPlan::At { offset: 0 }
+        };
+        |layout|::LayoutPlan {
+            entries: entries,
+            entry_count: 1,
+            size_fixed: 1,
+            size_is_dynamic: false,
+            align: 1
+        }
+    }
+}
+
+WipeAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(ByteCell::value),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        plan
+    }
+}
+
+machine erase_byte(
+    target: @mutable u8
+)
+    reaches none
+{
+    write_cell(target as @mutable ByteCell);
+}
+
+machine write_cell(
+    cell: @mutable ByteCell
+)
+    reaches none
+{
+    let view: @mutable WipeStorage in ByteCell::Observable = |access|::view_mut::<ByteCell, WipeStorage in ByteCell::Observable>(cell);
+    |layout|::write::<|layout|::Accessor<u8>, u8>(@mutable view.value, 0u8);
+}
+
+public machine wipe(
+    bytes: @mutable [u8]
+)
+    reaches none
+{
+    let length: u64 = bytes.length;
+    wipe_remaining(bytes, length)
+}
+
+machine wipe_remaining(
+    bytes: @mutable [u8],
+    remaining: u64
+)
+    requires remaining <= bytes.length
+    reaches none
+    terminates by remaining
+{
+    transition remaining > 0u64 {
+        false -> {},
+        true -> wipe_last(bytes, remaining)
+    }
+
+    machine wipe_last(
+        bytes: @mutable [u8],
+        remaining: u64
+    )
+        requires remaining > 0u64
+        requires remaining <= bytes.length
+        reaches none
+        terminates by remaining
+    {
+        let index: u64 = remaining - 1u64;
+        erase_byte(@mutable bytes[index]);
+        wipe_remaining(bytes, index)
+    }
+}

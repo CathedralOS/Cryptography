@@ -40,9 +40,13 @@ Their typed APIs distinguish them, but a byte string carries no algorithm ID.
 Treat input lengths and verification outcomes as observable. Tag comparisons
 read every byte and combine differences before deciding. There is no general
 constant-time guarantee across machines, compilers or the interpreter.
-The native implementation may leave key material and intermediate state in
-stack frames, registers or compiler-generated copies. Omega supplies no
-guaranteed erasure here. If a deployment requires secure erasure, hardware
+On normal return, native AEAD sender, X25519, Ed25519, ML-KEM-768 and
+ML-DSA-65 key consumers explicitly [wipe](native/wipe.omg) the caller's
+borrowed key or seed storage. Each zero store is observable under Omega's
+`External` access rules. Stack spills, registers, other copies, crash dumps
+and interrupted cleanup remain outside that guarantee.
+
+If a deployment requires secure erasure, hardware
 key isolation or certified side-channel resistance, use a provider that
 meets those requirements. Do not use production secrets in test programs.
 

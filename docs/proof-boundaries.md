@@ -222,11 +222,17 @@ Branchless single-bit carry extraction (`split26_bit`) uses
 `(word >= 67108864) as u64`, and `ct_select_reduced` bundles all five
 limbs into one record select. On `linux_x86_64`, `chacha20::block`,
 `poly1305::absorb_block`, and `poly1305::finalize` compile with zero
-conditional branches and zero `div`/`idiv` instructions. Because Omega's
-specification does not yet include first-class constant-time secret
-tainting or guaranteed non-elided zeroization in `AccessPlan` retirement,
-zeroization is proved functionally (`clear_array`) and constant-time
-machine code is audited on emitted binaries.
+conditional branches and zero `div`/`idiv` instructions.
+Constant-time behavior still requires auditing emitted binaries.
+
+The five linear key consumers call [wipe](../native/wipe.omg) explicitly
+on their borrowed storage. A checked one-byte representation view gives
+each store [External write semantics](https://github.com/CathedralOS/Omega/blob/main/wiki/spec/resources/access.md)
+even if no subsequent read observes the zero. The existing ordinary
+clear pass separately proves the final byte values. The proof checker
+does not derive that postcondition from the external store. This costs
+an additional pass over the key on close. [Security boundaries](../SECURITY.md)
+describe which copies can remain.
 
 ## Exact Field25519 ($2^{255}-19$) and Ed25519 scalar arithmetic
 
