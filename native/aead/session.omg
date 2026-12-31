@@ -2,6 +2,7 @@
 // AccessPlan prevents forging senders, reading raw key bytes, resetting the
 // nonce counter, abandoning a live sender, or closing it twice.
 use aead/chacha20_poly1305.omg as aead;
+use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
@@ -74,6 +75,8 @@ machine erase_key(
     ensures storage[target] == 0
     reaches none
 {
+    // Preserve the functional zero postcondition separately from store observability.
+    |wipe|::wipe(@mutable storage[..]);
     |aead|::clear_array::<32>(storage, 0, target);
 }
 

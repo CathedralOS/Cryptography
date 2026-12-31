@@ -7,6 +7,7 @@ use curve25519/field.omg as fe;
 use curve25519/scalar.omg as sc;
 use hash/sha512.omg;
 use mac/comparison.omg;
+use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/proof/foundation.omg as proof;
@@ -568,6 +569,8 @@ machine erase_seed(
     ensures storage[target] == 0
     reaches none
 {
+    // Preserve the functional zero postcondition separately from store observability.
+    |wipe|::wipe(@mutable storage[..]);
     clear_seed(storage, 0, target);
 }
 

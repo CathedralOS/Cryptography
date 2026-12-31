@@ -3,6 +3,7 @@
 // nonce counter, abandoning a live sender, or closing it twice.
 use aead/aes256_gcm.omg as gcm;
 use aead/ghash.omg;
+use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
@@ -75,6 +76,8 @@ machine erase_key(
     ensures storage[target] == 0
     reaches none
 {
+    // Preserve the functional zero postcondition separately from store observability.
+    |wipe|::wipe(@mutable storage[..]);
     |gcm|::clear_array::<32>(storage, 0, target);
 }
 

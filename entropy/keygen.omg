@@ -8,6 +8,7 @@ use {crypto_native}/curve25519/ed25519.omg;
 use {crypto_native}/curve25519/x25519.omg;
 use {crypto_native}/pq/ml_dsa65.omg;
 use {crypto_native}/pq/ml_kem768.omg;
+use {crypto_native}/wipe.omg;
 use {system}/random/random.omg;
 
 public data MlKem768EncapOutcome [copy] {
@@ -86,8 +87,8 @@ public machine generate_ed25519_keypair(
 }
 
 // Draw fresh 32-byte (d, z) seeds, run FIPS 203 ML-KEM-768 keygen into
-// `dk_storage` and `ek_out`, and wipe both temporary seeds. Pass `dk_storage`
-// to `|ml_kem768|::import_validated` to bind a linear `DecapsulationKey`.
+// `dk_storage` and `ek_out`, and observably wipe both temporary seeds. Pass
+// `dk_storage` to `|ml_kem768|::import_validated` to bind a linear `DecapsulationKey`.
 public machine generate_ml_kem768_keypair(
     dk_storage: @mutable [u8; 2400],
     ek_out: @mutable |ml_kem768|::EncapsulationKey
@@ -109,15 +110,18 @@ public machine generate_ml_kem768_keypair(
             |ml_kem768|::keygen_internal(@seed_d, @seed_z, @mutable ek_out.bytes, dk_storage);
         },
         false -> {
+            |wipe|::wipe(@mutable dk_storage[..]);
             |csprng|::clear_array::<2400>(dk_storage, 0, 0);
         }
     };
+    |wipe|::wipe(@mutable seed_d[..]);
+    |wipe|::wipe(@mutable seed_z[..]);
     |csprng|::clear_array::<32>(@mutable seed_d, 0, 0);
     |csprng|::clear_array::<32>(@mutable seed_z, 0, 0);
     ok
 }
 
-// Draw a fresh 32-byte message seed `m`, encapsulate to `ek`, and wipe `m`.
+// Draw a fresh 32-byte message seed `m`, encapsulate to `ek`, and observably wipe `m`.
 public machine encapsulate_ml_kem768(
     ek: @|ml_kem768|::EncapsulationKey
 ) -> MlKem768EncapOutcome
@@ -130,12 +134,13 @@ public machine encapsulate_ml_kem768(
         true -> MlKem768EncapOutcome::Ready { result: |ml_kem768|::encapsulate_deterministic(ek, @seed_m) },
         false -> MlKem768EncapOutcome::EntropyUnavailable
     };
+    |wipe|::wipe(@mutable seed_m[..]);
     |csprng|::clear_array::<32>(@mutable seed_m, 0, 0);
     outcome
 }
 
 // Draw a fresh 32-byte seed, run FIPS 204 ML-DSA-65 keygen into `sk_storage`
-// and `pk_out`, and wipe the temporary seed. Pass `sk_storage` to
+// and `pk_out`, and observably wipe the temporary seed. Pass `sk_storage` to
 // `|ml_dsa65|::from_bytes` to bind a linear `SigningKey`.
 public machine generate_ml_dsa65_keypair(
     sk_storage: @mutable [u8; 4032],
@@ -152,14 +157,16 @@ public machine generate_ml_dsa65_keypair(
             |ml_dsa65|::keygen_internal(@seed, @mutable pk_out.bytes, sk_storage);
         },
         false -> {
+            |wipe|::wipe(@mutable sk_storage[..]);
             |csprng|::clear_array::<4032>(sk_storage, 0, 0);
         }
     };
+    |wipe|::wipe(@mutable seed[..]);
     |csprng|::clear_array::<32>(@mutable seed, 0, 0);
     ok
 }
 
-// Draw a fresh 32-byte hedging randomness `rnd`, sign with ML-DSA-65, and wipe `rnd`.
+// Draw a fresh 32-byte hedging randomness `rnd`, sign with ML-DSA-65, and observably wipe `rnd`.
 public machine sign_ml_dsa65_hedged<'s>(
     key: @|ml_dsa65|::SigningKey<'s>,
     message: @[u8],
@@ -174,6 +181,7 @@ public machine sign_ml_dsa65_hedged<'s>(
         true -> MlDsa65SignOutcome::Ready { result: |ml_dsa65|::sign_hedged(key, message, context, @rnd) },
         false -> MlDsa65SignOutcome::EntropyUnavailable
     };
+    |wipe|::wipe(@mutable rnd[..]);
     |csprng|::clear_array::<32>(@mutable rnd, 0, 0);
     outcome
 }

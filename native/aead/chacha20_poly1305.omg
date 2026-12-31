@@ -5,6 +5,7 @@
 use aead/chacha20.omg;
 use aead/poly1305.omg;
 use mac/comparison.omg;
+use wipe.omg;
 
 public const KEY_BYTES: u64 = 32;
 public const NONCE_BYTES: u64 = 12;
@@ -122,9 +123,10 @@ public machine seal<'s>(
     ) -> Status
         requires plaintext.length in |chacha20|::EncryptLength && ciphertext.length == plaintext.length
     {
-        let otk: [u8; 32] = poly1305_key_gen(key.bytes, @nonce.bytes);
+        mutable otk: [u8; 32] = poly1305_key_gen(key.bytes, @nonce.bytes);
         |chacha20|::xor_stream(key.bytes, 1, @nonce.bytes, plaintext, ciphertext);
         let computed: [u8; 16] = |poly1305|::aead_tag(@otk, aad, @ciphertext[..]);
+        |wipe|::wipe(@mutable otk[..]);
         $tag = Tag { bytes: computed };
         Status::Success
     }
@@ -152,6 +154,7 @@ public machine open<'s>(
     machine invalid_open(
         plaintext: @mutable [u8]
     ) -> Status {
+        |wipe|::wipe(plaintext);
         clear_slice(plaintext, 0);
         Status::InvalidInput
     }
@@ -166,8 +169,9 @@ public machine open<'s>(
     ) -> Status
         requires ciphertext.length in |chacha20|::EncryptLength && plaintext.length == ciphertext.length
     {
-        let otk: [u8; 32] = poly1305_key_gen(key.bytes, @nonce.bytes);
+        mutable otk: [u8; 32] = poly1305_key_gen(key.bytes, @nonce.bytes);
         let expected: [u8; 16] = |poly1305|::aead_tag(@otk, aad, ciphertext);
+        |wipe|::wipe(@mutable otk[..]);
         let ok: bool8 = equal16(@expected, @tag.bytes);
         transition ok {
             true -> decrypt_authenticated(key, nonce, ciphertext, plaintext),
@@ -190,6 +194,7 @@ public machine open<'s>(
     machine reject_and_clear(
         plaintext: @mutable [u8]
     ) -> Status {
+        |wipe|::wipe(plaintext);
         clear_slice(plaintext, 0);
         Status::Rejected
     }
@@ -238,8 +243,9 @@ machine open_record_witnessed<'s>(
         requires ciphertext.length <= 4096 && target < 4096
         ensures (result in Status::Success) || plaintext[target] == 0
     {
-        let otk: [u8; 32] = poly1305_key_gen(key.bytes, @nonce.bytes);
+        mutable otk: [u8; 32] = poly1305_key_gen(key.bytes, @nonce.bytes);
         let expected: [u8; 16] = |poly1305|::aead_tag(@otk, aad, ciphertext);
+        |wipe|::wipe(@mutable otk[..]);
         let ok: bool8 = equal16(@expected, @tag.bytes);
         transition ok {
             true -> decrypt_record(key, nonce, ciphertext, plaintext),

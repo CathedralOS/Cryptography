@@ -586,7 +586,6 @@ machine decode_primary_op(
         false -> imm_w
     };
 
-    let is_alu_modrm: bool8 = (op <= 0x3Bu8) && ((op & 7u8) <= 3u8);
     let is_alu_imm8: bool8 = ((op <= 0x3Cu8) && ((op & 7u8) == 4u8)) || op == 0xA8u8 || op == 0x6Au8 || op == 0xEBu8;
     let is_alu_immw: bool8 = ((op <= 0x3Du8) && ((op & 7u8) == 5u8)) || op == 0xA9u8 || op == 0x68u8;
     let is_zero_op: bool8 = (op >= 0x50u8 && op <= 0x5Fu8) || (op >= 0x90u8 && op <= 0x99u8) || (op >= 0x9Cu8 && op <= 0x9Fu8) || (op >= 0xA4u8 && op <= 0xA7u8)
@@ -594,10 +593,6 @@ machine decode_primary_op(
     let is_jcc8: bool8 = (op >= 0x70u8 && op <= 0x7Fu8) || op == 0xE3u8;
     let is_mov_imm8: bool8 = op >= 0xB0u8 && op <= 0xB7u8;
     let is_mov_imm_reg: bool8 = op >= 0xB8u8 && op <= 0xBFu8;
-    let is_plain_modrm: bool8 = op == 0x63u8 || (op >= 0x84u8 && op <= 0x8Bu8) || op == 0x8Du8 || (op >= 0xD0u8 && op <= 0xD3u8) || op == 0xFEu8
-        || op == 0xFFu8;
-    let is_modrm_imm8: bool8 = op == 0x6Bu8 || op == 0x80u8 || op == 0x83u8 || op == 0xC0u8 || op == 0xC1u8 || op == 0xC6u8;
-    let is_modrm_immw: bool8 = op == 0x69u8 || op == 0x81u8 || op == 0xC7u8;
 
     let jtag: u8 = match op {
         0x77u8 -> 3u8,
@@ -605,21 +600,6 @@ machine decode_primary_op(
         0x76u8 -> 8u8,
         0x73u8 -> 10u8,
         _ -> 0u8
-    };
-    let cmp_tag: u8 = match op == 0x39u8 || op == 0x3Bu8 {
-        true -> 2u8,
-        false -> 0u8
-    };
-    let plain_tag: u8 = match op {
-        0x8Bu8 -> 4u8,
-        0x89u8 -> 5u8,
-        0x88u8 -> 12u8,
-        0xFFu8 -> 13u8,
-        _ -> 0u8
-    };
-    let imm8_tag: u8 = match op == 0x83u8 {
-        true -> 6u8,
-        false -> 0u8
     };
 
     transition {
@@ -678,6 +658,43 @@ machine decode_primary_op(
                 memcpy_tag: 0u8
             },
         is_mov_imm_reg -> decode_mov_imm_reg(code, after, mov_imm),
+        _ -> decode_primary_modrm(code, op_pos, op, after, imm_w, rex_x)
+    }
+}
+
+machine decode_primary_modrm(
+    code: @[u8],
+    op_pos: u64,
+    op: u8,
+    after: u64,
+    imm_w: u64,
+    rex_x: bool8
+) -> DecodedInsn
+    requires op_pos < code.length && after == op_pos + 1u64
+    ensures !result.ok || (result.next_pos > op_pos && result.next_pos <= code.length)
+    reaches none
+{
+    let is_alu_modrm: bool8 = (op <= 0x3Bu8) && ((op & 7u8) <= 3u8);
+    let is_plain_modrm: bool8 = op == 0x63u8 || (op >= 0x84u8 && op <= 0x8Bu8) || op == 0x8Du8 || (op >= 0xD0u8 && op <= 0xD3u8) || op == 0xFEu8
+        || op == 0xFFu8;
+    let is_modrm_imm8: bool8 = op == 0x6Bu8 || op == 0x80u8 || op == 0x83u8 || op == 0xC0u8 || op == 0xC1u8 || op == 0xC6u8;
+    let is_modrm_immw: bool8 = op == 0x69u8 || op == 0x81u8 || op == 0xC7u8;
+    let cmp_tag: u8 = match op == 0x39u8 || op == 0x3Bu8 {
+        true -> 2u8,
+        false -> 0u8
+    };
+    let plain_tag: u8 = match op {
+        0x8Bu8 -> 4u8,
+        0x89u8 -> 5u8,
+        0x88u8 -> 12u8,
+        0xFFu8 -> 13u8,
+        _ -> 0u8
+    };
+    let imm8_tag: u8 = match op == 0x83u8 {
+        true -> 6u8,
+        false -> 0u8
+    };
+    transition {
         is_alu_modrm -> finish_modrm(code, after, rex_x, 0u64, false, false, cmp_tag),
         is_plain_modrm -> finish_modrm(code, after, rex_x, 0u64, op == 0x8Du8, false, plain_tag),
         is_modrm_imm8 -> finish_modrm(code, after, rex_x, 1u64, false, false, imm8_tag),
