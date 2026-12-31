@@ -32,11 +32,13 @@ proof search.
 | [Poly1305](../native/aead/poly1305.omg) | Proves RFC 8439 `r` clamping and 5×26-bit limb unpacking, exact schoolbook convolution modulo $2^{130}-5$, overflow-free `u64` limb bounds across `carry_reduce`, `normalize`, and branchless `canonicalize` via an exact two-half (52-bit / 78-bit) integer telescope, canonical output range `0 <= eval < 2^130 - 5`, branchless `split26_bit` / `ct_select_reduced`, and 16-byte AEAD length encoding. |
 | [Native ChaCha20-Poly1305](../native/aead/chacha20_poly1305.omg) and [linear session](../native/aead/session.omg) | Pure `reaches none` RFC 8439 §2.8 AEAD with proved 16-byte XOR/OR tag comparison (`equal16`), proved total zeroization on `open_record_witnessed` / `session::open_witnessed` failure (`plaintext[target] == 0` for any `target < 4096`), `AccessPlan`-enforced linear `Sender<'storage>` (issuance, reads, writes, consumption), strictly monotonic counter reservation (`sender.next == old(sender.next) + 1`), proved 96-bit `record_nonce`, and proved 32-byte key zeroization on `close`. |
 | [ChaCha20 SIMD](../native/aead/chacha20_simd.omg) | Checked 4-lane `asm machine` ChaCha20 block (`vpaddd`, `vpxor_u32x4`, `vpor_u32x4`, `vpslld`, `vpsrld`, `vpshufd`, `vstore_le_u32x4`), `reaches none`, zero `Unsafe`, lowering to SSE2 on x86-64, NEON on ARM64, and catalog semantics in Psi with zero conditional branches, zero divisions, and zero register-indexed memory accesses. |
+| [Native AES-256-GCM](../native/aead/aes256_gcm.omg) and [linear session](../native/aead/aes256_gcm_session.omg) | Pure `reaches none` FIPS 197 bitsliced AES-256 (Boyar–Peralta tower-field S-box, zero lookup tables) + branchless table-free NIST SP 800-38D GHASH over $\text{GF}(2^{128})$, proved GCTR counter-overflow impossibility (`MAX_GCTR_BYTES = 2^36 - 32`), proved 16-byte XOR/OR tag comparison (`equal16`), proved total plaintext zeroization on `open` failure, `AccessPlan`-enforced linear `Sender<'storage>`, strictly monotonic counter reservation, and proved 32-byte key zeroization on `close`. |
 | [Field25519](../native/curve25519/field.omg) | Proves 10-limb alternating 26/25-bit unsigned `u64` bounds (zero overflow, no `u128`), exact 10-limb schoolbook multiplication equations modulo $2^{255}-19$, exact 5-pair (51-bit) congruence modulo $2^{255}-19$ across `carry_reduce_witnessed`, `normalize_witnessed`, and branchless `canonicalize_witnessed`, canonical output range `0 <= eval < 2^255 - 19`, branchless `cswap` and `ct_select`, canonical 32-byte `to_bytes` (`result[31] < 128`), and strict `from_bytes_canonical_y`. |
 | [X25519](../native/curve25519/x25519.omg) | Proves RFC 7748 §5 scalar clamping (`result[0] == scalar[0] & 248`, `result[31] == (scalar[31] & 127) | 64`), reduced coordinate invariants across all 255 branchless Montgomery ladder steps, constant-time all-zero / low-order rejection with zeroed `SharedSecret` on failure, and `AccessPlan`-enforced linear `SecretKey<'storage>` with proved 32-byte key zeroization on `close`. |
 | [Ed25519](../native/curve25519/ed25519.omg) and [scalars mod L](../native/curve25519/scalar.omg) | Proves strict canonical scalar range `is_canonical` ($0 \le S < L$), constant-time branchless `reduce32`/`reduce64`/`muladd_bytes` over $L$, complete extended twisted Edwards arithmetic over proved `Field25519` and `SHA-512`, strict canonical point decoding (rejecting $y \ge p$, non-curve points, and negative zero), small-order public key rejection, and `AccessPlan`-enforced linear `SigningKey<'storage>` with proved 32-byte seed zeroization on `close`. |
 | [ML-KEM-768](../native/pq/ml_kem768.omg) | Type-enforced canonical `CoeffQ` (`< 3329`), proved zero-`div` branchless Barrett reduction (`mul_mod_q_witnessed`, `div_6658_exact`), proved NTT/INTT bounds, FIPS 203 §7.2/§7.3 key validation, proved branchless implicit rejection (`ct_select_u8`/`select_byte_at`), and `AccessPlan`-enforced linear `DecapsulationKey<'storage>` with proved 2400-byte zeroization on `close`. |
 | [ML-DSA-65](../native/pq/ml_dsa65.omg) | Type-enforced canonical `CoeffQ` (`< 8380417`), proved exact unscaled zero-`div` Solinas reduction (`mul_mod_q_witnessed`), proved `power2round` and `decompose` reconstructions, proved NTT/INTT bounds, strict norm and canonical hint checks, and `AccessPlan`-enforced linear `SigningKey<'storage>` with proved 4032-byte zeroization on `close`. |
+| [OS entropy](../entropy/random.omg) and [keygen](../entropy/keygen.omg) | Reaches only `{system}/random::Random` (direct Linux `getrandom` syscalls, zero FFI, zero dynamic linkage); proves fail-closed caller buffer zeroization on any OS entropy failure across AEAD, X25519, Ed25519, ML-KEM-768, and ML-DSA-65 keygen and hedged signing. |
 | [OpenSSL](../openssl/digest.omg) | Context operations require nonzero handles, updates fit the 4096-byte buffer and API results have either zero length or exactly the algorithm's width. |
 | [Managed sender](../openssl/session.omg) | The sender carries a valid budget and a counter at most equal to that budget. Each reservation returns the old counter and increases it by exactly one. The nonce encoder requires a 24-bit index and checks the nine zero bytes and three big-endian index bytes. The access plan limits issuance, field access, mutation and consumption. |
 | [MAC](../openssl/mac.omg) and [STUN](../openssl/stun.omg) | Hosted MAC and credential calls return zero length or the selected profile width. Successful raw MAC verification requires the full tag length. |
@@ -321,29 +323,38 @@ zero-linkage pure-Omega ELF64 and instruction decoder with zero Python, zero
 `build/constant_time/constant_time` — including its built-in negative
 self-test that injects `div`, `idiv`, `udiv`, `sdiv`, `je`, `jne`, `b.eq`,
 `cbz`, `tbnz`, register-indexed loads, unaligned ARM64 slices, and invalid
-x86-64 opcodes — against all eight native crypto executables (`comparison`,
-`native_aead`, `curve25519`, and `pq` on both `linux_x86_64` and
-`linux_arm64`), writing the audit report to `build/constant-time-audit.txt`
+x86-64 opcodes — against all 10 native crypto executables (`comparison`,
+`native_aead`, `curve25519`, `pq`, and `native_vectors` on both `linux_x86_64`
+and `linux_arm64`), writing the audit report to `build/constant-time-audit.txt`
 (uploaded in CI's `qualification-evidence` artifact):
 
 1. **Whole-binary division ban:** fails on any x86-64 `div`/`idiv` or
-   AArch64 `udiv`/`sdiv` anywhere in the emitted `.text` of all eight binaries.
-2. **Branchless straight-line secret routines:** fails on any unexpected
+   AArch64 `udiv`/`sdiv` anywhere in the emitted `.text` of all 10 binaries.
+2. **Branchless straight-line secret & core routines:** fails on any unexpected
    conditional branch (`jcc` on x86-64 excluding Omega's exact 17-instruction
    fixed-size inline struct-copy sequence; `b.cond`/`cbz`/`cbnz`/`tbz`/`tbnz`
-   on ARM64) across 39 secret-touching symbols covering MAC comparison
-   (`equal32`, `equal64`), ChaCha20 portable and checked `asm machine` SIMD
-   (`block`, `block_simd`, `run_double_rounds`, `xor_bytes`), Poly1305
-   (`absorb_block`, `finalize`), key/plaintext wipes, Field25519
-   (`sub`, `mul`, `canonicalize_witnessed`, `canonicalize`, `to_bytes`),
-   Ed25519 scalars and point addition (`shift_add_bit_mod_l`, `add_raw_mod_l`,
-   `reduce64_to_bytes`, `muladd_bytes`, `point_add`, `sha512_two`,
-   `sha512_three`), X25519 (`ladder_step`), and ML-KEM-768 / ML-DSA-65
-   secret polynomial, encoding, implicit-rejection, and wipe loops.
+   on ARM64) across 65 audited symbols covering MAC comparison (`equal32`,
+   `equal64`), ChaCha20 portable and checked `asm machine` SIMD (`block`,
+   `block_simd`, `run_double_rounds`, `xor_bytes`), Poly1305 (`absorb_block`,
+   `finalize`), bitsliced AES-256 and branchless GHASH (`gf256_mul`,
+   `sbox_planes`, `pack_bytes16`, `unpack_bytes16`, `expand_half_rot`,
+   `expand_half_sub`, `full_round`, `encrypt_block`, `mul_byte`,
+   `compute_tag`), key/plaintext wipes, Field25519 (`sub`, `mul`,
+   `canonicalize_witnessed`, `canonicalize`, `to_bytes`), Ed25519 scalars and
+   point addition (`shift_add_bit_mod_l`, `add_raw_mod_l`, `reduce64_to_bytes`,
+   `muladd_bytes`, `point_add`, `sha512_two`, `sha512_three`), X25519
+   (`ladder_step`), ML-KEM-768 and ML-DSA-65 polynomial, norm, encoding,
+   implicit-rejection, INTT, and wipe loops, plus SHA-2 32/64-bit compression,
+   BLAKE3, SHA-3, HMAC-SHA-256/512 verification, KMAC256, and HKDF-SHA-256.
+   Three remaining nested/multi-diamond NTT/basemul loops (`ml_kem768::block_loop`,
+   `ml_kem768::pair_loop`, `ml_dsa65::block_loop`) currently emit conditional
+   branches on `(x >= q) as u32` and are tracked upstream in
+   [Omega #30689](https://github.com/CathedralOS/Omega/issues/30689).
 3. **No secret-indexed memory accesses:** fails on any non-memcpy x86-64 SIB
    load/store or ARM64 register-offset `LDR`/`STR` in straight-line secret
    arithmetic routines (`chacha20::block`, `chacha20_simd::block_simd`,
-   `poly1305::{absorb_block,finalize}`, `field::*`, `scalar::{shift_add_bit_mod_l,add_raw_mod_l}`,
+   `poly1305::{absorb_block,finalize}`, `aes256::{gf256_mul,sbox_planes,pack_bytes16,unpack_bytes16}`,
+   `ghash::mul_byte`, `field::*`, `scalar::{shift_add_bit_mod_l,add_raw_mod_l}`,
    `x25519::ladder_step`, `ed25519::{point_add,sha512_two,sha512_three}`).
 
 [`native/aead/chacha20_simd.omg`](../native/aead/chacha20_simd.omg) is also
@@ -355,13 +366,16 @@ divisions, and zero register-indexed memory accesses on both architectures.
 
 ### Benchmark comparisons
 
-`make benchmark` builds the Omega benchmark in the host environment.
-Each CSV row reports one measured batch whose elapsed time is the median
-of five. Every batch begins with eight warm-up calls outside the timed
-region. The timed calls use a monotonic clock. The checksum includes
-warm-up results and must match the reference from revision c9e28f7 for
-each batch. This guards against changes to the workload. The algorithm
-tests check cryptographic correctness separately.
+`make benchmark` builds the Omega benchmark in the host environment with
+`--every-validator`. Each CSV row reports one measured batch whose elapsed time
+is the median of five trials. Every batch begins with eight warm-up calls
+outside the timed region. The timed calls use a monotonic clock. The checksum
+includes warm-up results and must match the pinned cross-architecture reference
+for each of the 20 workloads (12 SHA-2/SHA-3/HMAC rows plus `chacha20_block`,
+`chacha20_simd_block`, `chacha20_poly1305`, `aes256_gcm`, `x25519`,
+`ed25519_sign`, `ml_kem768_encap`, and `ml_dsa65_verify`). On Linux x86-64,
+`chacha20_simd_block` (SSE2) runs ~3.4× faster than portable `chacha20_block`
+while matching the exact same checksum (`6419318`).
 
 Qualification runs the timed batches after the parallel build and test
 work finishes. Inputs and keys are public test data. Divide ticks by clock frequency for
@@ -372,7 +386,7 @@ compiler. Shared CI runners establish no absolute performance guarantee.
 On a stable host, save `build/benchmarks/results.csv` before changing
 the implementation, run `make benchmark` again, then run
 `make compare-benchmarks BASELINE=before.csv`. The [Omega checker](../benchmarks/compare/main.omg)
-requires the same 12 workloads in order, clock frequencies and checksums.
+requires all 20 workloads in order, matching clock frequencies, and matching checksums.
 The target joins each pair with a pipe character to preserve the boundary
 between CSV rows. Each side must contain exactly six fields.
 It prints the offending pair and exits unsuccessfully if a batch median
@@ -382,9 +396,9 @@ the parser on its own report and tests the threshold with synthetic rows.
 Only comparing separate reports measures a change.
 
 Each target validates its own timed report before CI compares workloads.
-Both targets run the benchmark with the same algorithm names, byte counts,
-call counts and checksums. CI compares those four columns and retains the
-timings and CPU descriptions in the `platform-benchmarks` artifact.
+Both x86-64 and ARM64 run all 20 workloads with the same algorithm names, byte
+counts, call counts, and checksums. CI compares those four columns and retains
+the timings and CPU descriptions in the `platform-benchmarks` artifact.
 
 ## Source paths
 
