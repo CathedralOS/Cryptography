@@ -1,0 +1,161 @@
+// Zero-FFI OS entropy adapter (`reaches |random|::Random` only).
+// Uses direct Linux `getrandom` syscalls via `{system}/random/random.omg`
+// with zero dynamic linkage, fail-closed zeroization on read failure, and a
+// constant-time non-degenerate health check rejecting all-zero secret draws.
+use {system}/random/random.omg;
+
+// Zeroize every byte of a mutable byte slice.
+public machine clear_slice(
+    buffer: @mutable [u8],
+    index: u64
+)
+    requires index <= buffer.length
+    terminates by buffer.length - index
+    reaches none
+{
+    transition index == buffer.length {
+        true -> {},
+        false -> step(buffer, index)
+    }
+
+    machine step(
+        buffer: @mutable [u8],
+        index: u64
+    )
+        requires index < buffer.length
+        terminates by buffer.length - index
+        reaches none
+    {
+        buffer[index] = 0;
+        clear_slice(buffer, index + 1);
+    }
+}
+
+// Proved total zeroization over any fixed-size byte array.
+public machine clear_array<const N: u64>(
+    buffer: @mutable [u8; N],
+    index: u64,
+    target [erased]: u64
+)
+    requires index <= N && target < N
+    requires target >= index || buffer[target] == 0
+    ensures buffer[target] == 0
+    terminates by N - index
+    reaches none
+{
+    transition index == N {
+        true -> {},
+        false -> step(buffer, index, target)
+    }
+
+    machine step(
+        buffer: @mutable [u8; N],
+        index: u64,
+        target [erased]: u64
+    )
+        requires index < N && target < N
+        requires target >= index || buffer[target] == 0
+        ensures buffer[target] == 0
+        terminates by N - index
+        reaches none
+    {
+        buffer[index] = 0;
+        clear_array::<N>(buffer, index + 1, target);
+    }
+}
+
+// Fill an arbitrary mutable byte slice from the OS CSPRNG.
+// On failure, wipes the entire destination slice to zero and returns false.
+public machine fill_bytes(
+    destination: @mutable [u8]
+) -> bool8
+    blocks?
+    reaches |random|::Random
+{
+    let ok: bool8 = blocks? |random|::fill(destination);
+    transition ok {
+        true -> true,
+        false -> fail_clear_slice(destination)
+    }
+
+    machine fail_clear_slice(
+        destination: @mutable [u8]
+    ) -> bool8
+        reaches none
+    {
+        clear_slice(destination, 0);
+        false
+    }
+}
+
+// Constant-time bitwise OR over all N bytes to detect all-zero degenerate output.
+machine or_all<const N: u64>(
+    buffer: @[u8; N],
+    index: u64,
+    acc: u8
+) -> u8
+    requires index <= N
+    terminates by N - index
+    reaches none
+{
+    transition index == N {
+        true -> acc,
+        false -> step(buffer, index, acc)
+    }
+
+    machine step(
+        buffer: @[u8; N],
+        index: u64,
+        acc: u8
+    ) -> u8
+        requires index < N
+        terminates by N - index
+        reaches none
+    {
+        or_all::<N>(buffer, index + 1, acc | buffer[index])
+    }
+}
+
+// Fill a fixed-size secret buffer (16..=4096 bytes) from OS entropy with a
+// fail-closed non-degenerate health check and proved full zeroization on failure.
+public machine fill_secret<const N: u64>(
+    destination: @mutable [u8; N]
+) -> bool8
+    requires N >= 16 && N <= 4096
+    blocks?
+    reaches |random|::Random
+{
+    blocks? fill_secret_witnessed::<N>(destination, 0)
+}
+
+// Witnessed variant proving that on any failure (OS read error or all-zero
+// degenerate draw), every byte `destination[target]` is zero.
+public machine fill_secret_witnessed<const N: u64>(
+    destination: @mutable [u8; N],
+    target [erased]: u64
+) -> bool8
+    requires N >= 16 && N <= 4096 && target < N
+    ensures result || destination[target] == 0
+    blocks?
+    reaches |random|::Random
+{
+    let read_ok: bool8 = blocks? |random|::fill(@mutable destination[..]);
+    let nonzero: bool8 = or_all::<N>(@$destination, 0, 0) != 0;
+    let ok: bool8 = read_ok && nonzero;
+    transition ok {
+        true -> true,
+        false -> fail_clear_array::<N>(destination, target)
+    }
+
+    machine fail_clear_array<const M: u64>(
+        destination: @mutable [u8; M],
+        target [erased]: u64
+    ) -> bool8
+        requires target < M
+        ensures !result && destination[target] == 0
+        reaches none
+    {
+        clear_array::<M>(destination, 0, target);
+        false
+    }
+}
