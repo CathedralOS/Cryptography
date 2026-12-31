@@ -204,6 +204,19 @@ It gives no guarantee about the calculation of a tag or execution time.
   confirm that forging, reading, observing borrowed storage, abandoning, or
   double-closing either `x25519::SecretKey` or `ed25519::SigningKey` is a
   compile-time error.
+* [Post-Quantum ML-KEM-768 / ML-DSA-65 tests](../tests/pq/) run natively on
+  x86-64 and ARM64 (`--every-validator`, zero dynamic linkage, zero
+  `div`/`idiv`). They verify official NIST ACVP FIPS 203 (`ML-KEM-768`
+  keyGen, encapsulation, valid and implicit-rejection decapsulation, and
+  §7.2/§7.3 key checks) and FIPS 204 (`ML-DSA-65` keyGen, pure deterministic,
+  pure hedged, and `externalMu` sigGen, and pass/fail sigVer) test vectors,
+  exact NTT/INTT round-trips, single-bit ciphertext tamper implicit
+  rejection ($J(z \| c)$), strict hint/norm/context rejections, and full
+  2400-byte / 4032-byte key zeroization on linear `close`. Ten
+  [compile-fail tests](../tests/compile_fail/) confirm that forging, reading,
+  observing borrowed storage, abandoning, or double-closing either
+  `ml_kem768::DecapsulationKey` or `ml_dsa65::SigningKey` is a compile-time
+  error.
 * [AEAD tests](../tests/aead/) cover zero-key AES-256-GCM vectors, the
   complete RFC 8439 section 2.8.2 example, empty and maximum records,
   oversized inputs, tampering, key and nonce mismatch, reservation on

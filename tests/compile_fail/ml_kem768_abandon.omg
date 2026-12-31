@@ -1,0 +1,16 @@
+use {crypto_native}/pq/ml_kem768.omg as kem;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 2400];
+    mutable ek: |kem|::EncapsulationKey;
+    mutable d: [u8; 32];
+    mutable z: [u8; 32];
+    match true {
+        true -> {
+            let key: |kem|::DecapsulationKey<'_> = |kem|::generate(@mutable storage, @d, @z, @mutable ek);
+        },
+        false -> {}
+    };
+}
