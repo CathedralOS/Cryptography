@@ -1,0 +1,874 @@
+// Pure-Omega (`reaches none`) fail-closed x86-64 binary instruction decoder and
+// constant-time auditor. Decodes raw `.text` bytes directly from ELF64 binaries
+// without `objdump` or external subprocesses, failing closed on any unknown or
+// truncated instruction.
+
+public data X86Audit [copy] {
+    ok: bool8;
+    divs: u64;
+    jccs: u64;
+    sib_mem: u64;
+    memcpy_loops: u64;
+    bad_offset: u64;
+}
+
+data ModRmInfo [copy] {
+    ok: bool8;
+    next_pos: u64;
+    reg_field: u8;
+    has_sib_index: bool8;
+    has_disp8: bool8;
+    disp8: u8;
+}
+
+data DecodedInsn [copy] {
+    ok: bool8;
+    next_pos: u64;
+    is_div: bool8;
+    is_jcc: bool8;
+    is_sib_mem: bool8;
+    // Exact step tag for Omega's 17-instruction fixed-size inline memcpy sequence.
+    memcpy_tag: u8;
+}
+
+machine fail_insn(
+) -> DecodedInsn
+    ensures !result.ok
+    reaches none
+{
+    DecodedInsn {
+        ok: false,
+        next_pos: 0u64,
+        is_div: false,
+        is_jcc: false,
+        is_sib_mem: false,
+        memcpy_tag: 0u8
+    }
+}
+
+machine fail_modrm(
+) -> ModRmInfo
+    ensures !result.ok
+    reaches none
+{
+    ModRmInfo {
+        ok: false,
+        next_pos: 0u64,
+        reg_field: 0u8,
+        has_sib_index: false,
+        has_disp8: false,
+        disp8: 0u8
+    }
+}
+
+machine is_legacy_prefix(
+    byte: u8
+) -> bool8
+    reaches none
+{
+    byte == 0x66u8 || byte == 0x67u8 || byte == 0xF2u8 || byte == 0xF3u8 || byte == 0x2Eu8 || byte == 0x3Eu8 || byte == 0x26u8 || byte == 0x36u8
+        || byte == 0x64u8 || byte == 0x65u8 || byte == 0xF0u8
+}
+
+data PrefixScan [copy] {
+    pos: u64;
+    has_66: bool8;
+}
+
+machine scan_legacy_prefixes(
+    code: @[u8],
+    pos: u64,
+    has_66: bool8,
+    limit: u64
+) -> PrefixScan
+    requires pos <= code.length
+    ensures result.pos >= pos && result.pos <= code.length
+    terminates by limit
+    reaches none
+{
+    transition limit == 0u64 || pos == code.length {
+        true -> PrefixScan { pos: pos, has_66: has_66 },
+        false -> scan_legacy_step(code, pos, has_66, limit)
+    }
+}
+
+machine scan_legacy_step(
+    code: @[u8],
+    pos: u64,
+    has_66: bool8,
+    limit: u64
+) -> PrefixScan
+    requires pos < code.length && limit > 0u64
+    ensures result.pos >= pos && result.pos <= code.length
+    terminates by limit
+    reaches none
+{
+    let byte: u8 = code[pos];
+    let is_prefix: bool8 = is_legacy_prefix(byte);
+    transition is_prefix {
+        false -> PrefixScan { pos: pos, has_66: has_66 },
+        true -> scan_legacy_prefixes(code, pos + 1u64, has_66 || byte == 0x66u8, limit - 1u64)
+    }
+}
+
+machine decode_modrm(
+    code: @[u8],
+    pos: u64,
+    rex_x: bool8
+) -> ModRmInfo
+    requires pos <= code.length
+    ensures !result.ok || (result.next_pos > pos && result.next_pos <= code.length)
+    reaches none
+{
+    transition pos == code.length {
+        true -> fail_modrm(),
+        false -> decode_modrm_present(code, pos, rex_x)
+    }
+}
+
+machine decode_modrm_present(
+    code: @[u8],
+    pos: u64,
+    rex_x: bool8
+) -> ModRmInfo
+    requires pos < code.length
+    ensures !result.ok || (result.next_pos > pos && result.next_pos <= code.length)
+    reaches none
+{
+    let modrm: u8 = code[pos];
+    let mod_bits: u8 = modrm >> 6u8;
+    let reg_field: u8 = (modrm >> 3u8) & 7u8;
+    let rm_bits: u8 = modrm & 7u8;
+    let after_modrm: u64 = pos + 1u64;
+    let need_sib: bool8 = mod_bits != 3u8 && rm_bits == 4u8;
+
+    transition need_sib {
+        true -> decode_modrm_sib(code, after_modrm, mod_bits, reg_field, rex_x),
+        false -> decode_modrm_nosib(code, after_modrm, mod_bits, reg_field, rm_bits)
+    }
+}
+
+machine decode_modrm_sib(
+    code: @[u8],
+    sib_pos: u64,
+    mod_bits: u8,
+    reg_field: u8,
+    rex_x: bool8
+) -> ModRmInfo
+    requires sib_pos <= code.length
+    ensures !result.ok || (result.next_pos > sib_pos && result.next_pos <= code.length)
+    reaches none
+{
+    transition sib_pos == code.length {
+        true -> fail_modrm(),
+        false -> decode_modrm_sib_present(code, sib_pos, mod_bits, reg_field, rex_x)
+    }
+}
+
+machine decode_modrm_sib_present(
+    code: @[u8],
+    sib_pos: u64,
+    mod_bits: u8,
+    reg_field: u8,
+    rex_x: bool8
+) -> ModRmInfo
+    requires sib_pos < code.length
+    ensures !result.ok || (result.next_pos > sib_pos && result.next_pos <= code.length)
+    reaches none
+{
+    let sib: u8 = code[sib_pos];
+    let index_bits: u8 = (sib >> 3u8) & 7u8;
+    let base_bits: u8 = sib & 7u8;
+    let has_sib_index: bool8 = index_bits != 4u8 || rex_x;
+    let disp_pos: u64 = sib_pos + 1u64;
+    let disp_len: u64 = match mod_bits {
+        1u8 -> 1u64,
+        2u8 -> 4u64,
+        0u8 ->
+            match base_bits == 5u8 {
+                true -> 4u64,
+                false -> 0u64
+            },
+        _ -> 0u64
+    };
+    let info: ModRmInfo = match code.length - disp_pos >= disp_len {
+        false -> fail_modrm(),
+        true -> {
+            let d8: u8 = match disp_len == 1u64 {
+                true -> code[disp_pos],
+                false -> 0u8
+            };
+            ModRmInfo {
+                ok: true,
+                next_pos: disp_pos + disp_len,
+                reg_field: reg_field,
+                has_sib_index: has_sib_index,
+                has_disp8: disp_len == 1u64,
+                disp8: d8
+            }
+        }
+    };
+    info
+}
+
+machine decode_modrm_nosib(
+    code: @[u8],
+    disp_pos: u64,
+    mod_bits: u8,
+    reg_field: u8,
+    rm_bits: u8
+) -> ModRmInfo
+    requires disp_pos <= code.length
+    ensures !result.ok || (result.next_pos >= disp_pos && result.next_pos <= code.length)
+    reaches none
+{
+    let disp_len: u64 = match mod_bits {
+        1u8 -> 1u64,
+        2u8 -> 4u64,
+        0u8 ->
+            match rm_bits == 5u8 {
+                true -> 4u64,
+                false -> 0u64
+            },
+        _ -> 0u64
+    };
+    let info: ModRmInfo = match code.length - disp_pos >= disp_len {
+        false -> fail_modrm(),
+        true -> {
+            let d8: u8 = match disp_len == 1u64 {
+                true -> code[disp_pos],
+                false -> 0u8
+            };
+            ModRmInfo {
+                ok: true,
+                next_pos: disp_pos + disp_len,
+                reg_field: reg_field,
+                has_sib_index: false,
+                has_disp8: disp_len == 1u64,
+                disp8: d8
+            }
+        }
+    };
+    info
+}
+
+machine finish_modrm(
+    code: @[u8],
+    modrm_pos: u64,
+    rex_x: bool8,
+    imm_len: u64,
+    ignore_sib: bool8,
+    is_div_group: bool8,
+    tag_hint: u8
+) -> DecodedInsn
+    requires modrm_pos <= code.length
+    ensures !result.ok || (result.next_pos > modrm_pos && result.next_pos <= code.length)
+    reaches none
+{
+    let mr: ModRmInfo = decode_modrm(code, modrm_pos, rex_x);
+    let insn: DecodedInsn = match mr.ok && code.length - mr.next_pos >= imm_len {
+        false -> fail_insn(),
+        true -> {
+            let is_div: bool8 = is_div_group && (mr.reg_field == 6u8 || mr.reg_field == 7u8);
+            let is_sib: bool8 = !ignore_sib && mr.has_sib_index;
+            let imm8: u8 = match imm_len == 1u64 {
+                true -> code[mr.next_pos],
+                false -> 0u8
+            };
+            let tag: u8 = match tag_hint {
+                2u8 -> 2u8,
+                4u8 ->
+                    match mr.has_sib_index && mr.has_disp8 && mr.disp8 == 0xF8u8 {
+                        true -> 4u8,
+                        false -> 0u8
+                    },
+                5u8 ->
+                    match mr.has_sib_index && mr.has_disp8 && mr.disp8 == 0xF8u8 {
+                        true -> 5u8,
+                        false -> 0u8
+                    },
+                6u8 ->
+                    match mr.reg_field == 0u8 && imm8 == 8u8 {
+                        true -> 6u8,
+                        false ->
+                            match mr.reg_field == 5u8 && imm8 == 8u8 {
+                                true -> 9u8,
+                                false -> 0u8
+                            }
+                    },
+                11u8 ->
+                    match mr.has_sib_index {
+                        true -> 11u8,
+                        false -> 0u8
+                    },
+                12u8 ->
+                    match mr.has_sib_index {
+                        true -> 12u8,
+                        false -> 0u8
+                    },
+                13u8 ->
+                    match mr.reg_field == 0u8 {
+                        true -> 13u8,
+                        false -> 0u8
+                    },
+                _ -> 0u8
+            };
+            DecodedInsn {
+                ok: true,
+                next_pos: mr.next_pos + imm_len,
+                is_div: is_div,
+                is_jcc: false,
+                is_sib_mem: is_sib,
+                memcpy_tag: tag
+            }
+        }
+    };
+    insn
+}
+
+machine decode_vex(
+    code: @[u8],
+    vex_pos: u64
+) -> DecodedInsn
+    requires vex_pos < code.length
+    ensures !result.ok || (result.next_pos > vex_pos && result.next_pos <= code.length)
+    reaches none
+{
+    let lead: u8 = code[vex_pos];
+    transition lead == 0xC5u8 {
+        true -> decode_vex2(code, vex_pos),
+        false -> decode_vex3(code, vex_pos)
+    }
+}
+
+machine decode_vex2(
+    code: @[u8],
+    vex_pos: u64
+) -> DecodedInsn
+    requires vex_pos < code.length
+    ensures !result.ok || (result.next_pos > vex_pos && result.next_pos <= code.length)
+    reaches none
+{
+    transition code.length - vex_pos < 3u64 {
+        true -> fail_insn(),
+        false -> decode_vex2_body(code, vex_pos)
+    }
+}
+
+machine decode_vex2_body(
+    code: @[u8],
+    vex_pos: u64
+) -> DecodedInsn
+    requires vex_pos <= code.length && code.length - vex_pos >= 3u64
+    ensures !result.ok || (result.next_pos > vex_pos && result.next_pos <= code.length)
+    reaches none
+{
+    let op: u8 = code[vex_pos + 2u64];
+    let imm_len: u64 = match op == 0x70u8 || op == 0x71u8 || op == 0x72u8 || op == 0x73u8 || op == 0xC2u8 || op == 0xC4u8 || op == 0xC5u8 || op == 0xC6u8 {
+        true -> 1u64,
+        false -> 0u64
+    };
+    finish_modrm(code, vex_pos + 3u64, false, imm_len, false, false, 0u8)
+}
+
+machine decode_vex3(
+    code: @[u8],
+    vex_pos: u64
+) -> DecodedInsn
+    requires vex_pos < code.length
+    ensures !result.ok || (result.next_pos > vex_pos && result.next_pos <= code.length)
+    reaches none
+{
+    transition code.length - vex_pos < 4u64 {
+        true -> fail_insn(),
+        false -> decode_vex3_body(code, vex_pos)
+    }
+}
+
+machine decode_vex3_body(
+    code: @[u8],
+    vex_pos: u64
+) -> DecodedInsn
+    requires vex_pos <= code.length && code.length - vex_pos >= 4u64
+    ensures !result.ok || (result.next_pos > vex_pos && result.next_pos <= code.length)
+    reaches none
+{
+    let vex1: u8 = code[vex_pos + 1u64];
+    let map: u8 = vex1 & 0x1Fu8;
+    let rex_x: bool8 = (vex1 & 0x40u8) == 0u8;
+    let op: u8 = code[vex_pos + 3u64];
+    let valid_map: bool8 = map == 1u8 || map == 2u8 || map == 3u8;
+    let imm_len: u64 = match map {
+        3u8 -> 1u64,
+        1u8 ->
+            match op == 0x70u8 || op == 0x71u8 || op == 0x72u8 || op == 0x73u8 || op == 0xC2u8 || op == 0xC4u8 || op == 0xC5u8 || op == 0xC6u8 {
+                true -> 1u64,
+                false -> 0u64
+            },
+        _ -> 0u64
+    };
+    transition valid_map {
+        false -> fail_insn(),
+        true -> finish_modrm(code, vex_pos + 4u64, rex_x, imm_len, false, false, 0u8)
+    }
+}
+
+machine decode_two_byte(
+    code: @[u8],
+    op2_pos: u64,
+    rex_x: bool8
+) -> DecodedInsn
+    requires op2_pos <= code.length
+    ensures !result.ok || (result.next_pos > op2_pos && result.next_pos <= code.length)
+    reaches none
+{
+    transition op2_pos == code.length {
+        true -> fail_insn(),
+        false -> decode_two_byte_present(code, op2_pos, rex_x)
+    }
+}
+
+machine decode_two_byte_present(
+    code: @[u8],
+    op2_pos: u64,
+    rex_x: bool8
+) -> DecodedInsn
+    requires op2_pos < code.length
+    ensures !result.ok || (result.next_pos > op2_pos && result.next_pos <= code.length)
+    reaches none
+{
+    let op2: u8 = code[op2_pos];
+    let after: u64 = op2_pos + 1u64;
+    let is_no_modrm: bool8 = op2 == 0x05u8 || op2 == 0x0Bu8 || op2 == 0x31u8 || op2 == 0xA2u8 || (op2 >= 0xC8u8 && op2 <= 0xCFu8);
+    let is_jcc32: bool8 = op2 >= 0x80u8 && op2 <= 0x8Fu8;
+    let is_38: bool8 = op2 == 0x38u8;
+    let is_3a: bool8 = op2 == 0x3Au8;
+    let is_modrm_imm8: bool8 = (op2 >= 0x70u8 && op2 <= 0x73u8) || op2 == 0xA4u8 || op2 == 0xACu8 || op2 == 0xBAu8 || op2 == 0xC2u8 || (op2 >= 0xC4u8
+        && op2 <= 0xC6u8);
+    let is_modrm_only: bool8 = (op2 >= 0x10u8 && op2 <= 0x17u8) || op2 == 0x1Fu8 || (op2 >= 0x28u8 && op2 <= 0x2Fu8) || (op2 >= 0x40u8 && op2 <= 0x4Fu8)
+        || (op2 >= 0x50u8 && op2 <= 0x6Fu8) || (op2 >= 0x74u8 && op2 <= 0x76u8) || op2 == 0x7Eu8 || op2 == 0x7Fu8 || (op2 >= 0x90u8 && op2 <= 0x9Fu8)
+        || op2 == 0xA3u8 || op2 == 0xA5u8 || op2 == 0xABu8 || op2 == 0xADu8 || op2 == 0xAFu8 || (op2 >= 0xB0u8 && op2 <= 0xB7u8) || (op2 >= 0xBBu8
+        && op2 <= 0xBFu8) || op2 == 0xC0u8 || op2 == 0xC1u8 || op2 >= 0xD0u8;
+    let tag_hint: u8 = match op2 == 0xB6u8 {
+        true -> 11u8,
+        false -> 0u8
+    };
+
+    transition {
+        is_no_modrm -> DecodedInsn {
+                ok: true,
+                next_pos: after,
+                is_div: false,
+                is_jcc: false,
+                is_sib_mem: false,
+                memcpy_tag: 0u8
+            },
+        is_jcc32 && code.length - after >= 4u64 ->
+            DecodedInsn {
+                ok: true,
+                next_pos: after + 4u64,
+                is_div: false,
+                is_jcc: true,
+                is_sib_mem: false,
+                memcpy_tag: 0u8
+            },
+        is_38 && after < code.length -> finish_modrm(code, after + 1u64, rex_x, 0u64, false, false, 0u8),
+        is_3a && after < code.length -> finish_modrm(code, after + 1u64, rex_x, 1u64, false, false, 0u8),
+        is_modrm_imm8 -> finish_modrm(code, after, rex_x, 1u64, false, false, 0u8),
+        is_modrm_only -> finish_modrm(code, after, rex_x, 0u64, op2 == 0x1Fu8, false, tag_hint),
+        _ -> fail_insn()
+    }
+}
+
+machine decode_one_insn(
+    code: @[u8],
+    start: u64
+) -> DecodedInsn
+    requires start < code.length
+    ensures !result.ok || (result.next_pos > start && result.next_pos <= code.length)
+    reaches none
+{
+    let scan: PrefixScan = scan_legacy_prefixes(code, start, false, 15u64);
+    transition scan.pos == code.length {
+        true -> fail_insn(),
+        false -> decode_after_legacy(code, scan.pos, scan.has_66)
+    }
+}
+
+machine decode_after_legacy(
+    code: @[u8],
+    pos: u64,
+    has_66: bool8
+) -> DecodedInsn
+    requires pos < code.length
+    ensures !result.ok || (result.next_pos > pos && result.next_pos <= code.length)
+    reaches none
+{
+    let b0: u8 = code[pos];
+    transition b0 == 0xC4u8 || b0 == 0xC5u8 {
+        true -> decode_vex(code, pos),
+        false -> decode_rex_and_op(code, pos, has_66)
+    }
+}
+
+machine decode_rex_and_op(
+    code: @[u8],
+    pos: u64,
+    has_66: bool8
+) -> DecodedInsn
+    requires pos < code.length
+    ensures !result.ok || (result.next_pos > pos && result.next_pos <= code.length)
+    reaches none
+{
+    let b0: u8 = code[pos];
+    let has_rex: bool8 = b0 >= 0x40u8 && b0 <= 0x4Fu8;
+    let rex_w: bool8 = has_rex && (b0 & 8u8) != 0u8;
+    let rex_x: bool8 = has_rex && (b0 & 2u8) != 0u8;
+    let op_pos: u64 = match has_rex {
+        true -> pos + 1u64,
+        false -> pos
+    };
+    transition op_pos == code.length {
+        true -> fail_insn(),
+        false -> decode_primary_op(code, op_pos, has_66, rex_w, rex_x)
+    }
+}
+
+machine decode_mov_imm_reg(
+    code: @[u8],
+    after: u64,
+    mov_imm: u64
+) -> DecodedInsn
+    requires after <= code.length
+    ensures !result.ok || (result.next_pos >= after && result.next_pos <= code.length)
+    reaches none
+{
+    let insn: DecodedInsn = match code.length - after >= mov_imm && mov_imm > 0u64 {
+        false -> fail_insn(),
+        true -> {
+            let is_mov_8: bool8 = mov_imm == 4u64 && code[after] == 8u8 && code[after + 1u64] == 0u8 && code[after + 2u64] == 0u8 && code[after + 3u64] == 0u8;
+            let tag: u8 = match is_mov_8 {
+                true -> 1u8,
+                false -> 0u8
+            };
+            DecodedInsn {
+                ok: true,
+                next_pos: after + mov_imm,
+                is_div: false,
+                is_jcc: false,
+                is_sib_mem: false,
+                memcpy_tag: tag
+            }
+        }
+    };
+    insn
+}
+
+machine decode_primary_op(
+    code: @[u8],
+    op_pos: u64,
+    has_66: bool8,
+    rex_w: bool8,
+    rex_x: bool8
+) -> DecodedInsn
+    requires op_pos < code.length
+    ensures !result.ok || (result.next_pos > op_pos && result.next_pos <= code.length)
+    reaches none
+{
+    let op: u8 = code[op_pos];
+    let after: u64 = op_pos + 1u64;
+    let imm_w: u64 = match has_66 && !rex_w {
+        true -> 2u64,
+        false -> 4u64
+    };
+    let mov_imm: u64 = match rex_w {
+        true -> 8u64,
+        false -> imm_w
+    };
+
+    let is_alu_modrm: bool8 = (op <= 0x3Bu8) && ((op & 7u8) <= 3u8);
+    let is_alu_imm8: bool8 = ((op <= 0x3Cu8) && ((op & 7u8) == 4u8)) || op == 0xA8u8 || op == 0x6Au8 || op == 0xEBu8;
+    let is_alu_immw: bool8 = ((op <= 0x3Du8) && ((op & 7u8) == 5u8)) || op == 0xA9u8 || op == 0x68u8;
+    let is_zero_op: bool8 = (op >= 0x50u8 && op <= 0x5Fu8) || (op >= 0x90u8 && op <= 0x99u8) || (op >= 0x9Cu8 && op <= 0x9Fu8) || (op >= 0xA4u8 && op <= 0xA7u8)
+        || (op >= 0xAAu8 && op <= 0xAFu8) || op == 0xC3u8 || op == 0xC9u8 || op == 0xCCu8 || op == 0xF4u8 || op == 0xFCu8 || op == 0xFDu8;
+    let is_jcc8: bool8 = (op >= 0x70u8 && op <= 0x7Fu8) || op == 0xE3u8;
+    let is_mov_imm8: bool8 = op >= 0xB0u8 && op <= 0xB7u8;
+    let is_mov_imm_reg: bool8 = op >= 0xB8u8 && op <= 0xBFu8;
+    let is_plain_modrm: bool8 = op == 0x63u8 || (op >= 0x84u8 && op <= 0x8Bu8) || op == 0x8Du8 || (op >= 0xD0u8 && op <= 0xD3u8) || op == 0xFEu8
+        || op == 0xFFu8;
+    let is_modrm_imm8: bool8 = op == 0x6Bu8 || op == 0x80u8 || op == 0x83u8 || op == 0xC0u8 || op == 0xC1u8 || op == 0xC6u8;
+    let is_modrm_immw: bool8 = op == 0x69u8 || op == 0x81u8 || op == 0xC7u8;
+
+    let jtag: u8 = match op {
+        0x77u8 -> 3u8,
+        0x72u8 -> 7u8,
+        0x76u8 -> 8u8,
+        0x73u8 -> 10u8,
+        _ -> 0u8
+    };
+    let cmp_tag: u8 = match op == 0x39u8 || op == 0x3Bu8 {
+        true -> 2u8,
+        false -> 0u8
+    };
+    let plain_tag: u8 = match op {
+        0x8Bu8 -> 4u8,
+        0x89u8 -> 5u8,
+        0x88u8 -> 12u8,
+        0xFFu8 -> 13u8,
+        _ -> 0u8
+    };
+    let imm8_tag: u8 = match op == 0x83u8 {
+        true -> 6u8,
+        false -> 0u8
+    };
+
+    transition {
+        op == 0x0Fu8 -> decode_two_byte(code, after, rex_x),
+        is_zero_op -> DecodedInsn {
+                ok: true,
+                next_pos: after,
+                is_div: false,
+                is_jcc: false,
+                is_sib_mem: false,
+                memcpy_tag: 0u8
+            },
+        is_jcc8 && code.length - after >= 1u64 ->
+            DecodedInsn {
+                ok: true,
+                next_pos: after + 1u64,
+                is_div: false,
+                is_jcc: true,
+                is_sib_mem: false,
+                memcpy_tag: jtag
+            },
+        (op == 0xE8u8 || op == 0xE9u8) && code.length - after >= 4u64 ->
+            DecodedInsn {
+                ok: true,
+                next_pos: after + 4u64,
+                is_div: false,
+                is_jcc: false,
+                is_sib_mem: false,
+                memcpy_tag: 0u8
+            },
+        op == 0xC2u8 && code.length - after >= 2u64 ->
+            DecodedInsn {
+                ok: true,
+                next_pos: after + 2u64,
+                is_div: false,
+                is_jcc: false,
+                is_sib_mem: false,
+                memcpy_tag: 0u8
+            },
+        (is_alu_imm8 || is_mov_imm8) && code.length - after >= 1u64 ->
+            DecodedInsn {
+                ok: true,
+                next_pos: after + 1u64,
+                is_div: false,
+                is_jcc: false,
+                is_sib_mem: false,
+                memcpy_tag: 0u8
+            },
+        is_alu_immw && code.length - after >= imm_w ->
+            DecodedInsn {
+                ok: true,
+                next_pos: after + imm_w,
+                is_div: false,
+                is_jcc: false,
+                is_sib_mem: false,
+                memcpy_tag: 0u8
+            },
+        is_mov_imm_reg -> decode_mov_imm_reg(code, after, mov_imm),
+        is_alu_modrm -> finish_modrm(code, after, rex_x, 0u64, false, false, cmp_tag),
+        is_plain_modrm -> finish_modrm(code, after, rex_x, 0u64, op == 0x8Du8, false, plain_tag),
+        is_modrm_imm8 -> finish_modrm(code, after, rex_x, 1u64, false, false, imm8_tag),
+        is_modrm_immw -> finish_modrm(code, after, rex_x, imm_w, false, false, 0u8),
+        op == 0xF6u8 || op == 0xF7u8 -> decode_group3(code, after, op == 0xF6u8, imm_w, rex_x),
+        _ -> fail_insn()
+    }
+}
+
+machine decode_group3(
+    code: @[u8],
+    modrm_pos: u64,
+    is_byte: bool8,
+    imm_w: u64,
+    rex_x: bool8
+) -> DecodedInsn
+    requires modrm_pos <= code.length
+    ensures !result.ok || (result.next_pos > modrm_pos && result.next_pos <= code.length)
+    reaches none
+{
+    transition modrm_pos == code.length {
+        true -> fail_insn(),
+        false -> decode_group3_present(code, modrm_pos, is_byte, imm_w, rex_x)
+    }
+}
+
+machine decode_group3_present(
+    code: @[u8],
+    modrm_pos: u64,
+    is_byte: bool8,
+    imm_w: u64,
+    rex_x: bool8
+) -> DecodedInsn
+    requires modrm_pos < code.length
+    ensures !result.ok || (result.next_pos > modrm_pos && result.next_pos <= code.length)
+    reaches none
+{
+    let reg_field: u8 = (code[modrm_pos] >> 3u8) & 7u8;
+    let imm_len: u64 = match reg_field <= 1u8 {
+        true ->
+            match is_byte {
+                true -> 1u64,
+                false -> imm_w
+            },
+        false -> 0u64
+    };
+    finish_modrm(code, modrm_pos, rex_x, imm_len, false, true, 0u8)
+}
+
+machine expected_memcpy_tag(
+    step: u64
+) -> u8
+    requires step < 17u64
+    reaches none
+{
+    transition step {
+        0u64 -> 1u8,
+        1u64 -> 2u8,
+        2u64 -> 3u8,
+        3u64 -> 4u8,
+        4u64 -> 5u8,
+        5u64 -> 6u8,
+        6u64 -> 7u8,
+        7u64 -> 2u8,
+        8u64 -> 8u8,
+        9u64 -> 9u8,
+        10u64 -> 2u8,
+        11u64 -> 10u8,
+        12u64 -> 11u8,
+        13u64 -> 12u8,
+        14u64 -> 13u8,
+        15u64 -> 2u8,
+        _ -> 7u8
+    }
+}
+
+machine audit_stream(
+    code: @[u8],
+    pos: u64,
+    divs: u64,
+    jccs: u64,
+    sib_mem: u64,
+    memcpy_loops: u64,
+    mc_step: u64,
+    pend_jcc: u64,
+    pend_sib: u64
+) -> X86Audit
+    requires pos <= code.length
+        && mc_step < 17u64
+        && divs <= pos
+        && jccs <= pos
+        && sib_mem <= pos
+        && memcpy_loops <= pos
+        && pend_jcc <= mc_step
+        && pend_sib <= mc_step
+        && embed(jccs) + embed(pend_jcc) <= embed(pos)
+        && embed(sib_mem) + embed(pend_sib) <= embed(pos)
+    terminates by code.length - pos
+    reaches none
+{
+    transition pos == code.length {
+        true -> X86Audit {
+                ok: true,
+                divs: divs,
+                jccs: jccs + pend_jcc,
+                sib_mem: sib_mem + pend_sib,
+                memcpy_loops: memcpy_loops,
+                bad_offset: 0u64
+            },
+        false -> audit_stream_step(code, pos, divs, jccs, sib_mem, memcpy_loops, mc_step, pend_jcc, pend_sib)
+    }
+}
+
+machine audit_stream_step(
+    code: @[u8],
+    pos: u64,
+    divs: u64,
+    jccs: u64,
+    sib_mem: u64,
+    memcpy_loops: u64,
+    mc_step: u64,
+    pend_jcc: u64,
+    pend_sib: u64
+) -> X86Audit
+    requires pos < code.length
+        && mc_step < 17u64
+        && divs <= pos
+        && jccs <= pos
+        && sib_mem <= pos
+        && memcpy_loops <= pos
+        && pend_jcc <= mc_step
+        && pend_sib <= mc_step
+        && embed(jccs) + embed(pend_jcc) <= embed(pos)
+        && embed(sib_mem) + embed(pend_sib) <= embed(pos)
+    terminates by code.length - pos
+    reaches none
+{
+    let insn: DecodedInsn = decode_one_insn(code, pos);
+    let add_div: u64 = match insn.is_div {
+        true -> 1u64,
+        false -> 0u64
+    };
+    let add_jcc: u64 = match insn.is_jcc {
+        true -> 1u64,
+        false -> 0u64
+    };
+    let add_sib: u64 = match insn.is_sib_mem {
+        true -> 1u64,
+        false -> 0u64
+    };
+    let want_tag: u8 = expected_memcpy_tag(mc_step);
+    let matches_step: bool8 = insn.memcpy_tag != 0u8 && insn.memcpy_tag == want_tag;
+    let flushed_jcc: u64 = jccs + pend_jcc;
+    let flushed_sib: u64 = sib_mem + pend_sib;
+
+    transition {
+        !insn.ok -> X86Audit {
+                ok: false,
+                divs: divs,
+                jccs: flushed_jcc,
+                sib_mem: flushed_sib,
+                memcpy_loops: memcpy_loops,
+                bad_offset: pos
+            },
+        matches_step && mc_step == 16u64 -> audit_stream(code, insn.next_pos, divs + add_div, jccs, sib_mem, memcpy_loops + 1u64, 0u64, 0u64, 0u64),
+        matches_step -> audit_stream(code, insn.next_pos, divs + add_div, jccs, sib_mem, memcpy_loops, mc_step + 1u64, pend_jcc + add_jcc, pend_sib + add_sib),
+        insn.memcpy_tag == 1u8 -> audit_stream(code, insn.next_pos, divs + add_div, flushed_jcc, flushed_sib, memcpy_loops, 1u64, add_jcc, add_sib),
+        _ -> audit_stream(code, insn.next_pos, divs + add_div, flushed_jcc + add_jcc, flushed_sib + add_sib, memcpy_loops, 0u64, 0u64, 0u64)
+    }
+}
+
+public machine audit_bytes(
+    code: @[u8]
+) -> X86Audit
+    reaches none
+{
+    audit_stream(code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+}
+
+// Confirm injected div, idiv, je, jne, and SIB loads are caught, LEA and multi-byte
+// NOPs are not miscounted as SIB loads, and invalid opcodes fail closed.
+public machine self_test(
+) -> bool8
+    reaches none
+{
+    let sample: [u8; 27] = [
+        0x48u8, 0xF7u8, 0xF1u8, 0x48u8, 0xF7u8, 0xF9u8, 0x74u8, 0x10u8, 0x0Fu8, 0x85u8, 0x10u8, 0x00u8, 0x00u8, 0x00u8, 0x8Bu8, 0x14u8, 0x88u8, 0x66u8, 0x0Fu8,
+        0x1Fu8, 0x44u8, 0x00u8, 0x00u8, 0x48u8, 0x8Du8, 0x04u8, 0x88u8
+    ];
+    let res: X86Audit = audit_bytes(@sample[..]);
+    let invalid: [u8; 1] = [0x06u8];
+    let bad: X86Audit = audit_bytes(@invalid[..]);
+    res.ok && res.divs == 2u64 && res.jccs == 2u64 && res.sib_mem == 1u64 && !bad.ok
+}

@@ -1,0 +1,106 @@
+// Pure-Omega (`reaches none`) AArch64 32-bit instruction decoder and
+// constant-time auditor. Decodes raw little-endian 32-bit words directly from
+// ELF64 `.text` without external tools.
+
+public data Arm64Audit [copy] {
+    ok: bool8;
+    divs: u64;
+    cond_branches: u64;
+    reg_mem: u64;
+}
+
+machine load_u32_le(
+    bytes: @[u8],
+    offset: u64
+) -> u32
+    requires embed(offset) + 4 <= embed(bytes.length)
+    reaches none
+{
+    let b0: u32 = bytes[offset] as u32;
+    let b1: u32 = bytes[offset + 1u64] as u32;
+    let b2: u32 = bytes[offset + 2u64] as u32;
+    let b3: u32 = bytes[offset + 3u64] as u32;
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+machine audit_words(
+    code: @[u8],
+    offset: u64,
+    divs: u64,
+    cond_branches: u64,
+    reg_mem: u64
+) -> Arm64Audit
+    requires offset <= code.length && divs <= offset && cond_branches <= offset && reg_mem <= offset
+    terminates by code.length - offset
+    reaches none
+{
+    transition code.length - offset < 4u64 {
+        true -> Arm64Audit {
+                ok: offset == code.length,
+                divs: divs,
+                cond_branches: cond_branches,
+                reg_mem: reg_mem
+            },
+        false -> audit_word_step(code, offset, divs, cond_branches, reg_mem)
+    }
+}
+
+machine audit_word_step(
+    code: @[u8],
+    offset: u64,
+    divs: u64,
+    cond_branches: u64,
+    reg_mem: u64
+) -> Arm64Audit
+    requires offset <= code.length && embed(offset) + 4 <= embed(code.length) && divs <= offset && cond_branches <= offset && reg_mem <= offset
+    terminates by code.length - offset
+    reaches none
+{
+    let word: u32 = load_u32_le(code, offset);
+    // UDIV / SDIV (32-bit and 64-bit): sf 0 0 11010110 Rm 00001 o1 Rn Rd
+    let next_divs: u64 = match (word & 0x7FE0F800u32) == 0x1AC00800u32 {
+        true -> divs + 1u64,
+        false -> divs
+    };
+    // B.cond, CBZ / CBNZ, TBZ / TBNZ
+    let next_branches: u64 = match (word & 0xFF000010u32) == 0x54000000u32 || (word & 0x7E000000u32) == 0x34000000u32 || (word & 0x7E000000u32) == 0x36000000u32 {
+        true -> cond_branches + 1u64,
+        false -> cond_branches
+    };
+    // Scalar register-offset LDR / STR: size 111 V=0 00 opc 1 Rm option S 10 Rn Rt
+    let next_reg_mem: u64 = match (word & 0x3B200C00u32) == 0x38200800u32 {
+        true -> reg_mem + 1u64,
+        false -> reg_mem
+    };
+    audit_words(code, offset + 4u64, next_divs, next_branches, next_reg_mem)
+}
+
+public machine audit_bytes(
+    code: @[u8]
+) -> Arm64Audit
+    reaches none
+{
+    transition (code.length & 3u64) != 0u64 {
+        true -> Arm64Audit { ok: false, divs: 0u64, cond_branches: 0u64, reg_mem: 0u64 },
+        false -> audit_words(code, 0u64, 0u64, 0u64, 0u64)
+    }
+}
+
+// Confirm injected udiv, sdiv, b.eq, cbz, tbnz, and register-offset ldr are caught,
+// and unaligned code slices fail closed.
+public machine self_test(
+) -> bool8
+    reaches none
+{
+    // udiv x0,x1,x2 = 0x9ac20820; sdiv w0,w1,w2 = 0x1ac20c20;
+    // b.eq +8 = 0x54000040; cbz x0,+8 = 0xb4000040; tbnz w0,#0,+8 = 0x37000040;
+    // ldr x0,[x1,x2,lsl #3] = 0xf8627820
+    let sample: [u8; 24] = [
+        0x20u8, 0x08u8, 0xC2u8, 0x9Au8, 0x20u8, 0x0Cu8, 0xC2u8, 0x1Au8, 0x40u8, 0x00u8, 0x00u8, 0x54u8, 0x40u8, 0x00u8, 0x00u8, 0xB4u8, 0x40u8, 0x00u8, 0x00u8,
+        0x37u8, 0x20u8, 0x78u8, 0x62u8, 0xF8u8
+    ];
+    let res: Arm64Audit = audit_bytes(@sample[..]);
+    let bad_len: [u8; 3] = [0x00u8, 0x00u8, 0x00u8];
+    let bad_res: Arm64Audit = audit_bytes(@bad_len[..]);
+    res.ok && res.divs == 2u64 && res.cond_branches == 3u64 && res.reg_mem == 1u64 && !bad_res.ok
+}

@@ -290,8 +290,10 @@ encoding is statically proved canonical without runtime range branches or
   accesses on both targets. Because checked vector `asm machine` ops do not
   yet supply per-lane scalar postconditions, agreement with portable
   `chacha20::block` and RFC 8439 §2.3.2 is verified in `tests/native_aead`.
-- **Automated disassembly gate ([`tools/verify_constant_time.py`](../tools/verify_constant_time.py)):**
-  `make verify-constant-time` (run inside `make qualify` and CI) audits all
+- **Automated disassembly gate ([`tools/constant_time/`](../tools/constant_time/)):**
+  `make verify-constant-time` (run inside `make qualify` and CI) builds the
+  pure-Omega ELF64/x86-64/ARM64 decoder with `--every-validator` on both
+  targets (zero Python, zero `objdump`, zero dynamic linkage) and audits all
   eight native crypto executables across `linux_x86_64` and `linux_arm64` for
   zero whole-binary `div`/`idiv`/`udiv`/`sdiv` and enforces per-symbol branch
   and register-indexed memory budgets across 39 secret-touching routines.

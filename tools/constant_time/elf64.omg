@@ -1,0 +1,159 @@
+// Pure-Omega (`reaches none`) ELF64 header and executable segment validator.
+// Verifies little-endian ELF64 magic, extracts `e_machine`, and bounds the
+// executable `PT_LOAD` segment against the emitted `.text` symbol extent.
+
+public const ELF_MACHINE_X86_64: u16 = 62u16;
+public const ELF_MACHINE_AARCH64: u16 = 183u16;
+public const OMEGA_TEXT_FILE_OFFSET: u64 = 4096u64;
+
+public data ElfTextInfo [copy] {
+    ok: bool8;
+    machine_type: u16;
+    text_end: u64;
+}
+
+machine read_u16_le(
+    bytes: @[u8],
+    offset: u64
+) -> u16
+    requires embed(offset) + 2 <= embed(bytes.length)
+    reaches none
+{
+    let low: u16 = bytes[offset] as u16;
+    let high: u16 = bytes[offset + 1u64] as u16;
+    low | (high << 8u16)
+}
+
+machine read_u32_le(
+    bytes: @[u8],
+    offset: u64
+) -> u32
+    requires embed(offset) + 4 <= embed(bytes.length)
+    reaches none
+{
+    let b0: u32 = bytes[offset] as u32;
+    let b1: u32 = bytes[offset + 1u64] as u32;
+    let b2: u32 = bytes[offset + 2u64] as u32;
+    let b3: u32 = bytes[offset + 3u64] as u32;
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+machine read_u64_le(
+    bytes: @[u8],
+    offset: u64
+) -> u64
+    requires embed(offset) + 8 <= embed(bytes.length)
+    reaches none
+{
+    let low: u64 = read_u32_le(bytes, offset) as u64;
+    let high: u64 = read_u32_le(bytes, offset + 4u64) as u64;
+    low | (high << 32u64)
+}
+
+machine invalid_elf(
+) -> ElfTextInfo
+    reaches none
+{
+    ElfTextInfo { ok: false, machine_type: 0u16, text_end: 0u64 }
+}
+
+machine scan_phdrs(
+    bytes: @[u8],
+    phoff: u64,
+    phentsize: u64,
+    remaining: u64,
+    index: u64,
+    exec_end: u64
+) -> u64
+    requires embed(index) + embed(remaining) <= 65535
+    terminates by remaining
+    reaches none
+{
+    transition remaining == 0u64 {
+        true -> exec_end,
+        false -> scan_phdr_step(bytes, phoff, phentsize, remaining, index, exec_end)
+    }
+}
+
+machine scan_phdr_step(
+    bytes: @[u8],
+    phoff: u64,
+    phentsize: u64,
+    remaining: u64,
+    index: u64,
+    exec_end: u64
+) -> u64
+    requires remaining > 0u64 && embed(index) + embed(remaining) <= 65535
+    terminates by remaining
+    reaches none
+{
+    let entry_off: u64 = match phentsize >= 56u64 && phentsize <= 65535u64 && index <= 1024u64 && phoff <= bytes.length {
+        true -> {
+            let delta: u64 = index * phentsize;
+            match delta <= bytes.length - phoff && bytes.length - phoff - delta >= 56u64 {
+                true -> phoff + delta,
+                false -> bytes.length
+            }
+        },
+        false -> bytes.length
+    };
+    let next_exec_end: u64 = match entry_off <= bytes.length && bytes.length - entry_off >= 56u64 {
+        true -> {
+            let p_type: u32 = read_u32_le(bytes, entry_off);
+            let p_flags: u32 = read_u32_le(bytes, entry_off + 4u64);
+            let p_offset: u64 = read_u64_le(bytes, entry_off + 8u64);
+            let p_filesz: u64 = read_u64_le(bytes, entry_off + 32u64);
+            match p_type == 1u32 && (p_flags & 1u32) != 0u32 && p_offset <= bytes.length && p_filesz <= bytes.length - p_offset {
+                true -> {
+                    let candidate: u64 = p_offset + p_filesz;
+                    match candidate > exec_end {
+                        true -> candidate,
+                        false -> exec_end
+                    }
+                },
+                false -> exec_end
+            }
+        },
+        false -> exec_end
+    };
+    scan_phdrs(bytes, phoff, phentsize, remaining - 1u64, index + 1u64, next_exec_end)
+}
+
+public machine validate_text_region(
+    bytes: @[u8],
+    total_sym_bytes: u64
+) -> ElfTextInfo
+    reaches none
+{
+    let header_ok: bool8 = match bytes.length >= 64u64 {
+        true -> bytes[0u64] == 0x7Fu8 && bytes[1u64] == 69u8 && bytes[2u64] == 76u8 && bytes[3u64] == 70u8 && bytes[4u64] == 2u8 && bytes[5u64] == 1u8,
+        false -> false
+    };
+    transition header_ok {
+        false -> invalid_elf(),
+        true -> validate_segments(bytes, total_sym_bytes)
+    }
+}
+
+machine validate_segments(
+    bytes: @[u8],
+    total_sym_bytes: u64
+) -> ElfTextInfo
+    requires bytes.length >= 64u64
+    reaches none
+{
+    let machine_type: u16 = read_u16_le(bytes, 18u64);
+    let phoff: u64 = read_u64_le(bytes, 32u64);
+    let phentsize: u64 = read_u16_le(bytes, 54u64) as u64;
+    let phnum: u64 = read_u16_le(bytes, 56u64) as u64;
+    let exec_end: u64 = scan_phdrs(bytes, phoff, phentsize, phnum, 0u64, 0u64);
+    let fits: bool8 = total_sym_bytes <= bytes.length && OMEGA_TEXT_FILE_OFFSET <= bytes.length - total_sym_bytes && OMEGA_TEXT_FILE_OFFSET + total_sym_bytes <= exec_end;
+    transition fits {
+        true -> ElfTextInfo {
+                ok: true,
+                machine_type: machine_type,
+                text_end: OMEGA_TEXT_FILE_OFFSET + total_sym_bytes
+            },
+        false -> invalid_elf()
+    }
+}

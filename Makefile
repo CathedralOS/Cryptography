@@ -1,5 +1,5 @@
 OMEGA ?= omega
-SOURCES := build.omg openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg native/hash/sha2/*.omg examples/*/*.omg tests/*/*.omg benchmarks/*.omg benchmarks/compare/*.omg
+SOURCES := build.omg openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg native/hash/sha2/*.omg examples/*/*.omg tests/*/*.omg benchmarks/*.omg benchmarks/compare/*.omg tools/constant_time/*.omg
 SUITES := digests authentication aead unavailable native native_aead curve25519 pq long reference differential
 EXAMPLES := native_mac hosted_records
 
@@ -153,14 +153,19 @@ compare-benchmarks: build-comparator
 	paste -d'|' -- "$(BASELINE)" "$(CANDIDATE)" >"$(PAIRED_REPORT)"
 	timeout 10 build/compare/compare <"$(PAIRED_REPORT)"
 
-.PHONY: verify-constant-time
-verify-constant-time: verify-comparison native_aead curve25519 pq build-arm64
-	python3 tools/verify_constant_time.py --self-test >build/constant-time-audit.txt
-	python3 tools/verify_constant_time.py >>build/constant-time-audit.txt
+.PHONY: build-constant-time verify-constant-time
+build-constant-time: format-check
+	timeout 120 $(OMEGA) --check --verify tools/constant_time/build.omg </dev/null
+	timeout 120 $(OMEGA) build --every-validator --build-dir build/constant_time tools/constant_time/build.omg </dev/null
+	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/arm64/constant_time tools/constant_time/build.omg </dev/null
+	sha256sum build/constant_time/constant_time build/arm64/constant_time/constant_time >build/constant-time-sha256.txt
+
+verify-constant-time: build-constant-time verify-comparison native_aead curve25519 pq build-arm64
+	timeout 20 build/constant_time/constant_time </dev/null >build/constant-time-audit.txt
 	cat build/constant-time-audit.txt
 
-PURE_BINARIES := build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/pq/pq build/reference/reference build/long/million build/examples/native_mac/native_mac build/faults/faults build/comparison/comparison \
-                 build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/pq/pq build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison
+PURE_BINARIES := build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/pq/pq build/reference/reference build/long/million build/examples/native_mac/native_mac build/faults/faults build/comparison/comparison build/constant_time/constant_time \
+                 build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/pq/pq build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison build/arm64/constant_time/constant_time
 
 # Compile representative consumers again with all stage validators enabled.
 # Compare the resulting files to the ordinary binaries under test.
