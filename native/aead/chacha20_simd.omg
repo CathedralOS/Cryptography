@@ -1,0 +1,309 @@
+// Pure-Omega (`reaches none`) checked `asm machine` 4-lane SIMD ChaCha20 block
+// function (RFC 8439 Section 2.3). Lowers to verified SSE2 instructions on
+// `linux_x86_64`, verified NEON instructions on `linux_arm64`, and catalog
+// semantics under the Psi interpreter, with zero conditional branches and zero
+// `div`/`idiv`/`udiv`/`sdiv` instructions.
+
+asm machine vpaddd_row(
+    destination: @write [u32; 4],
+    left: @[u32; 4],
+    right: @[u32; 4]
+)
+    reaches none
+{
+    vpaddd $destination, left, right;
+    ret;
+}
+
+asm machine vpxor_row(
+    destination: @write [u32; 4],
+    left: @[u32; 4],
+    right: @[u32; 4]
+)
+    reaches none
+{
+    vpxor_u32x4 $destination, left, right;
+    ret;
+}
+
+asm machine vpor_row(
+    destination: @write [u32; 4],
+    left: @[u32; 4],
+    right: @[u32; 4]
+)
+    reaches none
+{
+    vpor_u32x4 $destination, left, right;
+    ret;
+}
+
+asm machine vpslld_row<const Count: u64>(
+    destination: @write [u32; 4],
+    source: @[u32; 4]
+)
+    requires Count < 32u64
+    reaches none
+{
+    vpslld $destination, source, Count;
+    ret;
+}
+
+asm machine vpsrld_row<const Count: u64>(
+    destination: @write [u32; 4],
+    source: @[u32; 4]
+)
+    requires Count < 32u64
+    reaches none
+{
+    vpsrld $destination, source, Count;
+    ret;
+}
+
+asm machine vpshufd_row<const Control: u64>(
+    destination: @write [u32; 4],
+    source: @[u32; 4]
+)
+    requires Control < 256u64
+    reaches none
+{
+    vpshufd $destination, source, Control;
+    ret;
+}
+
+asm machine vstore_row_le(
+    destination: @write [u8; 16],
+    source: @[u32; 4]
+)
+    reaches none
+{
+    vstore_le_u32x4 $destination, source;
+    ret;
+}
+
+data SimdState [copy] {
+    row0: [u32; 4];
+    row1: [u32; 4];
+    row2: [u32; 4];
+    row3: [u32; 4];
+}
+
+machine rotl_row<const Shift: u64, const Compl: u64>(
+    source: @[u32; 4]
+) -> [u32; 4]
+    requires Shift < 32u64 && Compl < 32u64 && Shift + Compl == 32u64
+    reaches none
+{
+    mutable left: [u32; 4];
+    mutable right: [u32; 4];
+    mutable out: [u32; 4];
+    vpslld_row::<Shift>(@write left, source);
+    vpsrld_row::<Compl>(@write right, source);
+    vpor_row(@write out, @left, @right);
+    out
+}
+
+// Execute 4 parallel ChaCha20 quarter-rounds across rows 0..3.
+machine simd_quarter_round(
+    state: @SimdState
+) -> SimdState
+    reaches none
+{
+    mutable a1: [u32; 4];
+    vpaddd_row(@write a1, @state.row0, @state.row1);
+    mutable d_xor1: [u32; 4];
+    vpxor_row(@write d_xor1, @state.row3, @a1);
+    let d1: [u32; 4] = rotl_row::<16u64, 16u64>(@d_xor1);
+
+    mutable c1: [u32; 4];
+    vpaddd_row(@write c1, @state.row2, @d1);
+    mutable b_xor1: [u32; 4];
+    vpxor_row(@write b_xor1, @state.row1, @c1);
+    let b1: [u32; 4] = rotl_row::<12u64, 20u64>(@b_xor1);
+
+    mutable a2: [u32; 4];
+    vpaddd_row(@write a2, @a1, @b1);
+    mutable d_xor2: [u32; 4];
+    vpxor_row(@write d_xor2, @d1, @a2);
+    let d2: [u32; 4] = rotl_row::<8u64, 24u64>(@d_xor2);
+
+    mutable c2: [u32; 4];
+    vpaddd_row(@write c2, @c1, @d2);
+    mutable b_xor2: [u32; 4];
+    vpxor_row(@write b_xor2, @b1, @c2);
+    let b2: [u32; 4] = rotl_row::<7u64, 25u64>(@b_xor2);
+
+    SimdState { row0: a2, row1: b2, row2: c2, row3: d2 }
+}
+
+machine simd_double_round(
+    state: @SimdState
+) -> SimdState
+    reaches none
+{
+    let after_cols: SimdState = simd_quarter_round(state);
+    mutable r1_diag: [u32; 4];
+    mutable r2_diag: [u32; 4];
+    mutable r3_diag: [u32; 4];
+    vpshufd_row::<0x39u64>(@write r1_diag, @after_cols.row1);
+    vpshufd_row::<0x4Eu64>(@write r2_diag, @after_cols.row2);
+    vpshufd_row::<0x93u64>(@write r3_diag, @after_cols.row3);
+    let diag_in: SimdState = SimdState {
+        row0: after_cols.row0,
+        row1: r1_diag,
+        row2: r2_diag,
+        row3: r3_diag
+    };
+    let after_diags: SimdState = simd_quarter_round(@diag_in);
+    mutable r1_out: [u32; 4];
+    mutable r2_out: [u32; 4];
+    mutable r3_out: [u32; 4];
+    vpshufd_row::<0x93u64>(@write r1_out, @after_diags.row1);
+    vpshufd_row::<0x4Eu64>(@write r2_out, @after_diags.row2);
+    vpshufd_row::<0x39u64>(@write r3_out, @after_diags.row3);
+    SimdState {
+        row0: after_diags.row0,
+        row1: r1_out,
+        row2: r2_out,
+        row3: r3_out
+    }
+}
+
+machine load_le32_bytes(
+    b0: u8,
+    b1: u8,
+    b2: u8,
+    b3: u8
+) -> u32
+    reaches none
+{
+    (b0 as u32) | ((b1 as u32) << 8u32) | ((b2 as u32) << 16u32) | ((b3 as u32) << 24u32)
+}
+
+// Compute one 64-byte ChaCha20 keystream block via checked 4-lane SIMD `asm machine` ops.
+// Produces the exact same RFC 8439 Section 2.3 block as portable `|chacha20|::block`.
+public machine block_simd(
+    key: @[u8; 32],
+    counter: u32,
+    nonce: @[u8; 12]
+) -> [u8; 64]
+    reaches none
+{
+    let initial: SimdState = SimdState {
+        row0: [0x61707865u32, 0x3320646eu32, 0x79622d32u32, 0x6b206574u32],
+        row1: [
+            load_le32_bytes(key[0u64], key[1u64], key[2u64], key[3u64]),
+            load_le32_bytes(key[4u64], key[5u64], key[6u64], key[7u64]),
+            load_le32_bytes(key[8u64], key[9u64], key[10u64], key[11u64]),
+            load_le32_bytes(key[12u64], key[13u64], key[14u64], key[15u64])
+        ],
+        row2: [
+            load_le32_bytes(key[16u64], key[17u64], key[18u64], key[19u64]),
+            load_le32_bytes(key[20u64], key[21u64], key[22u64], key[23u64]),
+            load_le32_bytes(key[24u64], key[25u64], key[26u64], key[27u64]),
+            load_le32_bytes(key[28u64], key[29u64], key[30u64], key[31u64])
+        ],
+        row3: [
+            counter,
+            load_le32_bytes(nonce[0u64], nonce[1u64], nonce[2u64], nonce[3u64]),
+            load_le32_bytes(nonce[4u64], nonce[5u64], nonce[6u64], nonce[7u64]),
+            load_le32_bytes(nonce[8u64], nonce[9u64], nonce[10u64], nonce[11u64])
+        ]
+    };
+
+    // Unrolled 10 double rounds (20 rounds) -> zero loop branches, straight-line SIMD.
+    let s1: SimdState = simd_double_round(@initial);
+    let s2: SimdState = simd_double_round(@s1);
+    let s3: SimdState = simd_double_round(@s2);
+    let s4: SimdState = simd_double_round(@s3);
+    let s5: SimdState = simd_double_round(@s4);
+    let s6: SimdState = simd_double_round(@s5);
+    let s7: SimdState = simd_double_round(@s6);
+    let s8: SimdState = simd_double_round(@s7);
+    let s9: SimdState = simd_double_round(@s8);
+    let s10: SimdState = simd_double_round(@s9);
+
+    mutable out0: [u32; 4];
+    mutable out1: [u32; 4];
+    mutable out2: [u32; 4];
+    mutable out3: [u32; 4];
+    vpaddd_row(@write out0, @s10.row0, @initial.row0);
+    vpaddd_row(@write out1, @s10.row1, @initial.row1);
+    vpaddd_row(@write out2, @s10.row2, @initial.row2);
+    vpaddd_row(@write out3, @s10.row3, @initial.row3);
+
+    mutable bytes0: [u8; 16];
+    mutable bytes1: [u8; 16];
+    mutable bytes2: [u8; 16];
+    mutable bytes3: [u8; 16];
+    vstore_row_le(@write bytes0, @out0);
+    vstore_row_le(@write bytes1, @out1);
+    vstore_row_le(@write bytes2, @out2);
+    vstore_row_le(@write bytes3, @out3);
+
+    [
+        bytes0[0u64],
+        bytes0[1u64],
+        bytes0[2u64],
+        bytes0[3u64],
+        bytes0[4u64],
+        bytes0[5u64],
+        bytes0[6u64],
+        bytes0[7u64],
+        bytes0[8u64],
+        bytes0[9u64],
+        bytes0[10u64],
+        bytes0[11u64],
+        bytes0[12u64],
+        bytes0[13u64],
+        bytes0[14u64],
+        bytes0[15u64],
+        bytes1[0u64],
+        bytes1[1u64],
+        bytes1[2u64],
+        bytes1[3u64],
+        bytes1[4u64],
+        bytes1[5u64],
+        bytes1[6u64],
+        bytes1[7u64],
+        bytes1[8u64],
+        bytes1[9u64],
+        bytes1[10u64],
+        bytes1[11u64],
+        bytes1[12u64],
+        bytes1[13u64],
+        bytes1[14u64],
+        bytes1[15u64],
+        bytes2[0u64],
+        bytes2[1u64],
+        bytes2[2u64],
+        bytes2[3u64],
+        bytes2[4u64],
+        bytes2[5u64],
+        bytes2[6u64],
+        bytes2[7u64],
+        bytes2[8u64],
+        bytes2[9u64],
+        bytes2[10u64],
+        bytes2[11u64],
+        bytes2[12u64],
+        bytes2[13u64],
+        bytes2[14u64],
+        bytes2[15u64],
+        bytes3[0u64],
+        bytes3[1u64],
+        bytes3[2u64],
+        bytes3[3u64],
+        bytes3[4u64],
+        bytes3[5u64],
+        bytes3[6u64],
+        bytes3[7u64],
+        bytes3[8u64],
+        bytes3[9u64],
+        bytes3[10u64],
+        bytes3[11u64],
+        bytes3[12u64],
+        bytes3[13u64],
+        bytes3[14u64],
+        bytes3[15u64]
+    ]
+}

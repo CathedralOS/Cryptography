@@ -39,12 +39,12 @@ together to compare results.
   complete byte layout against the supplied final words.
 * [SHA-3](../native/hash/sha3.omg), [SHAKE](../native/hash/shake.omg) and
   [KMAC256](../native/mac/kmac256.omg) use the pinned Omega core's
-  [Keccak sponge](https://github.com/CathedralOS/Omega/blob/2e2c0831adb946a55361b0a04dad3be08c015820/source/library/core/cryptography/sha3.omg).
+  [Keccak sponge](https://github.com/CathedralOS/Omega/blob/194d93dc1b9b081a86451f043929d1c2e3c999fc/source/library/core/cryptography/sha3.omg).
   The [hash domains](../native/hash/domains.omg) describe cursor, phase and
   width constraints. Each access plan names its issuers, writers and
   consumers alongside the type. Only SHAKE finalization can issue a reader,
   even when another sponge already has a valid squeezing cursor.
-* [BLAKE3](../native/hash/blake3.omg) uses the same [portable Omega core](https://github.com/CathedralOS/Omega/blob/2e2c0831adb946a55361b0a04dad3be08c015820/source/library/core/cryptography/blake3_portable.omg)
+* [BLAKE3](../native/hash/blake3.omg) uses the same [portable Omega core](https://github.com/CathedralOS/Omega/blob/194d93dc1b9b081a86451f043929d1c2e3c999fc/source/library/core/cryptography/blake3_portable.omg)
   on both targets. Its input loop stops at chunk counter `0xffffffff`.
   The wrapper allows at most that many 1,024-byte chunks. The final full
   block stays buffered until more input arrives, so the largest admitted
@@ -60,7 +60,10 @@ together to compare results.
   pure-Omega [ChaCha20](../native/aead/chacha20.omg) (proved quarter-round
   ARX steps and counter-overflow impossibility) with pure-Omega
   [Poly1305](../native/aead/poly1305.omg) (proved 5×26-bit field arithmetic
-  and canonical reduction modulo $2^{130}-5$). [Native AEAD sessions](../native/aead/session.omg)
+  and canonical reduction modulo $2^{130}-5$). [Checked SIMD ChaCha20](../native/aead/chacha20_simd.omg)
+  provides a 4-lane `asm machine` fast path (`vpaddd`, `vpxor_u32x4`, `vpor_u32x4`,
+  `vpslld`, `vpsrld`, `vpshufd`, `vstore_le_u32x4`) lowering to SSE2 on x86-64,
+  NEON on ARM64, and catalog semantics in Psi. [Native AEAD sessions](../native/aead/session.omg)
   wrap this in a linear `Sender<'storage>` enforced by `AccessPlan` with
   strictly monotonic nonce reservation, proved key wipe on `close`, and
   proved plaintext buffer zeroization on any authentication failure.
@@ -102,6 +105,7 @@ together to compare results.
 | Public names, imports or authority | [Runnable consumers](../examples/) | `make verify-examples` |
 | Domain, lifetime or access policy | [Rejected consumers](../tests/compile_fail/) and a valid use in the matching suite | `make verify-rejections` |
 | Native implementation | [Published vectors](../tests/native/), [executable reference](../tests/reference/) and [provider comparisons](../tests/differential/) | `make verify-native verify-differential` |
+| Secret-touching machine code | [Constant-time disassembly gate](../tools/verify_constant_time.py) across x86-64 and ARM64 | `make verify-constant-time` |
 | Hosted wrapper or ABI | [Real records](../tests/aead/), [null provider](../tests/unavailable/) and [synthetic failures](../tests/faults/) | `make verify-openssl verify-faults` |
 
 Finish with `make qualify`. See the [verification record](verification.md)

@@ -1,6 +1,7 @@
 // Pure-Omega (`reaches none`) RFC 8439, edge-case, and linear session tests
 // for native ChaCha20-Poly1305.
 use {crypto_native}/aead/chacha20.omg;
+use {crypto_native}/aead/chacha20_simd.omg;
 use {crypto_native}/aead/poly1305.omg;
 use {crypto_native}/aead/chacha20_poly1305.omg as aead;
 use {crypto_native}/aead/session.omg;
@@ -107,6 +108,14 @@ machine check_chacha20_block_rfc8439()
     ];
     let actual: [u8; 64] = |chacha20|::block(@key, 1, @nonce);
     require_true(slices_equal(@actual[..], @expected[..], 0));
+    let actual_simd: [u8; 64] = |chacha20_simd|::block_simd(@key, 1, @nonce);
+    require_true(slices_equal(@actual_simd[..], @expected[..], 0));
+    let portable_zero: [u8; 64] = |chacha20|::block(@key, 0, @nonce);
+    let simd_zero: [u8; 64] = |chacha20_simd|::block_simd(@key, 0, @nonce);
+    require_true(slices_equal(@simd_zero[..], @portable_zero[..], 0));
+    let portable_max: [u8; 64] = |chacha20|::block(@key, 4294967295u32, @nonce);
+    let simd_max: [u8; 64] = |chacha20_simd|::block_simd(@key, 4294967295u32, @nonce);
+    require_true(slices_equal(@simd_max[..], @portable_max[..], 0));
 }
 
 // RFC 8439 section 2.5.2 Poly1305 MAC test vector.

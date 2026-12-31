@@ -31,9 +31,12 @@ proof search.
 | [ChaCha20](../native/aead/chacha20.omg) | Proves the RFC 8439 `"expand 32-byte k"` ASCII little-endian constants, quarter-round half-step ARX equations (`quarter_half_16_12`, `quarter_half_8_7`), `add_initial` wrapping 32-bit state additions, 64-byte little-endian `serialize`, and counter-overflow impossibility across `xor_stream` / `xor_blocks` (`embed(input.length) - embed(offset) + embed(counter) * 64 <= 2^38`). |
 | [Poly1305](../native/aead/poly1305.omg) | Proves RFC 8439 `r` clamping and 5×26-bit limb unpacking, exact schoolbook convolution modulo $2^{130}-5$, overflow-free `u64` limb bounds across `carry_reduce`, `normalize`, and branchless `canonicalize` via an exact two-half (52-bit / 78-bit) integer telescope, canonical output range `0 <= eval < 2^130 - 5`, branchless `split26_bit` / `ct_select_reduced`, and 16-byte AEAD length encoding. |
 | [Native ChaCha20-Poly1305](../native/aead/chacha20_poly1305.omg) and [linear session](../native/aead/session.omg) | Pure `reaches none` RFC 8439 §2.8 AEAD with proved 16-byte XOR/OR tag comparison (`equal16`), proved total zeroization on `open_record_witnessed` / `session::open_witnessed` failure (`plaintext[target] == 0` for any `target < 4096`), `AccessPlan`-enforced linear `Sender<'storage>` (issuance, reads, writes, consumption), strictly monotonic counter reservation (`sender.next == old(sender.next) + 1`), proved 96-bit `record_nonce`, and proved 32-byte key zeroization on `close`. |
+| [ChaCha20 SIMD](../native/aead/chacha20_simd.omg) | Checked 4-lane `asm machine` ChaCha20 block (`vpaddd`, `vpxor_u32x4`, `vpor_u32x4`, `vpslld`, `vpsrld`, `vpshufd`, `vstore_le_u32x4`), `reaches none`, zero `Unsafe`, lowering to SSE2 on x86-64, NEON on ARM64, and catalog semantics in Psi with zero conditional branches, zero divisions, and zero register-indexed memory accesses. |
 | [Field25519](../native/curve25519/field.omg) | Proves 10-limb alternating 26/25-bit unsigned `u64` bounds (zero overflow, no `u128`), exact 10-limb schoolbook multiplication equations modulo $2^{255}-19$, exact 5-pair (51-bit) congruence modulo $2^{255}-19$ across `carry_reduce_witnessed`, `normalize_witnessed`, and branchless `canonicalize_witnessed`, canonical output range `0 <= eval < 2^255 - 19`, branchless `cswap` and `ct_select`, canonical 32-byte `to_bytes` (`result[31] < 128`), and strict `from_bytes_canonical_y`. |
 | [X25519](../native/curve25519/x25519.omg) | Proves RFC 7748 §5 scalar clamping (`result[0] == scalar[0] & 248`, `result[31] == (scalar[31] & 127) | 64`), reduced coordinate invariants across all 255 branchless Montgomery ladder steps, constant-time all-zero / low-order rejection with zeroed `SharedSecret` on failure, and `AccessPlan`-enforced linear `SecretKey<'storage>` with proved 32-byte key zeroization on `close`. |
 | [Ed25519](../native/curve25519/ed25519.omg) and [scalars mod L](../native/curve25519/scalar.omg) | Proves strict canonical scalar range `is_canonical` ($0 \le S < L$), constant-time branchless `reduce32`/`reduce64`/`muladd_bytes` over $L$, complete extended twisted Edwards arithmetic over proved `Field25519` and `SHA-512`, strict canonical point decoding (rejecting $y \ge p$, non-curve points, and negative zero), small-order public key rejection, and `AccessPlan`-enforced linear `SigningKey<'storage>` with proved 32-byte seed zeroization on `close`. |
+| [ML-KEM-768](../native/pq/ml_kem768.omg) | Type-enforced canonical `CoeffQ` (`< 3329`), proved zero-`div` branchless Barrett reduction (`mul_mod_q_witnessed`, `div_6658_exact`), proved NTT/INTT bounds, FIPS 203 §7.2/§7.3 key validation, proved branchless implicit rejection (`ct_select_u8`/`select_byte_at`), and `AccessPlan`-enforced linear `DecapsulationKey<'storage>` with proved 2400-byte zeroization on `close`. |
+| [ML-DSA-65](../native/pq/ml_dsa65.omg) | Type-enforced canonical `CoeffQ` (`< 8380417`), proved exact unscaled zero-`div` Solinas reduction (`mul_mod_q_witnessed`), proved `power2round` and `decompose` reconstructions, proved NTT/INTT bounds, strict norm and canonical hint checks, and `AccessPlan`-enforced linear `SigningKey<'storage>` with proved 4032-byte zeroization on `close`. |
 | [OpenSSL](../openssl/digest.omg) | Context operations require nonzero handles, updates fit the 4096-byte buffer and API results have either zero length or exactly the algorithm's width. |
 | [Managed sender](../openssl/session.omg) | The sender carries a valid budget and a counter at most equal to that budget. Each reservation returns the old counter and increases it by exactly one. The nonce encoder requires a 24-bit index and checks the nine zero bytes and three big-endian index bytes. The access plan limits issuance, field access, mutation and consumption. |
 | [MAC](../openssl/mac.omg) and [STUN](../openssl/stun.omg) | Hosted MAC and credential calls return zero length or the selected profile width. Successful raw MAC verification requires the full tag length. |
@@ -308,6 +311,43 @@ Qualification runs `readelf -d` and `readelf -lW` on every service-free
 executable in `PURE_BINARIES`. It rejects dynamic sections, dynamic
 segments and interpreter segments. See `build/native-linkage.txt` and
 `build/native-segments.txt`. Omega checks the declared service reach separately.
+
+### Automated constant-time disassembly gate
+
+`make verify-constant-time` runs [`tools/verify_constant_time.py`](../tools/verify_constant_time.py)
+(including its built-in negative `--self-test` that injects `div`, `udiv`,
+`sdiv`, `je`, `b.eq`, `cbz`, `tbz`, and register-indexed loads) against all
+eight native crypto executables (`comparison`, `native_aead`, `curve25519`,
+and `pq` on both `linux_x86_64` and `linux_arm64`), writing the audit report
+to `build/constant-time-audit.txt` (uploaded in CI's `qualification-evidence`
+artifact):
+
+1. **Whole-binary division ban:** fails on any x86-64 `div`/`idiv` or
+   AArch64 `udiv`/`sdiv` anywhere in the emitted `.text` of all eight binaries.
+2. **Branchless straight-line secret routines:** fails on any unexpected
+   conditional branch (`jcc` on x86-64 excluding Omega's exact 17-instruction
+   fixed-size inline struct-copy sequence; `b.cond`/`cbz`/`cbnz`/`tbz`/`tbnz`
+   on ARM64) across 39 secret-touching symbols covering MAC comparison
+   (`equal32`, `equal64`), ChaCha20 portable and checked `asm machine` SIMD
+   (`block`, `block_simd`, `run_double_rounds`, `xor_bytes`), Poly1305
+   (`absorb_block`, `finalize`), key/plaintext wipes, Field25519
+   (`sub`, `mul`, `canonicalize_witnessed`, `canonicalize`, `to_bytes`),
+   Ed25519 scalars and point addition (`shift_add_bit_mod_l`, `add_raw_mod_l`,
+   `reduce64_to_bytes`, `muladd_bytes`, `point_add`, `sha512_two`,
+   `sha512_three`), X25519 (`ladder_step`), and ML-KEM-768 / ML-DSA-65
+   secret polynomial, encoding, implicit-rejection, and wipe loops.
+3. **No secret-indexed memory accesses:** fails on any non-memcpy x86-64 SIB
+   load/store or ARM64 register-offset `LDR`/`STR` in straight-line secret
+   arithmetic routines (`chacha20::block`, `chacha20_simd::block_simd`,
+   `poly1305::{absorb_block,finalize}`, `field::*`, `scalar::{shift_add_bit_mod_l,add_raw_mod_l}`,
+   `x25519::ladder_step`, `ed25519::{point_add,sha512_two,sha512_three}`).
+
+[`native/aead/chacha20_simd.omg`](../native/aead/chacha20_simd.omg) is also
+checked in [`tests/native_aead/main.omg`](../tests/native_aead/main.omg)
+against RFC 8439 §2.3.2 and portable `chacha20::block` at counters `0`, `1`,
+and `0xFFFFFFFF` under Psi (`omega run`), native x86-64 (SSE2, `--every-validator`),
+and native ARM64 (NEON, `--every-validator`), emitting zero branches, zero
+divisions, and zero register-indexed memory accesses on both architectures.
 
 ### Benchmark comparisons
 
