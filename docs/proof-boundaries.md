@@ -205,3 +205,26 @@ helper works on both supported targets. The
 [native view rules](https://github.com/CathedralOS/Omega/blob/2e2c0831adb946a55361b0a04dad3be08c015820/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
 require a compiler to reject placements it cannot realize. Recheck
 native builds as well as contracts when moving these calls.
+
+## Exact large-prime modular arithmetic (Poly1305 $2^{130}-5$)
+
+Open `embed(...)` linear equations in Stage 06 require constant
+coefficients below $2^{127}$ (`i128` carrier); writing a single equation
+with modulus $2^{130}-5$ directly triggers incomplete code 36.
+[`poly1305.omg`](../native/aead/poly1305.omg) closes this gap without
+weakening the theorem by splitting the exact congruence modulo $2^{130}-5$
+into two linked integer halves (`mod_p_low` over the low 52 bits with
+explicit `mid_carry`, and `mod_p_high` over the high 78 bits with
+`quotient * 2^78`), where every coefficient is at most $2^{78} < 2^{127}$
+and the linear combination $\text{low} + 2^{52} \cdot \text{high}$ is
+identically $\text{eval}(a) - \text{eval}(b) = q \cdot (2^{130}-5)$.
+Branchless single-bit carry extraction (`split26_bit`) uses
+`(word >= 67108864) as u64`, and `ct_select_reduced` bundles all five
+limbs into one record select. On `linux_x86_64`, `chacha20::block`,
+`poly1305::absorb_block`, and `poly1305::finalize` compile with zero
+conditional branches and zero `div`/`idiv` instructions. Because Omega's
+specification does not yet include first-class constant-time secret
+tainting or guaranteed non-elided zeroization in `AccessPlan` retirement,
+zeroization is proved functionally (`clear_array`) and constant-time
+machine code is audited on emitted binaries.
+

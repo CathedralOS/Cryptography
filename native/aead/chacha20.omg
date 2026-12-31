@@ -1,0 +1,481 @@
+// RFC 8439 sections 2.1-2.4: pure-Omega ChaCha20 block function and
+// counter-overflow-proved stream XOR.
+use {omega}/language/core/proof/foundation.omg as proof;
+
+// RFC 8439 section 2.8 reserves block counter 0 for the Poly1305 one-time key
+// and encrypts plaintext starting from counter 1, capping the stream at
+// (2^32 - 1) full 64-byte blocks so the 32-bit block counter never wraps.
+public const MAX_ENCRYPT_BYTES: u64 = 274877906880;
+
+public domain u64::EncryptLength requires self <= MAX_ENCRYPT_BYTES;
+
+const CONST_0: u32 = 0x61707865;
+const CONST_1: u32 = 0x3320646e;
+const CONST_2: u32 = 0x79622d32;
+const CONST_3: u32 = 0x6b206574;
+
+let rotl16(word: u32): u32 = (word <<% 16) | (word >> 16);
+let rotl12(word: u32): u32 = (word <<% 12) | (word >> 20);
+let rotl8(word: u32): u32 = (word <<% 8) | (word >> 24);
+let rotl7(word: u32): u32 = (word <<% 7) | (word >> 25);
+
+let le32_value(first: u8, second: u8, third: u8, fourth: u8): |proof|::Strict<0> = true;
+
+machine load_le32(
+    first: u8,
+    second: u8,
+    third: u8,
+    fourth: u8
+) -> u32
+    ensures embed(result) == embed(first) + embed(second) * 256 + embed(third) * 65536 + embed(fourth) * 16777216
+    reaches none
+{
+    (first as u32) + (second as u32) * 256 + (third as u32) * 65536 + (fourth as u32) * 16777216
+}
+
+machine store_le32(
+    word: u32
+) -> [u8; 4]
+    ensures result[0] == ((word & 255) as u8)
+    ensures result[1] == (((word >> 8) & 255) as u8)
+    ensures result[2] == (((word >> 16) & 255) as u8)
+    ensures result[3] == (((word >> 24) & 255) as u8)
+    reaches none
+{
+    [
+        (word & 255) as u8,
+        ((word >> 8) & 255) as u8,
+        ((word >> 16) & 255) as u8,
+        ((word >> 24) & 255) as u8
+    ]
+}
+
+data QuarterWords [copy] {
+    first: u32;
+    second: u32;
+    third: u32;
+    fourth: u32;
+}
+
+// RFC 8439 section 2.1 quarter round split into its two proved half-rounds.
+machine quarter_half_16_12(
+    first: u32,
+    second: u32,
+    third: u32,
+    fourth: u32
+) -> QuarterWords
+    ensures result.first == first +% second
+    ensures result.fourth == (((fourth ^ result.first) <<% 16) | ((fourth ^ result.first) >> 16))
+    ensures result.third == third +% result.fourth
+    ensures result.second == (((second ^ result.third) <<% 12) | ((second ^ result.third) >> 20))
+    reaches none
+{
+    let a1: u32 = first +% second;
+    let x1: u32 = fourth ^ a1;
+    let d1: u32 = (x1 <<% 16) | (x1 >> 16);
+    let c1: u32 = third +% d1;
+    let x2: u32 = second ^ c1;
+    let b1: u32 = (x2 <<% 12) | (x2 >> 20);
+    QuarterWords { first: a1, second: b1, third: c1, fourth: d1 }
+}
+
+machine quarter_half_8_7(
+    first: u32,
+    second: u32,
+    third: u32,
+    fourth: u32
+) -> QuarterWords
+    ensures result.first == first +% second
+    ensures result.fourth == (((fourth ^ result.first) <<% 8) | ((fourth ^ result.first) >> 24))
+    ensures result.third == third +% result.fourth
+    ensures result.second == (((second ^ result.third) <<% 7) | ((second ^ result.third) >> 25))
+    reaches none
+{
+    let a2: u32 = first +% second;
+    let x3: u32 = fourth ^ a2;
+    let d2: u32 = (x3 <<% 8) | (x3 >> 24);
+    let c2: u32 = third +% d2;
+    let x4: u32 = second ^ c2;
+    let b2: u32 = (x4 <<% 7) | (x4 >> 25);
+    QuarterWords { first: a2, second: b2, third: c2, fourth: d2 }
+}
+
+machine quarter_round(
+    first: u32,
+    second: u32,
+    third: u32,
+    fourth: u32
+) -> QuarterWords
+    reaches none
+{
+    let mid: QuarterWords = quarter_half_16_12(first, second, third, fourth);
+    quarter_half_8_7(mid.first, mid.second, mid.third, mid.fourth)
+}
+
+data BlockState [copy] {
+    w0: u32;
+    w1: u32;
+    w2: u32;
+    w3: u32;
+    w4: u32;
+    w5: u32;
+    w6: u32;
+    w7: u32;
+    w8: u32;
+    w9: u32;
+    w10: u32;
+    w11: u32;
+    w12: u32;
+    w13: u32;
+    w14: u32;
+    w15: u32;
+}
+
+machine double_round(
+    state: BlockState
+) -> BlockState
+    reaches none
+{
+    // Column rounds: (0,4,8,12), (1,5,9,13), (2,6,10,14), (3,7,11,15)
+    let col0: QuarterWords = quarter_round(state.w0, state.w4, state.w8, state.w12);
+    let col1: QuarterWords = quarter_round(state.w1, state.w5, state.w9, state.w13);
+    let col2: QuarterWords = quarter_round(state.w2, state.w6, state.w10, state.w14);
+    let col3: QuarterWords = quarter_round(state.w3, state.w7, state.w11, state.w15);
+
+    // Diagonal rounds: (0,5,10,15), (1,6,11,12), (2,7,8,13), (3,4,9,14)
+    let diag0: QuarterWords = quarter_round(col0.first, col1.second, col2.third, col3.fourth);
+    let diag1: QuarterWords = quarter_round(col1.first, col2.second, col3.third, col0.fourth);
+    let diag2: QuarterWords = quarter_round(col2.first, col3.second, col0.third, col1.fourth);
+    let diag3: QuarterWords = quarter_round(col3.first, col0.second, col1.third, col2.fourth);
+
+    BlockState {
+        w0: diag0.first,
+        w1: diag1.first,
+        w2: diag2.first,
+        w3: diag3.first,
+        w4: diag3.second,
+        w5: diag0.second,
+        w6: diag1.second,
+        w7: diag2.second,
+        w8: diag2.third,
+        w9: diag3.third,
+        w10: diag0.third,
+        w11: diag1.third,
+        w12: diag1.fourth,
+        w13: diag2.fourth,
+        w14: diag3.fourth,
+        w15: diag0.fourth
+    }
+}
+
+machine run_double_rounds(
+    state: BlockState,
+    remaining: u64
+) -> BlockState
+    requires remaining <= 10
+    terminates by remaining
+    reaches none
+{
+    transition {
+        remaining > 0 -> step(state, remaining),
+        _ -> state
+    }
+
+    machine step(
+        state: BlockState,
+        remaining: u64
+    ) -> BlockState
+        requires remaining > 0 && remaining <= 10
+        terminates by remaining
+    {
+        let next_state: BlockState = double_round(state);
+        run_double_rounds(next_state, remaining - 1)
+    }
+}
+
+// RFC 8439 section 2.3 initial state matrix: "expand 32-byte k", 256-bit key,
+// 32-bit counter, 96-bit nonce.
+machine init_state(
+    key: @[u8; 32],
+    counter: u32,
+    nonce: @[u8; 12]
+) -> BlockState
+    ensures embed(result.w0) == 0x65 + 0x78 * 256 + 0x70 * 65536 + 0x61 * 16777216
+    ensures embed(result.w1) == 0x6e + 0x64 * 256 + 0x20 * 65536 + 0x33 * 16777216
+    ensures embed(result.w2) == 0x32 + 0x2d * 256 + 0x62 * 65536 + 0x79 * 16777216
+    ensures embed(result.w3) == 0x74 + 0x65 * 256 + 0x20 * 65536 + 0x6b * 16777216
+    ensures result.w12 == counter
+    reaches none
+{
+    BlockState {
+        w0: CONST_0,
+        w1: CONST_1,
+        w2: CONST_2,
+        w3: CONST_3,
+        w4: load_le32(key[0], key[1], key[2], key[3]),
+        w5: load_le32(key[4], key[5], key[6], key[7]),
+        w6: load_le32(key[8], key[9], key[10], key[11]),
+        w7: load_le32(key[12], key[13], key[14], key[15]),
+        w8: load_le32(key[16], key[17], key[18], key[19]),
+        w9: load_le32(key[20], key[21], key[22], key[23]),
+        w10: load_le32(key[24], key[25], key[26], key[27]),
+        w11: load_le32(key[28], key[29], key[30], key[31]),
+        w12: counter,
+        w13: load_le32(nonce[0], nonce[1], nonce[2], nonce[3]),
+        w14: load_le32(nonce[4], nonce[5], nonce[6], nonce[7]),
+        w15: load_le32(nonce[8], nonce[9], nonce[10], nonce[11])
+    }
+}
+
+machine add_initial(
+    working: BlockState,
+    initial: BlockState
+) -> BlockState
+    ensures result.w0 == working.w0 +% initial.w0
+    ensures result.w1 == working.w1 +% initial.w1
+    ensures result.w2 == working.w2 +% initial.w2
+    ensures result.w3 == working.w3 +% initial.w3
+    ensures result.w4 == working.w4 +% initial.w4
+    ensures result.w5 == working.w5 +% initial.w5
+    ensures result.w6 == working.w6 +% initial.w6
+    ensures result.w7 == working.w7 +% initial.w7
+    ensures result.w8 == working.w8 +% initial.w8
+    ensures result.w9 == working.w9 +% initial.w9
+    ensures result.w10 == working.w10 +% initial.w10
+    ensures result.w11 == working.w11 +% initial.w11
+    ensures result.w12 == working.w12 +% initial.w12
+    ensures result.w13 == working.w13 +% initial.w13
+    ensures result.w14 == working.w14 +% initial.w14
+    ensures result.w15 == working.w15 +% initial.w15
+    reaches none
+{
+    BlockState {
+        w0: working.w0 +% initial.w0,
+        w1: working.w1 +% initial.w1,
+        w2: working.w2 +% initial.w2,
+        w3: working.w3 +% initial.w3,
+        w4: working.w4 +% initial.w4,
+        w5: working.w5 +% initial.w5,
+        w6: working.w6 +% initial.w6,
+        w7: working.w7 +% initial.w7,
+        w8: working.w8 +% initial.w8,
+        w9: working.w9 +% initial.w9,
+        w10: working.w10 +% initial.w10,
+        w11: working.w11 +% initial.w11,
+        w12: working.w12 +% initial.w12,
+        w13: working.w13 +% initial.w13,
+        w14: working.w14 +% initial.w14,
+        w15: working.w15 +% initial.w15
+    }
+}
+
+let word_le_bytes(output: [u8; 64], offset: u64, word: u32): |proof|::Strict<0> = output[offset] == ((word & 255) as u8) && output[offset + 1] == (((word >> 8) & 255) as u8)
+    && output[offset + 2] == (((word >> 16) & 255) as u8) && output[offset + 3] == (((word >> 24) & 255) as u8);
+
+machine serialize(
+    state: BlockState
+) -> [u8; 64]
+    ensures word_le_bytes(result, 0, state.w0) && word_le_bytes(result, 4, state.w1)
+    ensures word_le_bytes(result, 8, state.w2) && word_le_bytes(result, 12, state.w3)
+    ensures word_le_bytes(result, 16, state.w4) && word_le_bytes(result, 20, state.w5)
+    ensures word_le_bytes(result, 24, state.w6) && word_le_bytes(result, 28, state.w7)
+    ensures word_le_bytes(result, 32, state.w8) && word_le_bytes(result, 36, state.w9)
+    ensures word_le_bytes(result, 40, state.w10) && word_le_bytes(result, 44, state.w11)
+    ensures word_le_bytes(result, 48, state.w12) && word_le_bytes(result, 52, state.w13)
+    ensures word_le_bytes(result, 56, state.w14) && word_le_bytes(result, 60, state.w15)
+    reaches none
+{
+    let b0: [u8; 4] = store_le32(state.w0);
+    let b1: [u8; 4] = store_le32(state.w1);
+    let b2: [u8; 4] = store_le32(state.w2);
+    let b3: [u8; 4] = store_le32(state.w3);
+    let b4: [u8; 4] = store_le32(state.w4);
+    let b5: [u8; 4] = store_le32(state.w5);
+    let b6: [u8; 4] = store_le32(state.w6);
+    let b7: [u8; 4] = store_le32(state.w7);
+    let b8: [u8; 4] = store_le32(state.w8);
+    let b9: [u8; 4] = store_le32(state.w9);
+    let b10: [u8; 4] = store_le32(state.w10);
+    let b11: [u8; 4] = store_le32(state.w11);
+    let b12: [u8; 4] = store_le32(state.w12);
+    let b13: [u8; 4] = store_le32(state.w13);
+    let b14: [u8; 4] = store_le32(state.w14);
+    let b15: [u8; 4] = store_le32(state.w15);
+    [
+        b0[0],
+        b0[1],
+        b0[2],
+        b0[3],
+        b1[0],
+        b1[1],
+        b1[2],
+        b1[3],
+        b2[0],
+        b2[1],
+        b2[2],
+        b2[3],
+        b3[0],
+        b3[1],
+        b3[2],
+        b3[3],
+        b4[0],
+        b4[1],
+        b4[2],
+        b4[3],
+        b5[0],
+        b5[1],
+        b5[2],
+        b5[3],
+        b6[0],
+        b6[1],
+        b6[2],
+        b6[3],
+        b7[0],
+        b7[1],
+        b7[2],
+        b7[3],
+        b8[0],
+        b8[1],
+        b8[2],
+        b8[3],
+        b9[0],
+        b9[1],
+        b9[2],
+        b9[3],
+        b10[0],
+        b10[1],
+        b10[2],
+        b10[3],
+        b11[0],
+        b11[1],
+        b11[2],
+        b11[3],
+        b12[0],
+        b12[1],
+        b12[2],
+        b12[3],
+        b13[0],
+        b13[1],
+        b13[2],
+        b13[3],
+        b14[0],
+        b14[1],
+        b14[2],
+        b14[3],
+        b15[0],
+        b15[1],
+        b15[2],
+        b15[3]
+    ]
+}
+
+public machine block(
+    key: @[u8; 32],
+    counter: u32,
+    nonce: @[u8; 12]
+) -> [u8; 64]
+    reaches none
+{
+    let initial: BlockState = init_state(key, counter, nonce);
+    let mixed: BlockState = run_double_rounds(initial, 10);
+    let finished: BlockState = add_initial(mixed, initial);
+    serialize(finished)
+}
+
+// XOR input with the ChaCha20 keystream starting at initial_counter.
+// The precondition guarantees the 32-bit block counter never wraps across any
+// block of the message, so counter + 1 uses checked arithmetic.
+public machine xor_stream(
+    key: @[u8; 32],
+    initial_counter: u32,
+    nonce: @[u8; 12],
+    input: @[u8],
+    output: @mutable [u8]
+)
+    requires output.length == input.length
+    requires embed(input.length) + embed(initial_counter) * 64 <= 274877906944
+    reaches none
+{
+    transition {
+        input.length == 0 -> {},
+        _ -> xor_blocks(key, initial_counter as u64, nonce, input, output, 0)
+    }
+}
+
+machine xor_blocks(
+    key: @[u8; 32],
+    counter: u64,
+    nonce: @[u8; 12],
+    input: @[u8],
+    output: @mutable [u8],
+    offset: u64
+)
+    requires output.length == input.length && offset < input.length && counter <= 4294967295
+    requires embed(input.length) - embed(offset) + embed(counter) * 64 <= 274877906944
+    terminates by input.length - offset
+    reaches none
+{
+    let keystream: [u8; 64] = block(key, counter as u32, nonce);
+    let remaining: u64 = input.length - offset;
+    transition {
+        remaining > 64 -> step_more(key, counter, nonce, @keystream, input, output, offset),
+        _ -> xor_bytes(@keystream, @input[offset..], @mutable output[offset..], 0)
+    }
+
+    machine step_more(
+        key: @[u8; 32],
+        counter: u64,
+        nonce: @[u8; 12],
+        keystream: @[u8; 64],
+        input: @[u8],
+        output: @mutable [u8],
+        offset: u64
+    )
+        requires output.length == input.length && offset < input.length && input.length - offset > 64
+        requires counter <= 4294967295 && embed(input.length) - embed(offset) + embed(counter) * 64 <= 274877906944
+        terminates by input.length - offset
+    {
+        xor_bytes(keystream, @input[offset..offset + 64], @mutable output[offset..offset + 64], 0);
+        xor_blocks(key, counter + 1, nonce, input, output, offset + 64)
+    }
+}
+
+machine xor_byte(
+    left: u8,
+    right: u8
+) -> u8
+    ensures result == (left ^ right)
+    reaches none
+{
+    left ^ right
+}
+
+machine xor_bytes(
+    keystream: @[u8; 64],
+    input: @[u8],
+    output: @mutable [u8],
+    index: u64
+)
+    requires input.length <= 64 && output.length == input.length && index <= input.length
+    terminates by input.length - index
+    reaches none
+{
+    transition {
+        index < input.length -> step(keystream, input, output, index),
+        _ -> {}
+    }
+
+    machine step(
+        keystream: @[u8; 64],
+        input: @[u8],
+        output: @mutable [u8],
+        index: u64
+    )
+        requires input.length <= 64 && output.length == input.length && index < input.length
+        terminates by input.length - index
+    {
+        let mixed: u8 = xor_byte(input[index], keystream[index]);
+        output[index] = mixed;
+        xor_bytes(keystream, input, output, index + 1)
+    }
+}

@@ -1,8 +1,10 @@
 use {crypto_openssl}/digest.omg;
+use {crypto_openssl}/aead.omg as openssl_aead;
 use {crypto_native}/hash/sha256.omg;
 use {crypto_native}/mac/hmac_sha256.omg as hmac;
 use {crypto_native}/mac/hmac_sha512.omg as wide_mac;
 use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
+use {crypto_native}/aead/chacha20_poly1305.omg as native_aead;
 use {omega}/language/core/collections/slice.omg;
 use oracle.omg;
 use corpus.omg;
@@ -13,6 +15,9 @@ machine main()
     mutable data: [u8; 16386];
     pattern(@mutable data[..], 0);
     sweep(@data, 0);
+    sweep_aead(@data, 0);
+    check_aead_case(@data, 1024, 33);
+    check_aead_case(@data, 4096, 65);
     // Offset the start as well as crossing the EVP staging boundary.
     hash(@data[1..4096]);
     hash(@data[1..4097]);
@@ -20,6 +25,110 @@ machine main()
     hash(@data[1..8194]);
     hash(@data[1..]);
     |corpus|::run();
+}
+
+machine sweep_aead(
+    data: @[u8; 16386],
+    message_bytes: u64
+)
+    requires message_bytes <= 128
+    crashes? Trap
+    terminates by 128 - message_bytes
+{
+    check_aead_case(data, message_bytes, (message_bytes * 3) % 67);
+    transition {
+        message_bytes < 128 -> sweep_aead(data, message_bytes + 1),
+        _ -> {}
+    }
+}
+
+machine check_aead_case(
+    data: @[u8; 16386],
+    pt_len: u64,
+    aad_len: u64
+)
+    requires pt_len <= 4096 && aad_len <= 256
+    crashes? Trap
+{
+    let key_offset: u64 = (pt_len % 31) + 100;
+    mutable key_bytes: [u8; 32];
+    copy_bytes(@data[key_offset..key_offset + 32], @mutable key_bytes[..], 0);
+    mutable nonce_bytes: [u8; 12];
+    copy_bytes(@data[key_offset + 40..key_offset + 52], @mutable nonce_bytes[..], 0);
+
+    let aad: @[u8] = @data[500..500 + aad_len];
+    let pt: @[u8] = @data[1000..1000 + pt_len];
+
+    let o_key: |openssl_aead|::Key<'_> = |openssl_aead|::Key { bytes: @key_bytes };
+    let o_nonce: |openssl_aead|::Nonce = |openssl_aead|::Nonce { bytes: nonce_bytes };
+    mutable o_ct: [u8; 4096];
+    mutable o_tag: |openssl_aead|::Tag;
+    let o_status: |openssl_aead|::Status = |openssl_aead|::seal_with_nonce(
+        |openssl_aead|::Algorithm::ChaCha20Poly1305,
+        @o_key,
+        @o_nonce,
+        aad,
+        pt,
+        @mutable o_ct,
+        @mutable o_tag
+    );
+    |oracle|::check(o_status in |openssl_aead|::Status::Success);
+
+    let n_key: |native_aead|::Key<'_> = |native_aead|::Key { bytes: @key_bytes };
+    let n_nonce: |native_aead|::Nonce = |native_aead|::Nonce { bytes: nonce_bytes };
+    mutable n_ct: [u8; 4096];
+    mutable n_tag: |native_aead|::Tag;
+    let n_status: |native_aead|::Status = |native_aead|::seal(@n_key, @n_nonce, aad, pt, @mutable n_ct[..pt_len], @mutable n_tag);
+    |oracle|::check(n_status in |native_aead|::Status::Success);
+    |oracle|::check(|slice|::bytes_equal(@o_ct[..pt_len], @n_ct[..pt_len]));
+    |oracle|::check(|slice|::bytes_equal(@o_tag.bytes[..], @n_tag.bytes[..]));
+
+    // Cross-decrypt OpenSSL ciphertext+tag with native open and vice versa.
+    mutable n_plain: [u8; 4096];
+    let n_open_tag: |native_aead|::Tag = |native_aead|::Tag { bytes: o_tag.bytes };
+    let n_open: |native_aead|::Status = |native_aead|::open(@n_key, @n_nonce, aad, @o_ct[..pt_len], @n_open_tag, @mutable n_plain[..pt_len]);
+    |oracle|::check(n_open in |native_aead|::Status::Success);
+    |oracle|::check(|slice|::bytes_equal(@n_plain[..pt_len], pt));
+
+    mutable o_plain: [u8; 4096];
+    let o_open_tag: |openssl_aead|::Tag = |openssl_aead|::Tag { bytes: n_tag.bytes };
+    let o_open: |openssl_aead|::Status = |openssl_aead|::open(
+        |openssl_aead|::Algorithm::ChaCha20Poly1305,
+        @o_key,
+        @o_nonce,
+        aad,
+        @n_ct[..pt_len],
+        @o_open_tag,
+        @mutable o_plain
+    );
+    |oracle|::check(o_open in |openssl_aead|::Status::Success);
+    |oracle|::check(|slice|::bytes_equal(@o_plain[..pt_len], pt));
+}
+
+machine copy_bytes(
+    src: @[u8],
+    dst: @mutable [u8],
+    index: u64
+)
+    requires src.length == dst.length && index <= src.length
+    terminates by src.length - index
+{
+    transition {
+        index < src.length -> step(src, dst, index),
+        _ -> {}
+    }
+
+    machine step(
+        src: @[u8],
+        dst: @mutable [u8],
+        index: u64
+    )
+        requires src.length == dst.length && index < src.length
+        terminates by src.length - index
+    {
+        dst[index] = src[index];
+        copy_bytes(src, dst, index + 1)
+    }
 }
 
 machine hash(

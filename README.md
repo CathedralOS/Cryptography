@@ -7,7 +7,7 @@ also targets Linux ARM64.
 | Package path | Import root | Authority | Operations |
 | --- | --- | --- | --- |
 | [openssl](openssl/) | `{crypto_openssl}` | `ForeignCodeExecution` | OpenSSL 3 AES-256-GCM, ChaCha20-Poly1305, ephemeral keys, SHA-256, SHA-384, SHA-512, WebSocket challenge, HMAC and STUN/TURN credentials |
-| [native](native/) | `{crypto_native}` | `reaches none` | SHA-2, SHA-3, SHAKE, BLAKE3, HMAC-SHA-256, HMAC-SHA-512, HKDF-SHA-256 and KMAC256 |
+| [native](native/) | `{crypto_native}` | `reaches none` | SHA-2, SHA-3, SHAKE, BLAKE3, HMAC-SHA-256, HMAC-SHA-512, HKDF-SHA-256, KMAC256, ChaCha20-Poly1305 and linear AEAD sessions |
 
 Use a maintained provider on hosted systems. A provider error must end the
 operation. No package automatically switches implementations. The new native
@@ -69,6 +69,8 @@ reserves space for the HMAC inner pad. Existing numeric bounds still work.
 | [mac/hmac_sha512.omg](native/mac/hmac_sha512.omg) | `sign(key, message)`, `accept(key, message, tag)` | Typed 64-byte tag or a Boolean |
 | [mac/kmac256.omg](native/mac/kmac256.omg) | `sign(key, message, customization)`, `accept(key, message, customization, tag)` | Typed 64-byte tag or a Boolean |
 | [kdf/hkdf_sha256.omg](native/kdf/hkdf_sha256.omg) | `derive(salt, input_key_material, info, output)` | Fills a mutable slice of 1–8160 bytes. Other lengths return false and leave the destination untouched. |
+| [aead/chacha20_poly1305.omg](native/aead/chacha20_poly1305.omg) | `seal(...)`, `open(...)` | RFC 8439 ChaCha20-Poly1305 AEAD; clears plaintext on any failure or tag mismatch |
+| [aead/session.omg](native/aead/session.omg) | `start(...)`, `seal(...)`, `open(...)`, `close(move sender)` | Linear `AccessPlan` nonce-safe AEAD sender with proved key and rejected-plaintext zeroization |
 
 For new protocols prefer the fixed-width typed API. Each MAC module has
 its own `Key<'storage>` and `Tag`. A key borrows a 64-byte array for HMAC-SHA-512

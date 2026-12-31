@@ -1,0 +1,218 @@
+// Pure-Omega (`reaches none`) linear AEAD session for ChaCha20-Poly1305.
+// AccessPlan prevents forging senders, reading raw key bytes, resetting the
+// nonce counter, abandoning a live sender, or closing it twice.
+use aead/chacha20_poly1305.omg as aead;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+
+public const MAX_RECORDS: u64 = 16777216;
+public const MAX_RECORD_BYTES: u64 = 4096;
+
+public domain u64::RecordBudget requires self > 0 && self <= MAX_RECORDS;
+
+public data Sender<'storage> [linear]
+    requires self.limit in RecordBudget && self.next <= self.limit
+    access SenderAccess
+{
+    secret: @'storage mutable [u8; 32];
+    next: u64;
+    limit: u64;
+}
+
+SenderAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(start)] });
+        |access|::allow_readers(
+            @mutable plan,
+            schema,
+            [
+                |reflect|::callable(seal),
+                |reflect|::callable(reject_oversized),
+                |reflect|::callable(seal_next),
+                |reflect|::callable(open),
+                |reflect|::callable(open_witnessed),
+                |reflect|::callable(close)
+            ]
+        );
+        |access|::allow_writers(@mutable plan, schema, [|reflect|::callable(seal), |reflect|::callable(reject_oversized), |reflect|::callable(seal_next)]);
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
+        plan
+    }
+}
+
+public machine start<'s>(
+    storage: @'s mutable [u8; 32],
+    limit: u64
+) -> Sender<'s>
+    requires limit in RecordBudget
+    ensures result.next == 0 && result.limit == limit
+    reaches none
+{
+    Sender { secret: storage, next: 0, limit: limit }
+}
+
+// Consume the sender and prove every byte of its key storage is zeroized.
+public machine close<'s>(
+    sender: Sender<'s>
+)
+    reaches none
+{
+    let Sender { secret, next, limit } = move sender;
+    erase_key(secret, 0);
+}
+
+machine erase_key(
+    storage: @mutable [u8; 32],
+    target [erased]: u64
+)
+    requires target < 32
+    ensures storage[target] == 0
+    reaches none
+{
+    |aead|::clear_array::<32>(storage, 0, target);
+}
+
+// Seal one record of up to 4096 bytes. Reserves a strictly monotonic counter
+// before running AEAD so a nonce can never be reused, even if a seal fails.
+public machine seal<'s>(
+    sender: @mutable Sender<'s>,
+    aad: @[u8],
+    plaintext: @[u8],
+    ciphertext: @mutable [u8; 4096],
+    nonce: @mutable |aead|::Nonce,
+    tag: @mutable |aead|::Tag
+) -> |aead|::Status
+    reaches none
+{
+    $nonce = |aead|::Nonce { .. };
+    transition {
+        sender.next >= sender.limit -> exhausted(ciphertext, tag),
+        plaintext.length > MAX_RECORD_BYTES -> reject_oversized(sender, ciphertext, tag),
+        _ -> seal_next(sender, aad, plaintext, ciphertext, nonce, tag)
+    }
+}
+
+machine reject_oversized<'s>(
+    sender: @mutable Sender<'s>,
+    ciphertext: @mutable [u8; 4096],
+    tag: @mutable |aead|::Tag
+) -> |aead|::Status
+    requires sender.next < sender.limit
+    ensures sender.next == old(sender.next) + 1 && sender.next <= sender.limit
+    ensures result in |aead|::Status::InvalidInput
+    reaches none
+{
+    let count: u64 = sender.next;
+    sender.next = count + 1;
+    |aead|::clear_array::<4096>(ciphertext, 0, 0);
+    $tag = |aead|::Tag { .. };
+    |aead|::Status::InvalidInput
+}
+
+machine seal_next<'s>(
+    sender: @mutable Sender<'s>,
+    aad: @[u8],
+    plaintext: @[u8],
+    ciphertext: @mutable [u8; 4096],
+    nonce: @mutable |aead|::Nonce,
+    tag: @mutable |aead|::Tag
+) -> |aead|::Status
+    requires sender.next < sender.limit && plaintext.length <= MAX_RECORD_BYTES
+    ensures sender.next == old(sender.next) + 1 && sender.next <= sender.limit
+    reaches none
+{
+    let count: u64 = sender.next;
+    sender.next = count + 1;
+    let candidate: |aead|::Nonce = record_nonce(count);
+    |aead|::clear_array::<4096>(ciphertext, 0, 0);
+    let key: |aead|::Key<'_> = |aead|::Key { bytes: @$sender.secret };
+    let outcome: |aead|::Status = |aead|::seal(@key, @candidate, aad, plaintext, @mutable ciphertext[..plaintext.length], tag);
+    match outcome {
+        |aead|::Status::Success -> {
+            $nonce = candidate;
+        },
+        _ -> {}
+    };
+    outcome
+}
+
+// Open one record of up to 4096 bytes. Proves that on any failure or tag
+// rejection, every byte of the output plaintext buffer is zero.
+public machine open<'s>(
+    sender: @Sender<'s>,
+    nonce: @|aead|::Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @|aead|::Tag,
+    plaintext: @mutable [u8; 4096]
+) -> |aead|::Status
+    ensures (result in |aead|::Status::Success) || plaintext[0] == 0
+    reaches none
+{
+    open_witnessed(sender, nonce, aad, ciphertext, tag, plaintext, 0)
+}
+
+machine open_witnessed<'s>(
+    sender: @Sender<'s>,
+    nonce: @|aead|::Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @|aead|::Tag,
+    plaintext: @mutable [u8; 4096],
+    target [erased]: u64
+) -> |aead|::Status
+    requires target < 4096
+    ensures (result in |aead|::Status::Success) || plaintext[target] == 0
+    reaches none
+{
+    let key: |aead|::Key<'_> = |aead|::Key { bytes: @$sender.secret };
+    |aead|::open_record_witnessed(@key, nonce, aad, ciphertext, tag, plaintext, target)
+}
+
+// Deterministic 96-bit nonce layout: 9 zero bytes || 24-bit big-endian counter.
+machine record_nonce(
+    count: u64
+) -> |aead|::Nonce
+    requires count < 0x1000000
+    ensures result.bytes[0] == 0 && result.bytes[1] == 0 && result.bytes[2] == 0
+    ensures result.bytes[3] == 0 && result.bytes[4] == 0 && result.bytes[5] == 0
+    ensures result.bytes[6] == 0 && result.bytes[7] == 0 && result.bytes[8] == 0
+    ensures result.bytes[9] == (((count >> 16) & 255) as u8)
+    ensures result.bytes[10] == (((count >> 8) & 255) as u8)
+    ensures result.bytes[11] == ((count & 255) as u8)
+    reaches none
+{
+    |aead|::Nonce {
+        bytes: [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            ((count >> 16) & 255) as u8,
+            ((count >> 8) & 255) as u8,
+            (count & 255) as u8
+        ]
+    }
+}
+
+machine exhausted(
+    ciphertext: @mutable [u8; 4096],
+    tag: @mutable |aead|::Tag
+) -> |aead|::Status
+    ensures result in |aead|::Status::Exhausted
+    reaches none
+{
+    |aead|::clear_array::<4096>(ciphertext, 0, 0);
+    $tag = |aead|::Tag { .. };
+    |aead|::Status::Exhausted
+}

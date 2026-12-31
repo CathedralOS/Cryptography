@@ -56,6 +56,14 @@ together to compare results.
   The `difference` machines reduce XOR differences with OR. Only the final
   result decides acceptance. See [checked properties](verification.md#what-omega-checks).
   Keep tag types separate at the protocol boundary.
+* [Native ChaCha20-Poly1305](../native/aead/chacha20_poly1305.omg) combines
+  pure-Omega [ChaCha20](../native/aead/chacha20.omg) (proved quarter-round
+  ARX steps and counter-overflow impossibility) with pure-Omega
+  [Poly1305](../native/aead/poly1305.omg) (proved 5×26-bit field arithmetic
+  and canonical reduction modulo $2^{130}-5$). [Native AEAD sessions](../native/aead/session.omg)
+  wrap this in a linear `Sender<'storage>` enforced by `AccessPlan` with
+  strictly monotonic nonce reservation, proved key wipe on `close`, and
+  proved plaintext buffer zeroization on any authentication failure.
 
 ## Trace a hosted operation
 

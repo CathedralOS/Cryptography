@@ -1,0 +1,764 @@
+// RFC 8439 section 2.5: pure-Omega Poly1305 with proved exact field
+// arithmetic modulo 2^130 - 5 using five 26-bit limbs, proved clamping,
+// proved carry bounds, and branchless canonical final reduction.
+//
+// Exact congruence mod (2^130 - 5) is proved via a two-half (52-bit / 78-bit)
+// integer telescope whose coefficients stay strictly below 2^79 (within i128):
+//   Low:  a0 + a1*2^26 + q*5 == b0 + b1*2^26 + c_mid*2^52
+//   High: c_mid + a2 + a3*2^26 + a4*2^52 == b2 + b3*2^26 + b4*2^52 + q*2^78
+// Multiplying High by 2^52 and adding Low cancels c_mid*2^52 identically and
+// yields eval(a) == eval(b) + q*(2^130 - 5) with zero approximation.
+use {omega}/language/core/proof/foundation.omg as proof;
+
+public data Limbs [copy] {
+    l0: u64;
+    l1: u64;
+    l2: u64;
+    l3: u64;
+    l4: u64;
+}
+
+data ReducedResult [copy] {
+    limbs: Limbs;
+    mid_carry: u64;
+    folded_carry: u64;
+}
+
+data SplitBits [copy] {
+    lo: u64;
+    hi: u64;
+}
+
+data ClampedR [copy] {
+    r0: u64;
+    r1: u64;
+    r2: u64;
+    r3: u64;
+    r4: u64;
+    s1: u64;
+    s2: u64;
+    s3: u64;
+    s4: u64;
+}
+
+let reduced_limbs(value: Limbs): |proof|::Strict<0> = value.l0 < 67108864 && value.l1 < 67109120 && value.l2 < 67108864 && value.l3 < 67108864
+    && value.l4 < 67108864;
+
+let tight_limbs(value: Limbs): |proof|::Strict<0> = value.l0 < 67108864 && value.l1 < 67108864 && value.l2 < 67108864 && value.l3 < 67108864 && value.l4 < 67108864;
+
+// For 5 tight 26-bit limbs (each < 2^26), eval(v) < 2^130 - 5 holds iff the
+// limbs do not lie in the 5-element tail [2^130 - 5, 2^130).
+let canonical_mod_p(value: Limbs): |proof|::Strict<0> = tight_limbs(value) && (value.l4 < 67108863 || value.l3 < 67108863 || value.l2 < 67108863
+    || value.l1 < 67108863 || value.l0 < 67108859);
+
+let clamped_bounds(key_r: ClampedR): |proof|::Strict<0> = key_r.r0 < 67108864 && key_r.r1 < 67108864 && key_r.r2 < 67108864 && key_r.r3 < 67108864
+    && key_r.r4 < 16777216 && key_r.s1 == key_r.r1 * 5 && key_r.s2 == key_r.r2 * 5 && key_r.s3 == key_r.r3 * 5 && key_r.s4 == key_r.r4 * 5;
+
+let limbs_eq_le4(l0: u64, l1: u64, l2: u64, l3: u64, l4: u64, w0: u64, w1: u64, w2: u64, w3: u64, hibit: u64): |proof|::Strict<0> = embed(l0) + embed(l1) * 67108864 + embed(l2) * 67108864 * 67108864 + embed(l3) * 67108864 * 67108864 * 67108864 + embed(l4) * 67108864 * 67108864 * 67108864 * 67108864 == embed(w0) + embed(w1) * 4294967296 + embed(w2) * 4294967296 * 4294967296 + embed(w3) * 4294967296 * 4294967296 * 4294967296 + embed(hibit) * 67108864 * 67108864 * 67108864 * 67108864;
+
+let mod_p_low(a0: u64, a1: u64, b0: u64, b1: u64, mid_carry: u64, folded_carry: u64): |proof|::Strict<0> = embed(a0) + embed(a1) * 67108864 + embed(folded_carry) * 5 == embed(b0) + embed(b1) * 67108864 + embed(mid_carry) * 67108864 * 67108864;
+
+let mod_p_high(a2: u64, a3: u64, a4: u64, b2: u64, b3: u64, b4: u64, mid_carry: u64, folded_carry: u64): |proof|::Strict<0> = embed(mid_carry) + embed(a2) + embed(a3) * 67108864 + embed(a4) * 67108864 * 67108864 == embed(b2) + embed(b3) * 67108864 + embed(b4) * 67108864 * 67108864 + embed(folded_carry) * 67108864 * 67108864 * 67108864;
+
+// Euclidean split helpers parameterized by a compile-time quotient bound so
+// every caller gets exact scalar range propagation alongside exact integer math.
+machine split26<const HiLimit: u64>(
+    word: u64
+) -> SplitBits
+    requires HiLimit <= 274877906943 && word < HiLimit * 67108864
+    ensures result.lo == word % 67108864 && result.lo < 67108864
+    ensures result.hi == word / 67108864 && result.hi < HiLimit
+    ensures embed(result.hi) * 67108864 + embed(result.lo) == embed(word)
+    reaches none
+{
+    SplitBits { lo: word % 67108864, hi: word / 67108864 }
+}
+
+// Specialized single-bit carry split (word < 2^26 + 256) used by normalize and canonicalize.
+machine split26_bit(
+    word: u64
+) -> SplitBits
+    requires word < 67109120
+    ensures result.lo < 67108864
+    ensures result.hi == 0 || result.hi == 1
+    ensures word >= 67108864 || result.hi == 0
+    ensures word >= 67108864 || result.lo == word
+    ensures word < 67108864 || result.hi == 1
+    ensures word < 67108864 || result.lo == word - 67108864
+    ensures embed(result.hi) * 67108864 + embed(result.lo) == embed(word)
+    reaches none
+{
+    let carry_bit: bool8 = word >= 67108864;
+    let hi: u64 = carry_bit as u64;
+    let lo: u64 = word - hi * 67108864;
+    SplitBits { lo: lo, hi: hi }
+}
+
+machine split20<const HiLimit: u64>(
+    word: u64
+) -> SplitBits
+    requires HiLimit <= 17592186044415 && word < HiLimit * 1048576
+    ensures result.lo == word % 1048576 && result.lo < 1048576
+    ensures result.hi == word / 1048576 && result.hi < HiLimit
+    ensures embed(result.hi) * 1048576 + embed(result.lo) == embed(word)
+    reaches none
+{
+    SplitBits { lo: word % 1048576, hi: word / 1048576 }
+}
+
+machine split14<const HiLimit: u64>(
+    word: u64
+) -> SplitBits
+    requires HiLimit <= 1125899906842623 && word < HiLimit * 16384
+    ensures result.lo == word % 16384 && result.lo < 16384
+    ensures result.hi == word / 16384 && result.hi < HiLimit
+    ensures embed(result.hi) * 16384 + embed(result.lo) == embed(word)
+    reaches none
+{
+    SplitBits { lo: word % 16384, hi: word / 16384 }
+}
+
+machine split8<const HiLimit: u64>(
+    word: u64
+) -> SplitBits
+    requires HiLimit <= 72057594037927935 && word < HiLimit * 256
+    ensures result.lo == word % 256 && result.lo < 256
+    ensures result.hi == word / 256 && result.hi < HiLimit
+    ensures embed(result.hi) * 256 + embed(result.lo) == embed(word)
+    reaches none
+{
+    SplitBits { lo: word % 256, hi: word / 256 }
+}
+
+machine load_le32_u64(
+    first: u8,
+    second: u8,
+    third: u8,
+    fourth: u8
+) -> u64
+    ensures embed(result) == embed(first) + embed(second) * 256 + embed(third) * 65536 + embed(fourth) * 16777216
+    ensures result < 4294967296
+    reaches none
+{
+    (first as u64) + (second as u64) * 256 + (third as u64) * 65536 + (fourth as u64) * 16777216
+}
+
+machine load_le32_clamped(
+    first: u8,
+    second: u8,
+    third: u8,
+    fourth: u8
+) -> u64
+    requires fourth <= 15
+    ensures embed(result) == embed(first) + embed(second) * 256 + embed(third) * 65536 + embed(fourth) * 16777216
+    ensures result < 268435456
+    reaches none
+{
+    (first as u64) + (second as u64) * 256 + (third as u64) * 65536 + (fourth as u64) * 16777216
+}
+
+// RFC 8439 section 2.5 clamping:
+//   r[3], r[7], r[11], r[15] have their top 4 bits cleared (& 15)
+//   r[4], r[8], r[12] have their bottom 2 bits cleared (& 252)
+machine clamp_low4(
+    byte: u8
+) -> u8
+    ensures result == (byte & 15) && result <= 15
+    reaches none
+{
+    byte & 15
+}
+
+machine clamp_r(
+    key: @[u8; 32]
+) -> ClampedR
+    ensures clamped_bounds(result)
+    reaches none
+{
+    let w0: u64 = load_le32_clamped(key[0], key[1], key[2], clamp_low4(key[3]));
+    let w1: u64 = load_le32_clamped(key[4] & 252, key[5], key[6], clamp_low4(key[7]));
+    let w2: u64 = load_le32_clamped(key[8] & 252, key[9], key[10], clamp_low4(key[11]));
+    let w3: u64 = load_le32_clamped(key[12] & 252, key[13], key[14], clamp_low4(key[15]));
+    unpack_clamped_words(w0, w1, w2, w3)
+}
+
+machine unpack_clamped_words(
+    w0: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64
+) -> ClampedR
+    requires w0 < 4294967296 && w1 < 4294967296 && w2 < 4294967296 && w3 < 268435456
+    ensures clamped_bounds(result)
+    ensures limbs_eq_le4(result.r0, result.r1, result.r2, result.r3, result.r4, w0, w1, w2, w3, 0)
+    reaches none
+{
+    let p0: SplitBits = split26::<64>(w0);
+    let p1: SplitBits = split20::<4096>(w1);
+    let p2: SplitBits = split14::<262144>(w2);
+    let p3: SplitBits = split8::<1048576>(w3);
+    let r0: u64 = p0.lo;
+    let r1: u64 = p0.hi + p1.lo * 64;
+    let r2: u64 = p1.hi + p2.lo * 4096;
+    let r3: u64 = p2.hi + p3.lo * 262144;
+    let r4: u64 = p3.hi;
+    ClampedR {
+        r0: r0,
+        r1: r1,
+        r2: r2,
+        r3: r3,
+        r4: r4,
+        s1: r1 * 5,
+        s2: r2 * 5,
+        s3: r3 * 5,
+        s4: r4 * 5
+    }
+}
+
+machine unpack_block(
+    block: @[u8; 16],
+    hibit: u64
+) -> Limbs
+    requires hibit == 0 || hibit == 16777216
+    ensures tight_limbs(result)
+    reaches none
+{
+    let w0: u64 = load_le32_u64(block[0], block[1], block[2], block[3]);
+    let w1: u64 = load_le32_u64(block[4], block[5], block[6], block[7]);
+    let w2: u64 = load_le32_u64(block[8], block[9], block[10], block[11]);
+    let w3: u64 = load_le32_u64(block[12], block[13], block[14], block[15]);
+    unpack_block_words(w0, w1, w2, w3, hibit)
+}
+
+machine unpack_block_words(
+    w0: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64,
+    hibit: u64
+) -> Limbs
+    requires w0 < 4294967296 && w1 < 4294967296 && w2 < 4294967296 && w3 < 4294967296
+    requires hibit == 0 || hibit == 16777216
+    ensures tight_limbs(result)
+    ensures limbs_eq_le4(result.l0, result.l1, result.l2, result.l3, result.l4, w0, w1, w2, w3, hibit)
+    reaches none
+{
+    let p0: SplitBits = split26::<64>(w0);
+    let p1: SplitBits = split20::<4096>(w1);
+    let p2: SplitBits = split14::<262144>(w2);
+    let p3: SplitBits = split8::<16777216>(w3);
+    let l0: u64 = p0.lo;
+    let l1: u64 = p0.hi + p1.lo * 64;
+    let l2: u64 = p1.hi + p2.lo * 4096;
+    let l3: u64 = p2.hi + p3.lo * 262144;
+    let l4: u64 = p3.hi + hibit;
+    Limbs { l0: l0, l1: l1, l2: l2, l3: l3, l4: l4 }
+}
+
+// Carry propagation after schoolbook multiply, folding top carry c4 by 5
+// (2^130 == 5 mod (2^130 - 5)). Proves exact two-half congruence mod (2^130 - 5)
+// and tight output limb bounds (l1 < 2^26 + 256).
+machine carry_reduce(
+    d0: u64,
+    d1: u64,
+    d2: u64,
+    d3: u64,
+    d4: u64
+) -> ReducedResult
+    requires d0 < 190000000000000000 && d1 < 190000000000000000 && d2 < 190000000000000000 && d3 < 190000000000000000 && d4 < 50000000000000000
+    ensures reduced_limbs(result.limbs)
+    ensures mod_p_low(d0, d1, result.limbs.l0, result.limbs.l1, result.mid_carry, result.folded_carry)
+    ensures mod_p_high(d2, d3, d4, result.limbs.l2, result.limbs.l3, result.limbs.l4, result.mid_carry, result.folded_carry)
+    reaches none
+{
+    let p0: SplitBits = split26::<3000000000>(d0);
+    let s1: u64 = d1 + p0.hi;
+    let p1: SplitBits = split26::<3000000000>(s1);
+    let s2: u64 = d2 + p1.hi;
+    let p2: SplitBits = split26::<3000000000>(s2);
+    let s3: u64 = d3 + p2.hi;
+    let p3: SplitBits = split26::<3000000000>(s3);
+    let s4: u64 = d4 + p3.hi;
+    let p4: SplitBits = split26::<1000000000>(s4);
+    let folded0: u64 = p0.lo + p4.hi * 5;
+    let p5: SplitBits = split26::<256>(folded0);
+    let out1: u64 = p1.lo + p5.hi;
+    ReducedResult {
+        limbs: Limbs { l0: p5.lo, l1: out1, l2: p2.lo, l3: p3.lo, l4: p4.lo },
+        mid_carry: p1.hi,
+        folded_carry: p4.hi
+    }
+}
+
+// Schoolbook Poly1305 product modulo 2^130 - 5 before carry propagation.
+// Proves every schoolbook accumulator matches exact 5-limb convolution with
+// upper cross-terms folded by 5 (since 2^130 == 5 mod (2^130 - 5)) and fits
+// strictly within carry_reduce's overflow-free bounds.
+data ProductWords [copy] {
+    d0: u64;
+    d1: u64;
+    d2: u64;
+    d3: u64;
+    d4: u64;
+}
+
+machine schoolbook_mod_p(
+    acc: Limbs,
+    key_r: ClampedR
+) -> ProductWords
+    requires acc.l0 < 134218240 && acc.l1 < 134218240 && acc.l2 < 134218240 && acc.l3 < 134218240 && acc.l4 < 134218240
+    requires clamped_bounds(key_r)
+    ensures result.d0 < 190000000000000000
+        && result.d1 < 190000000000000000
+        && result.d2 < 190000000000000000
+        && result.d3 < 190000000000000000
+        && result.d4 < 50000000000000000
+    ensures embed(result.d0) == embed(acc.l0) * embed(key_r.r0) + 5 * (embed(acc.l1) * embed(key_r.r4) + embed(acc.l2) * embed(key_r.r3) + embed(acc.l3) * embed(key_r.r2) + embed(acc.l4) * embed(key_r.r1))
+    ensures embed(result.d1) == embed(acc.l0) * embed(key_r.r1) + embed(acc.l1) * embed(key_r.r0) + 5 * (embed(acc.l2) * embed(key_r.r4) + embed(acc.l3) * embed(key_r.r3) + embed(acc.l4) * embed(key_r.r2))
+    ensures embed(result.d2) == embed(acc.l0) * embed(key_r.r2) + embed(acc.l1) * embed(key_r.r1) + embed(acc.l2) * embed(key_r.r0) + 5 * (embed(acc.l3) * embed(key_r.r4) + embed(acc.l4) * embed(key_r.r3))
+    ensures embed(result.d3) == embed(acc.l0) * embed(key_r.r3) + embed(acc.l1) * embed(key_r.r2) + embed(acc.l2) * embed(key_r.r1) + embed(acc.l3) * embed(key_r.r0) + 5 * (embed(acc.l4) * embed(key_r.r4))
+    ensures embed(result.d4) == embed(acc.l0) * embed(key_r.r4) + embed(acc.l1) * embed(key_r.r3) + embed(acc.l2) * embed(key_r.r2) + embed(acc.l3) * embed(key_r.r1) + embed(acc.l4) * embed(key_r.r0)
+    reaches none
+{
+    ProductWords {
+        d0: acc.l0 * key_r.r0 + acc.l1 * key_r.s4 + acc.l2 * key_r.s3 + acc.l3 * key_r.s2 + acc.l4 * key_r.s1,
+        d1: acc.l0 * key_r.r1 + acc.l1 * key_r.r0 + acc.l2 * key_r.s4 + acc.l3 * key_r.s3 + acc.l4 * key_r.s2,
+        d2: acc.l0 * key_r.r2 + acc.l1 * key_r.r1 + acc.l2 * key_r.r0 + acc.l3 * key_r.s4 + acc.l4 * key_r.s3,
+        d3: acc.l0 * key_r.r3 + acc.l1 * key_r.r2 + acc.l2 * key_r.r1 + acc.l3 * key_r.r0 + acc.l4 * key_r.s4,
+        d4: acc.l0 * key_r.r4 + acc.l1 * key_r.r3 + acc.l2 * key_r.r2 + acc.l3 * key_r.r1 + acc.l4 * key_r.r0
+    }
+}
+
+machine mul_reduce(
+    acc: Limbs,
+    key_r: ClampedR
+) -> Limbs
+    requires acc.l0 < 134218240 && acc.l1 < 134218240 && acc.l2 < 134218240 && acc.l3 < 134218240 && acc.l4 < 134218240
+    requires clamped_bounds(key_r)
+    ensures reduced_limbs(result)
+    reaches none
+{
+    let prod: ProductWords = schoolbook_mod_p(acc, key_r);
+    let reduced: ReducedResult = carry_reduce(prod.d0, prod.d1, prod.d2, prod.d3, prod.d4);
+    reduced.limbs
+}
+
+machine absorb_block(
+    acc: Limbs,
+    key_r: ClampedR,
+    block: @[u8; 16],
+    hibit: u64
+) -> Limbs
+    requires reduced_limbs(acc) && clamped_bounds(key_r)
+    requires hibit == 0 || hibit == 16777216
+    ensures reduced_limbs(result)
+    reaches none
+{
+    let msg: Limbs = unpack_block(block, hibit);
+    let sum: Limbs = Limbs {
+        l0: acc.l0 + msg.l0,
+        l1: acc.l1 + msg.l1,
+        l2: acc.l2 + msg.l2,
+        l3: acc.l3 + msg.l3,
+        l4: acc.l4 + msg.l4
+    };
+    mul_reduce(sum, key_r)
+}
+
+// Normalize a reduced accumulator (l1 < 2^26 + 256) to strictly < 2^26 per limb
+// (so 0 <= eval < 2^130), proving exact two-half congruence modulo 2^130 - 5.
+machine normalize(
+    acc: Limbs
+) -> ReducedResult
+    requires reduced_limbs(acc)
+    ensures tight_limbs(result.limbs)
+    ensures mod_p_low(acc.l0, acc.l1, result.limbs.l0, result.limbs.l1, result.mid_carry, result.folded_carry)
+    ensures mod_p_high(acc.l2, acc.l3, acc.l4, result.limbs.l2, result.limbs.l3, result.limbs.l4, result.mid_carry, result.folded_carry)
+    reaches none
+{
+    let p1: SplitBits = split26_bit(acc.l1);
+    let s2: u64 = acc.l2 + p1.hi;
+    let p2: SplitBits = split26_bit(s2);
+    let s3: u64 = acc.l3 + p2.hi;
+    let p3: SplitBits = split26_bit(s3);
+    let s4: u64 = acc.l4 + p3.hi;
+    let p4: SplitBits = split26_bit(s4);
+    let s0: u64 = acc.l0 + p4.hi * 5;
+    let p0: SplitBits = split26_bit(s0);
+    let out1: u64 = p1.lo + p0.hi;
+    ReducedResult {
+        limbs: Limbs { l0: p0.lo, l1: out1, l2: p2.lo, l3: p3.lo, l4: p4.lo },
+        mid_carry: p1.hi,
+        folded_carry: p4.hi
+    }
+}
+
+// Constant-time select between two u64 values using a 0/1 selector bit.
+machine ct_select(
+    selector: u64,
+    when_clear: u64,
+    when_set: u64
+) -> u64
+    requires selector == 0 || selector == 1
+    ensures (selector == 0 && result == when_clear) || (selector == 1 && result == when_set)
+    reaches none
+{
+    let mask: u64 = 0u64 -% selector;
+    let keep_mask: u64 = mask ^ 0xffffffffffffffffu64;
+    (when_clear & keep_mask) | (when_set & mask)
+}
+
+machine ct_select_reduced(
+    selector: u64,
+    when_clear: Limbs,
+    when_set: Limbs,
+    mid_set: u64
+) -> ReducedResult
+    requires selector == 0 || selector == 1
+    ensures result.folded_carry == selector
+    ensures selector == 1
+        || (result.limbs.l0 == when_clear.l0 && result.limbs.l1 == when_clear.l1 && result.limbs.l2 == when_clear.l2 && result.limbs.l3 == when_clear.l3 && result.limbs.l4 == when_clear.l4 && result.mid_carry == 0)
+    ensures selector == 0
+        || (result.limbs.l0 == when_set.l0 && result.limbs.l1 == when_set.l1 && result.limbs.l2 == when_set.l2 && result.limbs.l3 == when_set.l3 && result.limbs.l4 == when_set.l4 && result.mid_carry == mid_set)
+    reaches none
+{
+    ReducedResult {
+        limbs: Limbs {
+            l0: ct_select(selector, when_clear.l0, when_set.l0),
+            l1: ct_select(selector, when_clear.l1, when_set.l1),
+            l2: ct_select(selector, when_clear.l2, when_set.l2),
+            l3: ct_select(selector, when_clear.l3, when_set.l3),
+            l4: ct_select(selector, when_clear.l4, when_set.l4)
+        },
+        mid_carry: ct_select(selector, 0, mid_set),
+        folded_carry: selector
+    }
+}
+
+// Branchless canonical reduction from [0, 2^130) to [0, 2^130 - 5).
+// Proves every output limb < 2^26, exact quotient (0 or 1), two-half congruence
+// mod (2^130 - 5), and unique canonical representative < 2^130 - 5.
+machine canonicalize(
+    acc: Limbs
+) -> ReducedResult
+    requires tight_limbs(acc)
+    ensures canonical_mod_p(result.limbs)
+    ensures result.folded_carry == 0 || result.folded_carry == 1
+    ensures mod_p_low(acc.l0, acc.l1, result.limbs.l0, result.limbs.l1, result.mid_carry, result.folded_carry)
+    ensures mod_p_high(acc.l2, acc.l3, acc.l4, result.limbs.l2, result.limbs.l3, result.limbs.l4, result.mid_carry, result.folded_carry)
+    reaches none
+{
+    let p0: SplitBits = split26_bit(acc.l0 + 5);
+    let p1: SplitBits = split26_bit(acc.l1 + p0.hi);
+    let p2: SplitBits = split26_bit(acc.l2 + p1.hi);
+    let p3: SplitBits = split26_bit(acc.l3 + p2.hi);
+    let p4: SplitBits = split26_bit(acc.l4 + p3.hi);
+    let candidate: Limbs = Limbs { l0: p0.lo, l1: p1.lo, l2: p2.lo, l3: p3.lo, l4: p4.lo };
+    ct_select_reduced(p4.hi, acc, candidate, p1.hi)
+}
+
+machine store_le32_bytes(
+    word: u64
+) -> [u8; 4]
+    requires word < 4294967296
+    ensures result[0] == ((word & 255) as u8)
+    ensures result[1] == (((word >> 8) & 255) as u8)
+    ensures result[2] == (((word >> 16) & 255) as u8)
+    ensures result[3] == (((word >> 24) & 255) as u8)
+    reaches none
+{
+    [
+        (word & 255) as u8,
+        ((word >> 8) & 255) as u8,
+        ((word >> 16) & 255) as u8,
+        ((word >> 24) & 255) as u8
+    ]
+}
+
+// Compute (canonical_h + s) mod 2^128 as 16 little-endian tag bytes.
+machine finalize(
+    acc: Limbs,
+    key: @[u8; 32]
+) -> [u8; 16]
+    requires reduced_limbs(acc)
+    reaches none
+{
+    let tight: ReducedResult = normalize(acc);
+    let canon_res: ReducedResult = canonicalize(tight.limbs);
+    let canon: Limbs = canon_res.limbs;
+
+    // Pack the low 128 bits of canon into four 32-bit limbs (in u64).
+    let f0: u64 = canon.l0 + ((canon.l1 & 63) << 26);
+    let f1: u64 = (canon.l1 >> 6) + ((canon.l2 & 4095) << 20);
+    let f2: u64 = (canon.l2 >> 12) + ((canon.l3 & 262143) << 14);
+    let f3: u64 = (canon.l3 >> 18) + ((canon.l4 & 16777215) << 8);
+
+    let s0: u64 = load_le32_u64(key[16], key[17], key[18], key[19]);
+    let s1: u64 = load_le32_u64(key[20], key[21], key[22], key[23]);
+    let s2: u64 = load_le32_u64(key[24], key[25], key[26], key[27]);
+    let s3: u64 = load_le32_u64(key[28], key[29], key[30], key[31]);
+
+    let sum0: u64 = f0 + s0;
+    let out0: u64 = sum0 & 0xffffffffu64;
+    let sum1: u64 = f1 + s1 + (sum0 >> 32);
+    let out1: u64 = sum1 & 0xffffffffu64;
+    let sum2: u64 = f2 + s2 + (sum1 >> 32);
+    let out2: u64 = sum2 & 0xffffffffu64;
+    let sum3: u64 = f3 + s3 + (sum2 >> 32);
+    let out3: u64 = sum3 & 0xffffffffu64;
+
+    let b0: [u8; 4] = store_le32_bytes(out0);
+    let b1: [u8; 4] = store_le32_bytes(out1);
+    let b2: [u8; 4] = store_le32_bytes(out2);
+    let b3: [u8; 4] = store_le32_bytes(out3);
+    [
+        b0[0],
+        b0[1],
+        b0[2],
+        b0[3],
+        b1[0],
+        b1[1],
+        b1[2],
+        b1[3],
+        b2[0],
+        b2[1],
+        b2[2],
+        b2[3],
+        b3[0],
+        b3[1],
+        b3[2],
+        b3[3]
+    ]
+}
+
+// Absorb a slice of arbitrary length into a Poly1305 accumulator with
+// RFC 8439 section 2.8 zero-padding to a 16-byte boundary.
+machine absorb_padded16(
+    acc: Limbs,
+    key_r: ClampedR,
+    data: @[u8],
+    offset: u64
+) -> Limbs
+    requires reduced_limbs(acc) && clamped_bounds(key_r) && offset <= data.length
+    ensures reduced_limbs(result)
+    terminates by data.length - offset
+    reaches none
+{
+    let remaining: u64 = data.length - offset;
+    transition {
+        remaining >= 16 -> absorb_full_step(acc, key_r, data, offset),
+        remaining > 0 -> absorb_zero_padded_tail(acc, key_r, @data[offset..]),
+        _ -> acc
+    }
+
+    machine absorb_full_step(
+        acc: Limbs,
+        key_r: ClampedR,
+        data: @[u8],
+        offset: u64
+    ) -> Limbs
+        requires reduced_limbs(acc) && clamped_bounds(key_r) && offset <= data.length && data.length - offset >= 16
+        ensures reduced_limbs(result)
+        terminates by data.length - offset
+    {
+        let block: [u8; 16] = [
+            data[offset],
+            data[offset + 1],
+            data[offset + 2],
+            data[offset + 3],
+            data[offset + 4],
+            data[offset + 5],
+            data[offset + 6],
+            data[offset + 7],
+            data[offset + 8],
+            data[offset + 9],
+            data[offset + 10],
+            data[offset + 11],
+            data[offset + 12],
+            data[offset + 13],
+            data[offset + 14],
+            data[offset + 15]
+        ];
+        let next_acc: Limbs = absorb_block(acc, key_r, @block, 16777216);
+        absorb_padded16(next_acc, key_r, data, offset + 16)
+    }
+}
+
+machine absorb_zero_padded_tail(
+    acc: Limbs,
+    key_r: ClampedR,
+    tail: @[u8]
+) -> Limbs
+    requires reduced_limbs(acc) && clamped_bounds(key_r) && tail.length > 0 && tail.length < 16
+    ensures reduced_limbs(result)
+    reaches none
+{
+    mutable block: [u8; 16];
+    copy_tail(@mutable block, tail, 0);
+    absorb_block(acc, key_r, @block, 16777216)
+}
+
+// Standalone RFC 8439 section 2.5 Poly1305 MAC.
+public machine authenticate(
+    key: @[u8; 32],
+    message: @[u8]
+) -> [u8; 16]
+    reaches none
+{
+    let key_r: ClampedR = clamp_r(key);
+    let zero: Limbs = Limbs { l0: 0, l1: 0, l2: 0, l3: 0, l4: 0 };
+    let acc: Limbs = absorb_message(zero, key_r, message, 0);
+    finalize(acc, key)
+}
+
+machine absorb_message(
+    acc: Limbs,
+    key_r: ClampedR,
+    message: @[u8],
+    offset: u64
+) -> Limbs
+    requires reduced_limbs(acc) && clamped_bounds(key_r) && offset <= message.length
+    ensures reduced_limbs(result)
+    terminates by message.length - offset
+    reaches none
+{
+    let remaining: u64 = message.length - offset;
+    transition {
+        remaining >= 16 -> absorb_msg_full(acc, key_r, message, offset),
+        remaining > 0 -> absorb_msg_partial(acc, key_r, @message[offset..]),
+        _ -> acc
+    }
+
+    machine absorb_msg_full(
+        acc: Limbs,
+        key_r: ClampedR,
+        message: @[u8],
+        offset: u64
+    ) -> Limbs
+        requires reduced_limbs(acc) && clamped_bounds(key_r) && offset <= message.length && message.length - offset >= 16
+        ensures reduced_limbs(result)
+        terminates by message.length - offset
+    {
+        let block: [u8; 16] = [
+            message[offset],
+            message[offset + 1],
+            message[offset + 2],
+            message[offset + 3],
+            message[offset + 4],
+            message[offset + 5],
+            message[offset + 6],
+            message[offset + 7],
+            message[offset + 8],
+            message[offset + 9],
+            message[offset + 10],
+            message[offset + 11],
+            message[offset + 12],
+            message[offset + 13],
+            message[offset + 14],
+            message[offset + 15]
+        ];
+        let next_acc: Limbs = absorb_block(acc, key_r, @block, 16777216);
+        absorb_message(next_acc, key_r, message, offset + 16)
+    }
+}
+
+machine absorb_msg_partial(
+    acc: Limbs,
+    key_r: ClampedR,
+    tail: @[u8]
+) -> Limbs
+    requires reduced_limbs(acc) && clamped_bounds(key_r) && tail.length > 0 && tail.length < 16
+    ensures reduced_limbs(result)
+    reaches none
+{
+    mutable block: [u8; 16];
+    copy_tail(@mutable block, tail, 0);
+    block[tail.length] = 1;
+    absorb_block(acc, key_r, @block, 0)
+}
+
+machine copy_tail(
+    block: @mutable [u8; 16],
+    tail: @[u8],
+    index: u64
+)
+    requires tail.length < 16 && index <= tail.length
+    terminates by tail.length - index
+    reaches none
+{
+    transition {
+        index < tail.length -> step(block, tail, index),
+        _ -> {}
+    }
+
+    machine step(
+        block: @mutable [u8; 16],
+        tail: @[u8],
+        index: u64
+    )
+        requires tail.length < 16 && index < tail.length
+        terminates by tail.length - index
+    {
+        block[index] = tail[index];
+        copy_tail(block, tail, index + 1)
+    }
+}
+
+// RFC 8439 section 2.8 AEAD MAC construction.
+machine aead_tag(
+    otk: @[u8; 32],
+    aad: @[u8],
+    ciphertext: @[u8]
+) -> [u8; 16]
+    reaches none
+{
+    let key_r: ClampedR = clamp_r(otk);
+    let zero: Limbs = Limbs { l0: 0, l1: 0, l2: 0, l3: 0, l4: 0 };
+    let after_aad: Limbs = absorb_padded16(zero, key_r, aad, 0);
+    let after_ct: Limbs = absorb_padded16(after_aad, key_r, ciphertext, 0);
+    let lengths: [u8; 16] = encode_lengths(aad.length, ciphertext.length);
+    let final_acc: Limbs = absorb_block(after_ct, key_r, @lengths, 16777216);
+    finalize(final_acc, otk)
+}
+
+machine encode_lengths(
+    aad_length: u64,
+    ciphertext_length: u64
+) -> [u8; 16]
+    ensures result[0] == ((aad_length & 255) as u8)
+    ensures result[1] == (((aad_length >> 8) & 255) as u8)
+    ensures result[2] == (((aad_length >> 16) & 255) as u8)
+    ensures result[3] == (((aad_length >> 24) & 255) as u8)
+    ensures result[4] == (((aad_length >> 32) & 255) as u8)
+    ensures result[5] == (((aad_length >> 40) & 255) as u8)
+    ensures result[6] == (((aad_length >> 48) & 255) as u8)
+    ensures result[7] == (((aad_length >> 56) & 255) as u8)
+    ensures result[8] == ((ciphertext_length & 255) as u8)
+    ensures result[9] == (((ciphertext_length >> 8) & 255) as u8)
+    ensures result[10] == (((ciphertext_length >> 16) & 255) as u8)
+    ensures result[11] == (((ciphertext_length >> 24) & 255) as u8)
+    ensures result[12] == (((ciphertext_length >> 32) & 255) as u8)
+    ensures result[13] == (((ciphertext_length >> 40) & 255) as u8)
+    ensures result[14] == (((ciphertext_length >> 48) & 255) as u8)
+    ensures result[15] == (((ciphertext_length >> 56) & 255) as u8)
+    reaches none
+{
+    [
+        (aad_length & 255) as u8,
+        ((aad_length >> 8) & 255) as u8,
+        ((aad_length >> 16) & 255) as u8,
+        ((aad_length >> 24) & 255) as u8,
+        ((aad_length >> 32) & 255) as u8,
+        ((aad_length >> 40) & 255) as u8,
+        ((aad_length >> 48) & 255) as u8,
+        ((aad_length >> 56) & 255) as u8,
+        (ciphertext_length & 255) as u8,
+        ((ciphertext_length >> 8) & 255) as u8,
+        ((ciphertext_length >> 16) & 255) as u8,
+        ((ciphertext_length >> 24) & 255) as u8,
+        ((ciphertext_length >> 32) & 255) as u8,
+        ((ciphertext_length >> 40) & 255) as u8,
+        ((ciphertext_length >> 48) & 255) as u8,
+        ((ciphertext_length >> 56) & 255) as u8
+    ]
+}

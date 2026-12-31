@@ -1,0 +1,9 @@
+use {crypto_native}/aead/session.omg;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 32];
+    let sender: |session|::Sender<'_> = |session|::start(@mutable storage, 0);
+    |session|::close(move sender);
+}

@@ -1,0 +1,331 @@
+// RFC 8439 section 2.8: pure-Omega ChaCha20-Poly1305 AEAD (`reaches none`).
+// Uses proved ChaCha20 counter-safe encryption, proved Poly1305 field
+// arithmetic mod 2^130 - 5, proved 16-byte constant-time tag comparison,
+// and guaranteed plaintext zeroization on authentication failure.
+use aead/chacha20.omg;
+use aead/poly1305.omg;
+use mac/comparison.omg;
+
+public const KEY_BYTES: u64 = 32;
+public const NONCE_BYTES: u64 = 12;
+public const TAG_BYTES: u64 = 16;
+public const MAX_PLAINTEXT_BYTES: u64 = |chacha20|::MAX_ENCRYPT_BYTES;
+
+public data Key<'storage> {
+    bytes: @'storage [u8; 32];
+}
+
+public data Nonce [copy] {
+    bytes: [u8; 12];
+}
+
+public data Tag [copy] {
+    bytes: [u8; 16];
+}
+
+public data Status [copy] {
+    case Success;
+    case Rejected;
+    case Exhausted;
+    case InvalidInput;
+}
+
+// Constant-time 16-byte tag equality over the proved 16-byte XOR/OR tree.
+public machine equal16(
+    first: @[u8; 16],
+    second: @[u8; 16]
+) -> bool8
+    ensures (result == true) == |comparison|::matches16::<16>(first, second, 0)
+    reaches none
+{
+    |comparison|::difference16::<16, 0>(first, second) == 0
+}
+
+// RFC 8439 section 2.6: Poly1305 one-time key is the first 32 bytes of
+// ChaCha20(key, counter = 0, nonce).
+machine poly1305_key_gen(
+    key: @[u8; 32],
+    nonce: @[u8; 12]
+) -> [u8; 32]
+    reaches none
+{
+    let block0: [u8; 64] = |chacha20|::block(key, 0, nonce);
+    [
+        block0[0],
+        block0[1],
+        block0[2],
+        block0[3],
+        block0[4],
+        block0[5],
+        block0[6],
+        block0[7],
+        block0[8],
+        block0[9],
+        block0[10],
+        block0[11],
+        block0[12],
+        block0[13],
+        block0[14],
+        block0[15],
+        block0[16],
+        block0[17],
+        block0[18],
+        block0[19],
+        block0[20],
+        block0[21],
+        block0[22],
+        block0[23],
+        block0[24],
+        block0[25],
+        block0[26],
+        block0[27],
+        block0[28],
+        block0[29],
+        block0[30],
+        block0[31]
+    ]
+}
+
+// Seal plaintext and associated data into ciphertext + 16-byte tag.
+public machine seal<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    plaintext: @[u8],
+    ciphertext: @mutable [u8],
+    tag: @mutable Tag
+) -> Status
+    requires plaintext.length in |chacha20|::EncryptLength
+    reaches none
+{
+    transition {
+        ciphertext.length != plaintext.length -> invalid_seal(ciphertext, tag),
+        _ -> seal_valid(key, nonce, aad, plaintext, ciphertext, tag)
+    }
+
+    machine invalid_seal(
+        ciphertext: @mutable [u8],
+        tag: @mutable Tag
+    ) -> Status {
+        clear_slice(ciphertext, 0);
+        $tag = Tag { .. };
+        Status::InvalidInput
+    }
+
+    machine seal_valid<'k>(
+        key: @Key<'k>,
+        nonce: @Nonce,
+        aad: @[u8],
+        plaintext: @[u8],
+        ciphertext: @mutable [u8],
+        tag: @mutable Tag
+    ) -> Status
+        requires plaintext.length in |chacha20|::EncryptLength && ciphertext.length == plaintext.length
+    {
+        let otk: [u8; 32] = poly1305_key_gen(key.bytes, @nonce.bytes);
+        |chacha20|::xor_stream(key.bytes, 1, @nonce.bytes, plaintext, ciphertext);
+        let computed: [u8; 16] = |poly1305|::aead_tag(@otk, aad, @ciphertext[..]);
+        $tag = Tag { bytes: computed };
+        Status::Success
+    }
+}
+
+// Authenticate ciphertext and associated data before decrypting. Any tag
+// mismatch or invalid length clears the plaintext buffer and returns Rejected
+// or InvalidInput without releasing unauthenticated plaintext.
+public machine open<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [u8]
+) -> Status
+    requires ciphertext.length in |chacha20|::EncryptLength
+    reaches none
+{
+    transition {
+        plaintext.length != ciphertext.length -> invalid_open(plaintext),
+        _ -> open_valid(key, nonce, aad, ciphertext, tag, plaintext)
+    }
+
+    machine invalid_open(
+        plaintext: @mutable [u8]
+    ) -> Status {
+        clear_slice(plaintext, 0);
+        Status::InvalidInput
+    }
+
+    machine open_valid<'k>(
+        key: @Key<'k>,
+        nonce: @Nonce,
+        aad: @[u8],
+        ciphertext: @[u8],
+        tag: @Tag,
+        plaintext: @mutable [u8]
+    ) -> Status
+        requires ciphertext.length in |chacha20|::EncryptLength && plaintext.length == ciphertext.length
+    {
+        let otk: [u8; 32] = poly1305_key_gen(key.bytes, @nonce.bytes);
+        let expected: [u8; 16] = |poly1305|::aead_tag(@otk, aad, ciphertext);
+        let ok: bool8 = equal16(@expected, @tag.bytes);
+        transition ok {
+            true -> decrypt_authenticated(key, nonce, ciphertext, plaintext),
+            false -> reject_and_clear(plaintext)
+        }
+    }
+
+    machine decrypt_authenticated<'k>(
+        key: @Key<'k>,
+        nonce: @Nonce,
+        ciphertext: @[u8],
+        plaintext: @mutable [u8]
+    ) -> Status
+        requires ciphertext.length in |chacha20|::EncryptLength && plaintext.length == ciphertext.length
+    {
+        |chacha20|::xor_stream(key.bytes, 1, @nonce.bytes, ciphertext, plaintext);
+        Status::Success
+    }
+
+    machine reject_and_clear(
+        plaintext: @mutable [u8]
+    ) -> Status {
+        clear_slice(plaintext, 0);
+        Status::Rejected
+    }
+}
+
+// Fixed-capacity record open (up to 4096 bytes) with a proved postcondition
+// that every byte of plaintext is zero whenever authentication does not succeed.
+machine open_record_witnessed<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [u8; 4096],
+    target [erased]: u64
+) -> Status
+    requires target < 4096
+    ensures (result in Status::Success) || plaintext[target] == 0
+    reaches none
+{
+    transition {
+        ciphertext.length > 4096 -> reject_invalid_record(plaintext, target),
+        _ -> check_record(key, nonce, aad, ciphertext, tag, plaintext, target)
+    }
+
+    machine reject_invalid_record(
+        plaintext: @mutable [u8; 4096],
+        target [erased]: u64
+    ) -> Status
+        requires target < 4096
+        ensures result in Status::InvalidInput && plaintext[target] == 0
+    {
+        clear_array::<4096>(plaintext, 0, target);
+        Status::InvalidInput
+    }
+
+    machine check_record<'k>(
+        key: @Key<'k>,
+        nonce: @Nonce,
+        aad: @[u8],
+        ciphertext: @[u8],
+        tag: @Tag,
+        plaintext: @mutable [u8; 4096],
+        target [erased]: u64
+    ) -> Status
+        requires ciphertext.length <= 4096 && target < 4096
+        ensures (result in Status::Success) || plaintext[target] == 0
+    {
+        let otk: [u8; 32] = poly1305_key_gen(key.bytes, @nonce.bytes);
+        let expected: [u8; 16] = |poly1305|::aead_tag(@otk, aad, ciphertext);
+        let ok: bool8 = equal16(@expected, @tag.bytes);
+        transition ok {
+            true -> decrypt_record(key, nonce, ciphertext, plaintext),
+            false -> reject_record(plaintext, target)
+        }
+    }
+
+    machine decrypt_record<'k>(
+        key: @Key<'k>,
+        nonce: @Nonce,
+        ciphertext: @[u8],
+        plaintext: @mutable [u8; 4096]
+    ) -> Status
+        requires ciphertext.length <= 4096
+        ensures result in Status::Success
+    {
+        clear_array::<4096>(plaintext, 0, 0);
+        |chacha20|::xor_stream(key.bytes, 1, @nonce.bytes, ciphertext, @mutable plaintext[..ciphertext.length]);
+        Status::Success
+    }
+
+    machine reject_record(
+        plaintext: @mutable [u8; 4096],
+        target [erased]: u64
+    ) -> Status
+        requires target < 4096
+        ensures result in Status::Rejected && plaintext[target] == 0
+    {
+        clear_array::<4096>(plaintext, 0, target);
+        Status::Rejected
+    }
+}
+
+machine clear_slice(
+    buffer: @mutable [u8],
+    index: u64
+)
+    requires index <= buffer.length
+    terminates by buffer.length - index
+    reaches none
+{
+    transition {
+        index < buffer.length -> step(buffer, index),
+        _ -> {}
+    }
+
+    machine step(
+        buffer: @mutable [u8],
+        index: u64
+    )
+        requires index < buffer.length
+        terminates by buffer.length - index
+    {
+        buffer[index] = 0;
+        clear_slice(buffer, index + 1)
+    }
+}
+
+// Proved total zeroization over any fixed-size byte array.
+machine clear_array<const Size: u64>(
+    buffer: @mutable [u8; Size],
+    index: u64,
+    target [erased]: u64
+)
+    requires index <= Size && target < Size
+    requires index <= target || buffer[target] == 0
+    ensures buffer[target] == 0
+    terminates by Size - index
+    reaches none
+{
+    transition {
+        index < Size -> step(buffer, index, target),
+        _ -> {}
+    }
+
+    machine step(
+        buffer: @mutable [u8; Size],
+        index: u64,
+        target [erased]: u64
+    )
+        requires index < Size && target < Size
+        requires index <= target || buffer[target] == 0
+        ensures buffer[target] == 0
+        terminates by Size - index
+    {
+        buffer[index] = 0;
+        clear_array::<Size>(buffer, index + 1, target)
+    }
+}
