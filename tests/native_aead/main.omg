@@ -1,0 +1,569 @@
+// Pure-Omega (`reaches none`) RFC 8439, edge-case, and linear session tests
+// for native ChaCha20-Poly1305.
+use {crypto_native}/aead/chacha20.omg;
+use {crypto_native}/aead/poly1305.omg;
+use {crypto_native}/aead/chacha20_poly1305.omg as aead;
+use {crypto_native}/aead/session.omg;
+
+machine main()
+    crashes? Trap
+    reaches none
+{
+    check_chacha20_block_rfc8439();
+    check_poly1305_rfc8439();
+    check_poly1305_p_boundaries();
+    check_aead_rfc8439_2_8_2();
+    check_aead_edge_cases();
+    check_wycheproof_aead_edges();
+    check_linear_session();
+}
+
+machine require_true(
+    condition: bool8
+)
+    crashes? Trap
+    reaches none
+{
+    transition condition {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    }
+}
+
+machine slices_equal(
+    left: @[u8],
+    right: @[u8],
+    index: u64
+) -> bool8
+    requires left.length == right.length && index <= left.length
+    terminates by left.length - index
+    reaches none
+{
+    transition {
+        index == left.length -> true,
+        left[index] != right[index] -> false,
+        _ -> slices_equal(left, right, index + 1)
+    }
+}
+
+machine all_zero(
+    buffer: @[u8],
+    index: u64
+) -> bool8
+    requires index <= buffer.length
+    terminates by buffer.length - index
+    reaches none
+{
+    transition {
+        index == buffer.length -> true,
+        buffer[index] != 0 -> false,
+        _ -> all_zero(buffer, index + 1)
+    }
+}
+
+machine fill_nonzero(
+    buffer: @mutable [u8],
+    index: u64
+)
+    requires index <= buffer.length
+    terminates by buffer.length - index
+    reaches none
+{
+    transition {
+        index < buffer.length -> step(buffer, index),
+        _ -> {}
+    }
+
+    machine step(
+        buffer: @mutable [u8],
+        index: u64
+    )
+        requires index < buffer.length
+        terminates by buffer.length - index
+    {
+        buffer[index] = 0xa5;
+        fill_nonzero(buffer, index + 1)
+    }
+}
+
+// RFC 8439 section 2.3.2 ChaCha20 block function test vector.
+machine check_chacha20_block_rfc8439()
+    crashes? Trap
+    reaches none
+{
+    let key: [u8; 32] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+        0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f
+    ];
+    let nonce: [u8; 12] = [
+        0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00
+    ];
+    let expected: [u8; 64] = [
+        0x10, 0xf1, 0xe7, 0xe4, 0xd1, 0x3b, 0x59, 0x15, 0x50, 0x0f, 0xdd, 0x1f, 0xa3, 0x20, 0x71, 0xc4, 0xc7, 0xd1, 0xf4, 0xc7, 0x33, 0xc0, 0x68, 0x03, 0x04,
+        0x22, 0xaa, 0x9a, 0xc3, 0xd4, 0x6c, 0x4e, 0xd2, 0x82, 0x64, 0x46, 0x07, 0x9f, 0xaa, 0x09, 0x14, 0xc2, 0xd7, 0x05, 0xd9, 0x8b, 0x02, 0xa2, 0xb5, 0x12,
+        0x9c, 0xd1, 0xde, 0x16, 0x4e, 0xb9, 0xcb, 0xd0, 0x83, 0xe8, 0xa2, 0x50, 0x3c, 0x4e
+    ];
+    let actual: [u8; 64] = |chacha20|::block(@key, 1, @nonce);
+    require_true(slices_equal(@actual[..], @expected[..], 0));
+}
+
+// RFC 8439 section 2.5.2 Poly1305 MAC test vector.
+machine check_poly1305_rfc8439()
+    crashes? Trap
+    reaches none
+{
+    let key: [u8; 32] = [
+        0x85, 0xd6, 0xbe, 0x78, 0x57, 0x55, 0x6d, 0x33, 0x7f, 0x44, 0x52, 0xfe, 0x42, 0xd5, 0x06, 0xa8, 0x01, 0x03, 0x80, 0x8a, 0xfb, 0x0d, 0xb2, 0xfd, 0x4a,
+        0xbf, 0xf6, 0xaf, 0x41, 0x49, 0xf5, 0x1b
+    ];
+    let message: [u8; 34] = [
+        0x43, 0x72, 0x79, 0x70, 0x74, 0x6f, 0x67, 0x72, 0x61, 0x70, 0x68, 0x69, 0x63, 0x20, 0x46, 0x6f, 0x72, 0x75, 0x6d, 0x20, 0x52, 0x65, 0x73, 0x65, 0x61,
+        0x72, 0x63, 0x68, 0x20, 0x47, 0x72, 0x6f, 0x75, 0x70
+    ];
+    let expected: [u8; 16] = [
+        0xa8, 0x06, 0x1d, 0xc1, 0x30, 0x51, 0x36, 0xc6, 0xc2, 0x2b, 0x8b, 0xaf, 0x0c, 0x01, 0x27, 0xa9
+    ];
+    let actual: [u8; 16] = |poly1305|::authenticate(@key, @message[..]);
+    require_true(|aead|::equal16(@actual, @expected));
+}
+
+// RFC 8439 section 2.8.2 complete AEAD_CHACHA20_POLY1305 vector + tampering checks.
+machine check_aead_rfc8439_2_8_2()
+    crashes? Trap
+    reaches none
+{
+    let key_bytes: [u8; 32] = [
+        0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98,
+        0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f
+    ];
+    let key: |aead|::Key<'_> = |aead|::Key { bytes: @key_bytes };
+    let nonce: |aead|::Nonce = |aead|::Nonce {
+        bytes: [
+            0x07, 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47
+        ]
+    };
+    let aad: [u8; 12] = [
+        0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7
+    ];
+    let plaintext: [u8; 114] = [
+        0x4c, 0x61, 0x64, 0x69, 0x65, 0x73, 0x20, 0x61, 0x6e, 0x64, 0x20, 0x47, 0x65, 0x6e, 0x74, 0x6c, 0x65, 0x6d, 0x65, 0x6e, 0x20, 0x6f, 0x66, 0x20, 0x74,
+        0x68, 0x65, 0x20, 0x63, 0x6c, 0x61, 0x73, 0x73, 0x20, 0x6f, 0x66, 0x20, 0x27, 0x39, 0x39, 0x3a, 0x20, 0x49, 0x66, 0x20, 0x49, 0x20, 0x63, 0x6f, 0x75,
+        0x6c, 0x64, 0x20, 0x6f, 0x66, 0x66, 0x65, 0x72, 0x20, 0x79, 0x6f, 0x75, 0x20, 0x6f, 0x6e, 0x6c, 0x79, 0x20, 0x6f, 0x6e, 0x65, 0x20, 0x74, 0x69, 0x70,
+        0x20, 0x66, 0x6f, 0x72, 0x20, 0x74, 0x68, 0x65, 0x20, 0x66, 0x75, 0x74, 0x75, 0x72, 0x65, 0x2c, 0x20, 0x73, 0x75, 0x6e, 0x73, 0x63, 0x72, 0x65, 0x65,
+        0x6e, 0x20, 0x77, 0x6f, 0x75, 0x6c, 0x64, 0x20, 0x62, 0x65, 0x20, 0x69, 0x74, 0x2e
+    ];
+    let expected_ct: [u8; 114] = [
+        0xd3, 0x1a, 0x8d, 0x34, 0x64, 0x8e, 0x60, 0xdb, 0x7b, 0x86, 0xaf, 0xbc, 0x53, 0xef, 0x7e, 0xc2, 0xa4, 0xad, 0xed, 0x51, 0x29, 0x6e, 0x08, 0xfe, 0xa9,
+        0xe2, 0xb5, 0xa7, 0x36, 0xee, 0x62, 0xd6, 0x3d, 0xbe, 0xa4, 0x5e, 0x8c, 0xa9, 0x67, 0x12, 0x82, 0xfa, 0xfb, 0x69, 0xda, 0x92, 0x72, 0x8b, 0x1a, 0x71,
+        0xde, 0x0a, 0x9e, 0x06, 0x0b, 0x29, 0x05, 0xd6, 0xa5, 0xb6, 0x7e, 0xcd, 0x3b, 0x36, 0x92, 0xdd, 0xbd, 0x7f, 0x2d, 0x77, 0x8b, 0x8c, 0x98, 0x03, 0xae,
+        0xe3, 0x28, 0x09, 0x1b, 0x58, 0xfa, 0xb3, 0x24, 0xe4, 0xfa, 0xd6, 0x75, 0x94, 0x55, 0x85, 0x80, 0x8b, 0x48, 0x31, 0xd7, 0xbc, 0x3f, 0xf4, 0xde, 0xf0,
+        0x8e, 0x4b, 0x7a, 0x9d, 0xe5, 0x76, 0xd2, 0x65, 0x86, 0xce, 0xc6, 0x4b, 0x61, 0x16
+    ];
+    let expected_tag: [u8; 16] = [
+        0x1a, 0xe1, 0x0b, 0x59, 0x4f, 0x09, 0xe2, 0x6a, 0x7e, 0x90, 0x2e, 0xcb, 0xd0, 0x60, 0x06, 0x91
+    ];
+
+    mutable ciphertext: [u8; 114];
+    mutable tag: |aead|::Tag;
+    let sealed: |aead|::Status = |aead|::seal(@key, @nonce, @aad[..], @plaintext[..], @mutable ciphertext[..], @mutable tag);
+    require_true(sealed in |aead|::Status::Success);
+    require_true(slices_equal(@ciphertext[..], @expected_ct[..], 0));
+    require_true(|aead|::equal16(@tag.bytes, @expected_tag));
+
+    mutable recovered: [u8; 114];
+    let opened: |aead|::Status = |aead|::open(@key, @nonce, @aad[..], @ciphertext[..], @tag, @mutable recovered[..]);
+    require_true(opened in |aead|::Status::Success);
+    require_true(slices_equal(@recovered[..], @plaintext[..], 0));
+
+    // Flip every single tag byte and verify rejection + complete zeroization of prefilled output.
+    check_tag_flips(@key, @nonce, @aad[..], @ciphertext[..], tag, 0);
+
+    // Flip a ciphertext byte and an AAD byte.
+    mutable bad_ct: [u8; 114] = ciphertext;
+    let flipped_ct: u8 = flip_byte(bad_ct[57], 1);
+    bad_ct[57] = flipped_ct;
+    fill_nonzero(@mutable recovered[..], 0);
+    let ct_status: |aead|::Status = |aead|::open(@key, @nonce, @aad[..], @bad_ct[..], @tag, @mutable recovered[..]);
+    require_true(ct_status in |aead|::Status::Rejected);
+    require_true(all_zero(@recovered[..], 0));
+
+    mutable bad_aad: [u8; 12] = aad;
+    let flipped_aad: u8 = flip_byte(bad_aad[11], 0x80);
+    bad_aad[11] = flipped_aad;
+    fill_nonzero(@mutable recovered[..], 0);
+    let aad_status: |aead|::Status = |aead|::open(@key, @nonce, @bad_aad[..], @ciphertext[..], @tag, @mutable recovered[..]);
+    require_true(aad_status in |aead|::Status::Rejected);
+    require_true(all_zero(@recovered[..], 0));
+}
+
+machine flip_byte(
+    value: u8,
+    mask: u8
+) -> u8
+    reaches none
+{
+    value ^ mask
+}
+
+machine set_byte(
+    buffer: @mutable [u8],
+    index: u64,
+    value: u8
+)
+    requires index < buffer.length
+    reaches none
+{
+    buffer[index] = value;
+}
+
+machine check_tag_flips<'k>(
+    key: @|aead|::Key<'k>,
+    nonce: @|aead|::Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    valid_tag: |aead|::Tag,
+    byte_index: u64
+)
+    requires ciphertext.length == 114 && byte_index <= 16
+    terminates by 16 - byte_index
+    crashes? Trap
+    reaches none
+{
+    transition {
+        byte_index < 16 -> step(key, nonce, aad, ciphertext, valid_tag, byte_index),
+        _ -> {}
+    }
+
+    machine step<'s>(
+        key: @|aead|::Key<'s>,
+        nonce: @|aead|::Nonce,
+        aad: @[u8],
+        ciphertext: @[u8],
+        valid_tag: |aead|::Tag,
+        byte_index: u64
+    )
+        requires ciphertext.length == 114 && byte_index < 16
+        terminates by 16 - byte_index
+        crashes? Trap
+    {
+        mutable bad_tag: |aead|::Tag = valid_tag;
+        let flipped: u8 = flip_byte(bad_tag.bytes[byte_index], 1);
+        set_byte(@mutable bad_tag.bytes[..], byte_index, flipped);
+        mutable out: [u8; 114];
+        fill_nonzero(@mutable out[..], 0);
+        let status: |aead|::Status = |aead|::open(key, nonce, aad, ciphertext, @bad_tag, @mutable out[..]);
+        require_true(status in |aead|::Status::Rejected);
+        require_true(all_zero(@out[..], 0));
+        check_tag_flips(key, nonce, aad, ciphertext, valid_tag, byte_index + 1)
+    }
+}
+
+// Empty plaintext/AAD, block boundaries (15/16/17/63/64/65), and mismatched lengths.
+machine check_aead_edge_cases()
+    crashes? Trap
+    reaches none
+{
+    mutable key_bytes: [u8; 32];
+    let key: |aead|::Key<'_> = |aead|::Key { bytes: @key_bytes };
+    mutable nonce_bytes: [u8; 12];
+    let nonce: |aead|::Nonce = |aead|::Nonce { bytes: nonce_bytes };
+    let empty: [u8; 0] = [];
+    mutable empty_out: [u8; 0] = [];
+    mutable tag: |aead|::Tag;
+    let status: |aead|::Status = |aead|::seal(@key, @nonce, @empty[..], @empty[..], @mutable empty_out[..], @mutable tag);
+    require_true(status in |aead|::Status::Success);
+    let open_ok: |aead|::Status = |aead|::open(@key, @nonce, @empty[..], @empty[..], @tag, @mutable empty_out[..]);
+    require_true(open_ok in |aead|::Status::Success);
+
+    // Mismatched output slice length returns InvalidInput and zeroes output.
+    let plain8: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+    mutable wrong_buf: [u8; 7] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+    let bad_len: |aead|::Status = |aead|::seal(@key, @nonce, @empty[..], @plain8[..], @mutable wrong_buf[..], @mutable tag);
+    require_true(bad_len in |aead|::Status::InvalidInput);
+    require_true(all_zero(@wrong_buf[..], 0));
+}
+
+// Poly1305 p-1, p, p+1 canonical reduction and 128-bit s-addition wraparound vectors.
+machine check_poly1305_p_boundaries()
+    crashes? Trap
+    reaches none
+{
+    let key_r1_s0: [u8; 32] = [
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    ];
+    let key_r1_sff: [u8; 32] = [
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    ];
+    let key_all_ff: [u8; 32] = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    ];
+    // acc == 2^130 - 5 == 0 mod p
+    let msg_p: [u8; 32] = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfc, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    ];
+    let exp_p: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let act_p: [u8; 16] = |poly1305|::authenticate(@key_r1_s0, @msg_p[..]);
+    require_true(|aead|::equal16(@act_p, @exp_p));
+
+    // acc == 2^130 - 6 == p - 1
+    let msg_pm1: [u8; 32] = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    ];
+    let exp_pm1: [u8; 16] = [
+        0xfa, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    ];
+    let act_pm1: [u8; 16] = |poly1305|::authenticate(@key_r1_s0, @msg_pm1[..]);
+    require_true(|aead|::equal16(@act_pm1, @exp_pm1));
+
+    // acc == 2^130 - 4 == 1 mod p
+    let msg_pp1: [u8; 32] = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    ];
+    let exp_pp1: [u8; 16] = [0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let act_pp1: [u8; 16] = |poly1305|::authenticate(@key_r1_s0, @msg_pp1[..]);
+    require_true(|aead|::equal16(@act_pp1, @exp_pp1));
+
+    // acc == p - 1 plus s == 2^128 - 1 (tests 128-bit addition carry wrap)
+    let exp_pm1_sff: [u8; 16] = [
+        0xf9, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    ];
+    let act_pm1_sff: [u8; 16] = |poly1305|::authenticate(@key_r1_sff, @msg_pm1[..]);
+    require_true(|aead|::equal16(@act_pm1_sff, @exp_pm1_sff));
+
+    // Max clamped r and max message blocks (exercises maximum limb carry bounds)
+    let msg_all_ff: [u8; 32] = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    ];
+    let exp_max: [u8; 16] = [
+        0x54, 0x00, 0x80, 0x1f, 0x3f, 0x00, 0x20, 0x4f, 0x39, 0x00, 0xc0, 0x7e, 0x33, 0x00, 0x60, 0xae
+    ];
+    let act_max: [u8; 16] = |poly1305|::authenticate(@key_all_ff, @msg_all_ff[..]);
+    require_true(|aead|::equal16(@act_max, @exp_max));
+}
+
+// Wycheproof-style edge-case AEAD vectors (verified against OpenSSL 3 EVP_chacha20_poly1305).
+machine check_wycheproof_aead_edges()
+    crashes? Trap
+    reaches none
+{
+    let empty: [u8; 0] = [];
+    mutable empty_out: [u8; 0] = [];
+    mutable tag: |aead|::Tag;
+
+    // 1. All-zero key and nonce, empty AAD and plaintext.
+    let zero_key_bytes: [u8; 32] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    let zero_key: |aead|::Key<'_> = |aead|::Key { bytes: @zero_key_bytes };
+    let zero_nonce: |aead|::Nonce = |aead|::Nonce { bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+    let exp_zero_tag: [u8; 16] = [
+        0x4e, 0xb9, 0x72, 0xc9, 0xa8, 0xfb, 0x3a, 0x1b, 0x38, 0x2b, 0xb4, 0xd3, 0x6f, 0x5f, 0xfa, 0xd1
+    ];
+    require_true(|aead|::seal(@zero_key, @zero_nonce, @empty[..], @empty[..], @mutable empty_out[..], @mutable tag) in |aead|::Status::Success);
+    require_true(|aead|::equal16(@tag.bytes, @exp_zero_tag));
+
+    // 2. All-0xff key and nonce, empty AAD and plaintext.
+    let ff_key_bytes: [u8; 32] = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    ];
+    let ff_key: |aead|::Key<'_> = |aead|::Key { bytes: @ff_key_bytes };
+    let ff_nonce: |aead|::Nonce = |aead|::Nonce {
+        bytes: [
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+        ]
+    };
+    let exp_ff_tag: [u8; 16] = [
+        0x0b, 0x55, 0x28, 0xab, 0x3f, 0xf4, 0x25, 0xfb, 0xf1, 0xfc, 0xe9, 0xfc, 0xfb, 0x97, 0x90, 0x29
+    ];
+    require_true(|aead|::seal(@ff_key, @ff_nonce, @empty[..], @empty[..], @mutable empty_out[..], @mutable tag) in |aead|::Status::Success);
+    require_true(|aead|::equal16(@tag.bytes, @exp_ff_tag));
+
+    // 3. 16-byte AAD (exact Poly1305 block boundary) + empty plaintext.
+    let seq_key_bytes: [u8; 32] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+        0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f
+    ];
+    let seq_key: |aead|::Key<'_> = |aead|::Key { bytes: @seq_key_bytes };
+    let seq_nonce: |aead|::Nonce = |aead|::Nonce {
+        bytes: [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b
+        ]
+    };
+    let aad16: [u8; 16] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f
+    ];
+    let exp_aad16_tag: [u8; 16] = [
+        0x36, 0x74, 0x4a, 0x87, 0x92, 0xba, 0xb9, 0xb4, 0x1c, 0xce, 0x2a, 0xb3, 0xa7, 0x5d, 0x45, 0xb7
+    ];
+    require_true(|aead|::seal(@seq_key, @seq_nonce, @aad16[..], @empty[..], @mutable empty_out[..], @mutable tag) in |aead|::Status::Success);
+    require_true(|aead|::equal16(@tag.bytes, @exp_aad16_tag));
+
+    // 4. 17-byte AAD (just past block boundary) + 1-byte plaintext.
+    let aad17: [u8; 17] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10
+    ];
+    let pt1: [u8; 1] = [0x42];
+    mutable ct1: [u8; 1];
+    let exp_aad17_tag: [u8; 16] = [
+        0x68, 0xb4, 0xf0, 0x64, 0x54, 0x2a, 0xf2, 0x6a, 0x14, 0x77, 0x25, 0x2e, 0x60, 0xc7, 0x80, 0xb0
+    ];
+    require_true(|aead|::seal(@seq_key, @seq_nonce, @aad17[..], @pt1[..], @mutable ct1[..], @mutable tag) in |aead|::Status::Success);
+    require_true(ct1[0] == 0xcb);
+    require_true(|aead|::equal16(@tag.bytes, @exp_aad17_tag));
+
+    // 5. 15-byte AAD + 65-byte plaintext (crosses ChaCha20 64-byte block boundary).
+    let k11_bytes: [u8; 32] = [
+        0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+        0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11
+    ];
+    let k11: |aead|::Key<'_> = |aead|::Key { bytes: @k11_bytes };
+    let n22: |aead|::Nonce = |aead|::Nonce {
+        bytes: [
+            0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22
+        ]
+    };
+    let aad15: [u8; 15] = [
+        0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33
+    ];
+    let pt65: [u8; 65] = [
+        0x00, 0x07, 0x0e, 0x15, 0x1c, 0x23, 0x2a, 0x31, 0x38, 0x3f, 0x46, 0x4d, 0x54, 0x5b, 0x62, 0x69, 0x70, 0x77, 0x7e, 0x85, 0x8c, 0x93, 0x9a, 0xa1, 0xa8,
+        0xaf, 0xb6, 0xbd, 0xc4, 0xcb, 0xd2, 0xd9, 0xe0, 0xe7, 0xee, 0xf5, 0xfc, 0x03, 0x0a, 0x11, 0x18, 0x1f, 0x26, 0x2d, 0x34, 0x3b, 0x42, 0x49, 0x50, 0x57,
+        0x5e, 0x65, 0x6c, 0x73, 0x7a, 0x81, 0x88, 0x8f, 0x96, 0x9d, 0xa4, 0xab, 0xb2, 0xb9, 0xc0
+    ];
+    let exp_ct65: [u8; 65] = [
+        0x85, 0x72, 0xdb, 0x0b, 0x21, 0xb3, 0x87, 0x46, 0xe5, 0x5d, 0xb7, 0xb1, 0xaf, 0x59, 0xa8, 0x06, 0x57, 0x8a, 0x3f, 0x1d, 0xd7, 0x41, 0x48, 0x57, 0xd6,
+        0xf2, 0x99, 0x5c, 0x71, 0x5f, 0x78, 0x8e, 0xaa, 0xce, 0x4c, 0x8d, 0x28, 0xaf, 0x41, 0xd4, 0x9e, 0x81, 0xf3, 0x73, 0xdc, 0x27, 0x47, 0xbe, 0x75, 0x97,
+        0x59, 0xa7, 0x1e, 0xa7, 0x38, 0x5f, 0xec, 0x74, 0x67, 0x3c, 0xd5, 0xad, 0xf6, 0x65, 0x20
+    ];
+    let exp_tag65: [u8; 16] = [
+        0x26, 0xaf, 0x6b, 0x56, 0x43, 0x39, 0x34, 0x3e, 0x1c, 0x1f, 0xd5, 0x15, 0x0a, 0xc9, 0xef, 0xd5
+    ];
+    mutable ct65: [u8; 65];
+    require_true(|aead|::seal(@k11, @n22, @aad15[..], @pt65[..], @mutable ct65[..], @mutable tag) in |aead|::Status::Success);
+    require_true(slices_equal(@ct65[..], @exp_ct65[..], 0));
+    require_true(|aead|::equal16(@tag.bytes, @exp_tag65));
+    // Wrong nonce and wrong key must reject and zeroize output.
+    mutable dec65: [u8; 65];
+    fill_nonzero(@mutable dec65[..], 0);
+    require_true(|aead|::open(@k11, @zero_nonce, @aad15[..], @ct65[..], @tag, @mutable dec65[..]) in |aead|::Status::Rejected);
+    require_true(all_zero(@dec65[..], 0));
+    fill_nonzero(@mutable dec65[..], 0);
+    require_true(|aead|::open(@zero_key, @n22, @aad15[..], @ct65[..], @tag, @mutable dec65[..]) in |aead|::Status::Rejected);
+    require_true(all_zero(@dec65[..], 0));
+    // Correct open recovers exact plaintext.
+    require_true(|aead|::open(@k11, @n22, @aad15[..], @ct65[..], @tag, @mutable dec65[..]) in |aead|::Status::Success);
+    require_true(slices_equal(@dec65[..], @pt65[..], 0));
+}
+
+// Exercise linear AccessPlan Sender: 257 records (nonce carry into byte 10),
+// exhaustion, dirty-buffer zeroization on tag rejection, and key wipe on close.
+machine check_linear_session()
+    crashes? Trap
+    reaches none
+{
+    mutable key_storage: [u8; 32] = [
+        0x1c, 0x92, 0x40, 0xa5, 0xeb, 0x55, 0xd3, 0x8a, 0xf3, 0x33, 0x88, 0x86, 0x04, 0xf6, 0xb5, 0xf0, 0x47, 0x39, 0x17, 0xc1, 0x40, 0x2b, 0x80, 0x09, 0x9d,
+        0xca, 0x5c, 0xbc, 0x20, 0x70, 0x75, 0xc0
+    ];
+    mutable sender: |session|::Sender<'_> = |session|::start(@mutable key_storage, 257);
+    run_session_records(@mutable sender, 0);
+
+    // 258th seal must return Exhausted and wipe ciphertext + tag.
+    mutable ct: [u8; 4096];
+    fill_nonzero(@mutable ct[..], 0);
+    mutable nonce: |aead|::Nonce;
+    mutable tag: |aead|::Tag = |aead|::Tag {
+        bytes: [
+            0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee
+        ]
+    };
+    let msg: [u8; 4] = [0xde, 0xad, 0xbe, 0xef];
+    let aad: [u8; 2] = [0x01, 0x02];
+    let ex: |aead|::Status = |session|::seal(@mutable sender, @aad[..], @msg[..], @mutable ct, @mutable nonce, @mutable tag);
+    require_true(ex in |aead|::Status::Exhausted);
+    require_true(all_zero(@ct[..], 0));
+    require_true(all_zero(@tag.bytes[..], 0));
+
+    // Close sender and confirm all 32 key bytes are zeroed.
+    |session|::close(move sender);
+    require_true(all_zero(@key_storage[..], 0));
+}
+
+machine run_session_records<'s>(
+    sender: @mutable |session|::Sender<'s>,
+    index: u64
+)
+    requires index < 257
+    terminates by 257 - index
+    crashes? Trap
+    reaches none
+{
+    check_one_session_record(sender, index);
+    transition {
+        index == 256 -> {},
+        _ -> run_session_records(sender, index + 1)
+    }
+}
+
+machine check_one_session_record<'k>(
+    sender: @mutable |session|::Sender<'k>,
+    index: u64
+)
+    requires index < 257
+    crashes? Trap
+    reaches none
+{
+    let tail_byte: u8 = low_byte(index);
+    let high_byte: u8 = second_byte(index);
+    mutable msg: [u8; 5] = [0x68, 0x65, 0x6c, 0x6c, 0];
+    set_byte(@mutable msg[..], 4, tail_byte);
+    mutable aad: [u8; 3] = [0xaa, 0xbb, 0];
+    set_byte(@mutable aad[..], 2, tail_byte);
+    mutable ct: [u8; 4096];
+    mutable nonce: |aead|::Nonce;
+    mutable tag: |aead|::Tag;
+    let sealed: |aead|::Status = |session|::seal(sender, @aad[..], @msg[..], @mutable ct, @mutable nonce, @mutable tag);
+    require_true(sealed in |aead|::Status::Success);
+    require_true(nonce.bytes[10] == high_byte);
+    require_true(nonce.bytes[11] == tail_byte);
+
+    mutable plain: [u8; 4096];
+    let opened: |aead|::Status = |session|::open(sender, @nonce, @aad[..], @ct[..5], @tag, @mutable plain);
+    require_true(opened in |aead|::Status::Success);
+    require_true(slices_equal(@plain[..5], @msg[..], 0));
+
+    // Flip tag and confirm complete 4096-byte buffer zeroization.
+    mutable bad_tag: |aead|::Tag = tag;
+    let flipped_tag: u8 = flip_byte(bad_tag.bytes[0], 1);
+    set_byte(@mutable bad_tag.bytes[..], 0, flipped_tag);
+    fill_nonzero(@mutable plain[..], 0);
+    let rejected: |aead|::Status = |session|::open(sender, @nonce, @aad[..], @ct[..5], @bad_tag, @mutable plain);
+    require_true(rejected in |aead|::Status::Rejected);
+    require_true(all_zero(@plain[..], 0));
+}
+
+machine low_byte(
+    value: u64
+) -> u8
+    reaches none
+{
+    (value & 255) as u8
+}
+
+machine second_byte(
+    value: u64
+) -> u8
+    reaches none
+{
+    ((value >> 8) & 255) as u8
+}

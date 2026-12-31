@@ -1,6 +1,6 @@
 OMEGA ?= omega
 SOURCES := build.omg openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg native/hash/sha2/*.omg examples/*/*.omg tests/*/*.omg benchmarks/*.omg benchmarks/compare/*.omg
-SUITES := digests authentication aead unavailable native long reference differential
+SUITES := digests authentication aead unavailable native native_aead long reference differential
 EXAMPLES := native_mac hosted_records
 
 .PHONY: verify format-check verify-native verify-openssl verify-differential verify-faults interpreted $(SUITES)
@@ -21,7 +21,9 @@ $(EXAMPLES): format-check
 # Use the ordinary consumer plans and require the pinned compiler diagnostic.
 HOSTED_REJECTIONS := reset read forge borrow erase_live abandon double_close limit_zero limit_high
 NATIVE_REJECTIONS := reuse phase forge_reader width wrong_variant wrong_tag reader blake3_reset blake3_state \
-	sha224_wrap sha224_unwrap sha256_reset sha512_variant sha3_mode shake_rewind shake_suffix
+	sha224_wrap sha224_unwrap sha256_reset sha512_variant sha3_mode shake_rewind shake_suffix \
+	native_aead_forge native_aead_reset native_aead_read native_aead_abandon native_aead_double_close \
+	native_aead_limit_zero native_aead_limit_high native_aead_borrow
 REJECTIONS := $(HOSTED_REJECTIONS) $(NATIVE_REJECTIONS)
 .PHONY: verify-rejections $(REJECTIONS)
 verify-rejections: $(REJECTIONS)
@@ -46,15 +48,15 @@ endif
 	grep -F "/build/reject-$@/main.omg:" build/reject-$@/diagnostic
 $(HOSTED_REJECTIONS): PLAN = aead
 $(NATIVE_REJECTIONS): PLAN = native
-reset blake3_reset sha256_reset sha512_variant sha3_mode shake_rewind shake_suffix: DIAGNOSTIC = this machine is not authorized to write this field
-read blake3_state: DIAGNOSTIC = this machine is not authorized to read this field
-forge forge_reader sha224_wrap: DIAGNOSTIC = only an authorized issuer in the data declaration's access plan may construct it
+reset blake3_reset sha256_reset sha512_variant sha3_mode shake_rewind shake_suffix native_aead_reset: DIAGNOSTIC = this machine is not authorized to write this field
+read blake3_state native_aead_read: DIAGNOSTIC = this machine is not authorized to read this field
+forge forge_reader sha224_wrap native_aead_forge: DIAGNOSTIC = only an authorized issuer in the data declaration's access plan may construct it
 sha224_unwrap: DIAGNOSTIC = while checking storage in \`main\`: while checking DecomposeStructuralValue: only an authorized consumer in the carrier's access plan may decompose it
-borrow erase_live: DIAGNOSTIC = storage is observed outside its live exclusive reference
-abandon: DIAGNOSTIC = normal edge cannot implicitly dispose storage without an authorized disposition
-limit_zero: DIAGNOSTIC = cannot prove requires contract for call start from main: 0 in RecordBudget
-limit_high: DIAGNOSTIC = cannot prove requires contract for call start from main: |session|::MAX_RECORDS + 1 in RecordBudget
-reuse reader double_close: DIAGNOSTIC = unestablished storage: owned storage is used after its value was transferred or consumed
+borrow erase_live native_aead_borrow: DIAGNOSTIC = storage is observed outside its live exclusive reference
+abandon native_aead_abandon: DIAGNOSTIC = normal edge cannot implicitly dispose storage without an authorized disposition
+limit_zero native_aead_limit_zero: DIAGNOSTIC = cannot prove requires contract for call start from main: 0 in RecordBudget
+limit_high native_aead_limit_high: DIAGNOSTIC = cannot prove requires contract for call start from main: |session|::MAX_RECORDS + 1 in RecordBudget
+reuse reader double_close native_aead_double_close: DIAGNOSTIC = unestablished storage: owned storage is used after its value was transferred or consumed
 phase width: DIAGNOSTIC = cannot prove requires clause 1 of a data type
 wrong_variant: DIAGNOSTIC = cannot prove ensures contract for exit from wrong_width
 wrong_tag: DIAGNOSTIC = the parameter it is passed for expects the \`@Tag\` data type but got \`@Tag\`, and these are incompatible data types because their declarations differ
@@ -70,9 +72,11 @@ $(SUITES): format-check
 
 interpreted: format-check
 	timeout 120 $(OMEGA) run tests/native/build.omg </dev/null
+	timeout 120 $(OMEGA) run tests/native_aead/build.omg </dev/null
 
-verify-native: native long reference interpreted
+verify-native: native native_aead long reference interpreted
 	timeout 20 build/native/native_vectors </dev/null
+	timeout 20 build/native_aead/native_aead </dev/null
 	timeout 20 build/reference/reference </dev/null
 	timeout 20 build/long/million </dev/null
 
@@ -97,6 +101,8 @@ verify-faults: format-check
 build-arm64: format-check
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/native/build.omg </dev/null
 	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/native tests/native/build.omg </dev/null
+	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/native_aead/build.omg </dev/null
+	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/native_aead tests/native_aead/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/reference/build.omg </dev/null
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/arm64/reference tests/reference/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/long/build.omg </dev/null
@@ -137,8 +143,8 @@ compare-benchmarks: build-comparator
 	paste -d'|' -- "$(BASELINE)" "$(CANDIDATE)" >"$(PAIRED_REPORT)"
 	timeout 10 build/compare/compare <"$(PAIRED_REPORT)"
 
-PURE_BINARIES := build/native/native_vectors build/reference/reference build/long/million build/examples/native_mac/native_mac build/faults/faults build/comparison/comparison \
-                 build/arm64/native/native_vectors build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison
+PURE_BINARIES := build/native/native_vectors build/native_aead/native_aead build/reference/reference build/long/million build/examples/native_mac/native_mac build/faults/faults build/comparison/comparison \
+                 build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison
 
 # Compile representative consumers again with all stage validators enabled.
 # Compare the resulting files to the ordinary binaries under test.
@@ -150,6 +156,8 @@ qualify: verify build-arm64 verify-comparison build-comparator
 	grep -Ec '^[[:space:]]*(INTERP|DYNAMIC)[[:space:]]' build/native-segments.txt | grep -Fx 0
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/native tests/native/build.omg </dev/null
 	cmp build/native/native_vectors build/validated/native/native_vectors
+	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/native_aead tests/native_aead/build.omg </dev/null
+	cmp build/native_aead/native_aead build/validated/native_aead/native_aead
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/reference tests/reference/build.omg </dev/null
 	cmp build/reference/reference build/validated/reference/reference
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/aead tests/aead/build.omg </dev/null
@@ -158,6 +166,8 @@ qualify: verify build-arm64 verify-comparison build-comparator
 	cmp build/differential/differential build/validated/differential/differential
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/validated/arm64 tests/native/build.omg </dev/null
 	cmp build/arm64/native/native_vectors build/validated/arm64/native_vectors
+	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/validated/arm64_aead tests/native_aead/build.omg </dev/null
+	cmp build/arm64/native_aead/native_aead build/validated/arm64_aead/native_aead
 	# Keep timed batches separate from parallel compilation and tests.
 	$(MAKE) benchmark
 	# Exercise the comparator on a real report. Its self-tests include
@@ -165,5 +175,5 @@ qualify: verify build-arm64 verify-comparison build-comparator
 	paste -d'|' build/benchmarks/results.csv build/benchmarks/results.csv >build/compare/control.txt
 	timeout 10 build/compare/compare <build/compare/control.txt
 	sha256sum build/benchmarks/measure build/arm64/benchmarks/measure build/compare/compare build/arm64/compare/compare >build/benchmark-sha256.txt
-	sha256sum build/native/native_vectors build/reference/reference build/aead/records build/differential/differential build/arm64/native/native_vectors build/arm64/reference/reference build/arm64/long/million >build/consumer-sha256.txt
+	sha256sum build/native/native_vectors build/native_aead/native_aead build/reference/reference build/aead/records build/differential/differential build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/reference/reference build/arm64/long/million >build/consumer-sha256.txt
 	cat build/consumer-sha256.txt

@@ -28,6 +28,9 @@ proof search.
 | [HMAC pads](../native/mac/hmac_pads.omg) | Both SHA-256 (64-byte) and SHA-512 (128-byte) split key-prefix XOR writes from zero-suffix writes without per-byte branching. `pad_bytes` proves masks 0x36 and 0x5c and XOR difference 0x6a; `store_key_byte` proves each written key byte and preservation of prior slots; `fill_zero_only` and `fill_zero_suffix` prove exact 0x36/0x5c bytes at any suffix index while preserving every key-prefix byte. |
 | [HKDF](../native/kdf/hkdf_sha256.omg) | The accepted output length is exactly 1–8160. `derive_nonempty` proves that any rejected length leaves every byte of `output` unchanged. The helper selects a zero-byte prefix for the first block and 32 bytes thereafter. The counter byte equals the zero-based index plus one. Each end offset is the smaller of the next block boundary and the requested length. The emitter returns the destination length and the final offset equals the output length. |
 | [BLAKE3](../native/hash/blake3.omg) | The wrapper limits the cumulative input to 4,398,046,510,080 bytes. An update adds exactly the supplied length to its counter. Only authorized machines can issue, change, or consume a stream. The underlying core has no consumed-length postcondition. |
+| [ChaCha20](../native/aead/chacha20.omg) | Proves the RFC 8439 `"expand 32-byte k"` ASCII little-endian constants, quarter-round half-step ARX equations (`quarter_half_16_12`, `quarter_half_8_7`), `add_initial` wrapping 32-bit state additions, 64-byte little-endian `serialize`, and counter-overflow impossibility across `xor_stream` / `xor_blocks` (`embed(input.length) - embed(offset) + embed(counter) * 64 <= 2^38`). |
+| [Poly1305](../native/aead/poly1305.omg) | Proves RFC 8439 `r` clamping and 5×26-bit limb unpacking, exact schoolbook convolution modulo $2^{130}-5$, overflow-free `u64` limb bounds across `carry_reduce`, `normalize`, and branchless `canonicalize` via an exact two-half (52-bit / 78-bit) integer telescope, canonical output range `0 <= eval < 2^130 - 5`, branchless `split26_bit` / `ct_select_reduced`, and 16-byte AEAD length encoding. |
+| [Native ChaCha20-Poly1305](../native/aead/chacha20_poly1305.omg) and [linear session](../native/aead/session.omg) | Pure `reaches none` RFC 8439 §2.8 AEAD with proved 16-byte XOR/OR tag comparison (`equal16`), proved total zeroization on `open_record_witnessed` / `session::open_witnessed` failure (`plaintext[target] == 0` for any `target < 4096`), `AccessPlan`-enforced linear `Sender<'storage>` (issuance, reads, writes, consumption), strictly monotonic counter reservation (`sender.next == old(sender.next) + 1`), proved 96-bit `record_nonce`, and proved 32-byte key zeroization on `close`. |
 | [OpenSSL](../openssl/digest.omg) | Context operations require nonzero handles, updates fit the 4096-byte buffer and API results have either zero length or exactly the algorithm's width. |
 | [Managed sender](../openssl/session.omg) | The sender carries a valid budget and a counter at most equal to that budget. Each reservation returns the old counter and increases it by exactly one. The nonce encoder requires a 24-bit index and checks the nine zero bytes and three big-endian index bytes. The access plan limits issuance, field access, mutation and consumption. |
 | [MAC](../openssl/mac.omg) and [STUN](../openssl/stun.omg) | Hosted MAC and credential calls return zero length or the selected profile width. Successful raw MAC verification requires the full tag length. |
@@ -169,6 +172,21 @@ It gives no guarantee about the calculation of a tag or execution time.
   full-tag verification and STUN/TURN credential derivation. A
   [separate process](../tests/unavailable/) loads OpenSSL's null provider
   and checks that every operation fails with zero length and zero bytes.
+* [Native ChaCha20-Poly1305 tests](../tests/native_aead/) run under the Psi
+  interpreter, native x86-64, and native ARM64 (`--every-validator`, zero
+  dynamic linkage). They verify RFC 8439 §2.3.2 ChaCha20 block, §2.5.2
+  Poly1305 MAC, exact $2^{130}-5$ canonicalization boundary vectors
+  ($p-1$, $p$, $p+1$, and 128-bit `acc + s` wraparound), §2.8.2 AEAD with
+  every single tag-byte flip plus ciphertext and AAD tamper zeroization,
+  Wycheproof-style block-boundary edge cases, and a 257-record linear
+  `Sender` lifecycle (nonce carry, exhaustion wipe, and key wipe on `close`).
+  [Differential tests](../tests/differential/main.omg) cross-seal and
+  cross-open 131 ChaCha20-Poly1305 cases (lengths 0–128, 1024, and 4096)
+  bidirectionally against OpenSSL 3 `EVP_chacha20_poly1305`. Eight
+  [native AEAD compile-fail tests](../tests/compile_fail/) confirm that
+  forging a `Sender`, resetting its counter, reading its key, observing
+  borrowed key storage, abandoning, double-closing, or supplying a zero or
+  oversized budget are all compile-time errors.
 * [AEAD tests](../tests/aead/) cover zero-key AES-256-GCM vectors, the
   complete RFC 8439 section 2.8.2 example, empty and maximum records,
   oversized inputs, tampering, key and nonce mismatch, reservation on
