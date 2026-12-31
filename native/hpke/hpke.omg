@@ -129,6 +129,9 @@ RecipientContextAccess satisfies |layout|::AccessPolicy {
             schema,
             [
                 |reflect|::callable(recipient_open),
+                |reflect|::callable(recipient_open_witnessed),
+                |reflect|::callable(recipient_open_empty),
+                |reflect|::callable(recipient_open_empty_step),
                 |reflect|::callable(recipient_open_step),
                 |reflect|::callable(commit_open_seq),
                 |reflect|::callable(recipient_export),
@@ -140,6 +143,9 @@ RecipientContextAccess satisfies |layout|::AccessPolicy {
             schema,
             [
                 |reflect|::callable(recipient_open),
+                |reflect|::callable(recipient_open_witnessed),
+                |reflect|::callable(recipient_open_empty),
+                |reflect|::callable(recipient_open_empty_step),
                 |reflect|::callable(recipient_open_step),
                 |reflect|::callable(commit_open_seq)
             ]
@@ -355,7 +361,8 @@ machine sender_seal_step<'s>(
 }
 
 // Authenticate and decrypt one message with the RecipientContext. Per RFC 9180
-// §5.2, `seq` advances ONLY on authentication success; any failure wipes `plaintext`.
+// §5.2, `seq` advances ONLY on authentication success; any failure observably
+// and provably zeroes every byte of `plaintext`.
 public machine recipient_open<'s>(
     context: @mutable RecipientContext<'s>,
     aad: @[u8],
@@ -364,40 +371,90 @@ public machine recipient_open<'s>(
     plaintext: @mutable [u8]
 ) -> Status
     requires aad.length in AadLength && ciphertext.length in MessageLength
+    ensures ((result in Status::Success) && context.seq == old(context.seq) + 1u64)
+        || (!(result in Status::Success) && context.seq == old(context.seq) && (plaintext.length == 0 || plaintext[0] == 0))
     reaches none
 {
     transition {
-        context.seq >= MAX_SEQ -> open_overflow(plaintext),
-        plaintext.length != ciphertext.length -> open_invalid_length(plaintext),
-        _ -> recipient_open_step(context, aad, ciphertext, tag, plaintext)
+        plaintext.length == 0 -> recipient_open_empty(context, aad, ciphertext, tag, plaintext),
+        _ -> recipient_open_witnessed(context, aad, ciphertext, tag, plaintext, 0)
+    }
+}
+
+// Dynamic-slice recipient open carrying an erased byte witness proving both
+// RFC 9180 §5.2 `seq` monotonicity/preservation and that every byte
+// (`target < plaintext.length`) of an arbitrary-length plaintext slice is zero
+// on any failure (`SequenceOverflow`, `InvalidInput`, or `Rejected`).
+public machine recipient_open_witnessed<'s>(
+    context: @mutable RecipientContext<'s>,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [u8],
+    target [erased]: u64
+) -> Status
+    requires aad.length in AadLength && ciphertext.length in MessageLength && target < plaintext.length
+    ensures ((result in Status::Success) && context.seq == old(context.seq) + 1u64)
+        || (!(result in Status::Success) && context.seq == old(context.seq) && plaintext[target] == 0)
+    reaches none
+{
+    transition {
+        context.seq >= MAX_SEQ -> open_overflow(plaintext, target),
+        plaintext.length != ciphertext.length -> open_invalid_length(plaintext, target),
+        _ -> recipient_open_step(context, aad, ciphertext, tag, plaintext, target)
     }
 
     machine open_overflow(
-        plaintext: @mutable [u8]
-    ) -> Status {
+        plaintext: @mutable [u8],
+        target [erased]: u64
+    ) -> Status
+        requires target < plaintext.length
+        ensures result in Status::SequenceOverflow && plaintext[target] == 0
+    {
         |wipe|::wipe(plaintext);
-        |aes_gcm|::clear_slice(plaintext, 0);
+        |aes_gcm|::clear_slice_witnessed(plaintext, 0, target);
         Status::SequenceOverflow
     }
 
     machine open_invalid_length(
-        plaintext: @mutable [u8]
-    ) -> Status {
+        plaintext: @mutable [u8],
+        target [erased]: u64
+    ) -> Status
+        requires target < plaintext.length
+        ensures result in Status::InvalidInput && plaintext[target] == 0
+    {
         |wipe|::wipe(plaintext);
-        |aes_gcm|::clear_slice(plaintext, 0);
+        |aes_gcm|::clear_slice_witnessed(plaintext, 0, target);
         Status::InvalidInput
     }
 }
 
-machine recipient_open_step<'s>(
+machine recipient_open_empty<'s>(
     context: @mutable RecipientContext<'s>,
     aad: @[u8],
     ciphertext: @[u8],
     tag: @Tag,
     plaintext: @mutable [u8]
 ) -> Status
-    requires context.seq < MAX_SEQ && aad.length in AadLength && ciphertext.length in MessageLength
-    requires plaintext.length == ciphertext.length
+    requires aad.length in AadLength && ciphertext.length in MessageLength && plaintext.length == 0
+    ensures ((result in Status::Success) && context.seq == old(context.seq) + 1u64) || (!(result in Status::Success) && context.seq == old(context.seq))
+    reaches none
+{
+    transition {
+        context.seq >= MAX_SEQ -> Status::SequenceOverflow,
+        ciphertext.length != 0 -> Status::InvalidInput,
+        _ -> recipient_open_empty_step(context, aad, ciphertext, tag, plaintext)
+    }
+}
+
+machine recipient_open_empty_step<'s>(
+    context: @mutable RecipientContext<'s>,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [u8]
+) -> Status
+    requires context.seq < MAX_SEQ && aad.length in AadLength && ciphertext.length == 0 && plaintext.length == 0
     ensures ((result in Status::Success) && context.seq == old(context.seq) + 1u64) || (!(result in Status::Success) && context.seq == old(context.seq))
     reaches none
 {
@@ -408,6 +465,40 @@ machine recipient_open_step<'s>(
     copy_from_76::<12>(@$context.secret, @mutable base_nonce_bytes, 32u64, 0u64);
     let nonce_bytes: [u8; 12] = compute_nonce(@base_nonce_bytes, current_seq);
     let status: Status = open_with_aead(context.aead, @key_bytes, @nonce_bytes, aad, ciphertext, tag, plaintext);
+    |wipe|::wipe(@mutable key_bytes[..]);
+    |wipe|::wipe(@mutable base_nonce_bytes[..]);
+    clear_array::<32>(@mutable key_bytes, 0, 0);
+    clear_array::<12>(@mutable base_nonce_bytes, 0, 0);
+    transition status {
+        Status::Success -> commit_open_seq(context, current_seq),
+        Status::Rejected -> Status::Rejected,
+        Status::InvalidInput -> Status::InvalidInput,
+        Status::SequenceOverflow -> Status::SequenceOverflow,
+        Status::LowOrderPeerKey -> Status::LowOrderPeerKey
+    }
+}
+
+machine recipient_open_step<'s>(
+    context: @mutable RecipientContext<'s>,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [u8],
+    target [erased]: u64
+) -> Status
+    requires context.seq < MAX_SEQ && aad.length in AadLength && ciphertext.length in MessageLength
+    requires plaintext.length == ciphertext.length && target < plaintext.length
+    ensures ((result in Status::Success) && context.seq == old(context.seq) + 1u64)
+        || (!(result in Status::Success) && context.seq == old(context.seq) && plaintext[target] == 0)
+    reaches none
+{
+    let current_seq: u64 = context.seq;
+    mutable key_bytes: [u8; 32];
+    mutable base_nonce_bytes: [u8; 12];
+    copy_from_76::<32>(@$context.secret, @mutable key_bytes, 0u64, 0u64);
+    copy_from_76::<12>(@$context.secret, @mutable base_nonce_bytes, 32u64, 0u64);
+    let nonce_bytes: [u8; 12] = compute_nonce(@base_nonce_bytes, current_seq);
+    let status: Status = open_with_aead_witnessed(context.aead, @key_bytes, @nonce_bytes, aad, ciphertext, tag, plaintext, target);
     |wipe|::wipe(@mutable key_bytes[..]);
     |wipe|::wipe(@mutable base_nonce_bytes[..]);
     clear_array::<32>(@mutable key_bytes, 0, 0);
@@ -796,6 +887,77 @@ machine open_with_aead(
         let nonce: |chacha_aead|::Nonce = |chacha_aead|::Nonce { bytes: $nonce_bytes };
         let raw_tag: |chacha_aead|::Tag = |chacha_aead|::Tag { bytes: tag.bytes };
         let status: |chacha_aead|::Status = |chacha_aead|::open(@key, @nonce, aad, ciphertext, @raw_tag, plaintext);
+        transition status {
+            |chacha_aead|::Status::Success -> Status::Success,
+            |chacha_aead|::Status::Rejected -> Status::Rejected,
+            |chacha_aead|::Status::InvalidInput -> Status::InvalidInput,
+            |chacha_aead|::Status::Exhausted -> Status::SequenceOverflow
+        }
+    }
+}
+
+machine open_with_aead_witnessed(
+    aead: AeadId,
+    key_bytes: @[u8; 32],
+    nonce_bytes: @[u8; 12],
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [u8],
+    target [erased]: u64
+) -> Status
+    requires aad.length in AadLength && ciphertext.length in MessageLength && plaintext.length == ciphertext.length
+    requires target < plaintext.length
+    ensures (result in Status::Success) || plaintext[target] == 0
+    reaches none
+{
+    transition aead {
+        AeadId::Aes256Gcm -> open_aes_gcm(key_bytes, nonce_bytes, aad, ciphertext, tag, plaintext, target),
+        AeadId::ChaCha20Poly1305 -> open_chacha(key_bytes, nonce_bytes, aad, ciphertext, tag, plaintext, target)
+    }
+
+    machine open_aes_gcm(
+        key_bytes: @[u8; 32],
+        nonce_bytes: @[u8; 12],
+        aad: @[u8],
+        ciphertext: @[u8],
+        tag: @Tag,
+        plaintext: @mutable [u8],
+        target [erased]: u64
+    ) -> Status
+        requires aad.length in AadLength && ciphertext.length in MessageLength && plaintext.length == ciphertext.length
+        requires target < plaintext.length
+        ensures (result in Status::Success) || plaintext[target] == 0
+    {
+        let key: |aes_gcm|::Key<'_> = |aes_gcm|::Key { bytes: key_bytes };
+        let nonce: |aes_gcm|::Nonce = |aes_gcm|::Nonce { bytes: $nonce_bytes };
+        let raw_tag: |aes_gcm|::Tag = |aes_gcm|::Tag { bytes: tag.bytes };
+        let status: |aes_gcm|::Status = |aes_gcm|::open_witnessed(@key, @nonce, aad, ciphertext, @raw_tag, plaintext, target);
+        transition status {
+            |aes_gcm|::Status::Success -> Status::Success,
+            |aes_gcm|::Status::Rejected -> Status::Rejected,
+            |aes_gcm|::Status::InvalidInput -> Status::InvalidInput,
+            |aes_gcm|::Status::Exhausted -> Status::SequenceOverflow
+        }
+    }
+
+    machine open_chacha(
+        key_bytes: @[u8; 32],
+        nonce_bytes: @[u8; 12],
+        aad: @[u8],
+        ciphertext: @[u8],
+        tag: @Tag,
+        plaintext: @mutable [u8],
+        target [erased]: u64
+    ) -> Status
+        requires ciphertext.length in MessageLength && plaintext.length == ciphertext.length
+        requires target < plaintext.length
+        ensures (result in Status::Success) || plaintext[target] == 0
+    {
+        let key: |chacha_aead|::Key<'_> = |chacha_aead|::Key { bytes: key_bytes };
+        let nonce: |chacha_aead|::Nonce = |chacha_aead|::Nonce { bytes: $nonce_bytes };
+        let raw_tag: |chacha_aead|::Tag = |chacha_aead|::Tag { bytes: tag.bytes };
+        let status: |chacha_aead|::Status = |chacha_aead|::open_witnessed(@key, @nonce, aad, ciphertext, @raw_tag, plaintext, target);
         transition status {
             |chacha_aead|::Status::Success -> Status::Success,
             |chacha_aead|::Status::Rejected -> Status::Rejected,

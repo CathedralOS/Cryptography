@@ -206,8 +206,14 @@ machine check_aead_rfc8439_2_8_2()
     let flipped_aad: u8 = flip_byte(bad_aad[11], 0x80);
     bad_aad[11] = flipped_aad;
     fill_nonzero(@mutable recovered[..], 0);
-    let aad_status: |aead|::Status = |aead|::open(@key, @nonce, @bad_aad[..], @ciphertext[..], @tag, @mutable recovered[..]);
+    let aad_status: |aead|::Status = |aead|::open_witnessed(@key, @nonce, @bad_aad[..], @ciphertext[..], @tag, @mutable recovered[..], 113);
     require_true(aad_status in |aead|::Status::Rejected);
+    require_true(all_zero(@recovered[..], 0));
+
+    // Length mismatch via open_witnessed proves arbitrary tail byte is zeroed.
+    fill_nonzero(@mutable recovered[..], 0);
+    let len_status: |aead|::Status = |aead|::open_witnessed(@key, @nonce, @aad[..], @ciphertext[..113], @tag, @mutable recovered[..], 113);
+    require_true(len_status in |aead|::Status::InvalidInput);
     require_true(all_zero(@recovered[..], 0));
 }
 

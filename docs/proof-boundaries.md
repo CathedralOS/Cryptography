@@ -3,12 +3,12 @@
 Start with the [checked properties](verification.md#what-omega-checks).
 These examples explain why the SHA-2 implementation uses direct byte
 observations, fixed output positions and a separate executable model.
-The library and CI use [Omega 4ff2c82c6a3](https://github.com/CathedralOS/Omega/tree/4ff2c82c6a394468d02244d86a54177d9c15be1b).
+The library and CI use [Omega d3136856884](https://github.com/CathedralOS/Omega/tree/d313685688405b600c43936259b9811905fe0c43).
 Recheck the examples when evaluating a newer compiler.
 
 ## Observing a byte
 
-The core [little-endian load](https://github.com/CathedralOS/Omega/blob/4ff2c82c6a394468d02244d86a54177d9c15be1b/source/library/core/collections/byte_observation.omg)
+The core [little-endian load](https://github.com/CathedralOS/Omega/blob/d313685688405b600c43936259b9811905fe0c43/source/library/core/collections/byte_observation.omg)
 requires space for eight bytes. Its declaration supplies no postcondition
 relating the returned bits to indexed input bytes. The following goal
 produced an incomplete proof diagnostic (code 36) on the pinned compiler.
@@ -180,17 +180,27 @@ still requires recursive specification functions in executable contracts.
 
 ## Mutable byte-slice element stores
 
-On the pinned compiler, indexed scalar store postconditions
-(`tail[slot] == input[slot - start_pending]`) verify on fixed-size
-mutable arrays (`@mutable [u8; 64]`, `@mutable [u8; 128]`), whereas
-writing a byte into a dynamic mutable slice (`@mutable [u8]`) currently
-reports `the last overlapping store supplies no scalar operand` when a
-postcondition reads back `destination[byte_index]`. Consequently,
-[hkdf_sha256.omg](../native/kdf/hkdf_sha256.omg) proves that rejected
-lengths leave every byte of `output` untouched (`derive_nonempty`,
-where no store occurs on the rejection exit) and proves exact written
-counts on `emit`, while byte-for-byte HKDF output agreement is checked
-by the RFC 5869, reference, and OpenSSL differential test suites.
+On the pinned compiler ([Omega PR #30708](https://github.com/CathedralOS/Omega/pull/30708),
+[PR #30739](https://github.com/CathedralOS/Omega/pull/30739), and
+[PR #30750](https://github.com/CathedralOS/Omega/pull/30750)), indexed scalar
+writes over arbitrary-length dynamic mutable byte slices (`@mutable [u8]`)
+verify through both tail-recursive loops and interprocedural slice forwarding.
+[`chacha20_poly1305.omg`](../native/aead/chacha20_poly1305.omg),
+[`aes256_gcm.omg`](../native/aead/aes256_gcm.omg), and
+[`hpke.omg`](../native/hpke/hpke.omg) use `clear_slice_witnessed`,
+`open_witnessed`, and `recipient_open_witnessed` to prove
+`plaintext[target] == 0` for any arbitrary `target < plaintext.length` on
+every authentication, length, or sequence-overflow failure, and propagate
+that postcondition through `open` and `recipient_open`.
+
+Loop-carried element-to-element copies (`destination[index] = block[index]`
+with `ensures destination[target] == block[target]`) still require array-index
+congruence (`index == target => block[index] == block[target]`) in Stage 06.
+Consequently, [`hkdf_sha256.omg`](../native/kdf/hkdf_sha256.omg) proves that
+rejected lengths leave every byte of `output` untouched (`derive_nonempty`,
+where no store occurs on the rejection exit) and proves exact written counts
+on `emit`, while byte-for-byte HKDF output agreement is checked by the RFC
+5869, reference, and OpenSSL differential test suites.
 
 ## Native placement of a borrowed view
 
@@ -202,7 +212,7 @@ refused the view with `UnsupportedOperationInScalarFunction`. The same
 shape reproduced with a linear record containing a fixed byte array and
 a counter, without a hash. Keeping the shared view in the borrowed
 helper works on both supported targets. The
-[native view rules](https://github.com/CathedralOS/Omega/blob/4ff2c82c6a394468d02244d86a54177d9c15be1b/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
+[native view rules](https://github.com/CathedralOS/Omega/blob/d313685688405b600c43936259b9811905fe0c43/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
 require a compiler to reject placements it cannot realize. Recheck
 native builds as well as contracts when moving these calls.
 
@@ -339,13 +349,15 @@ encoding is statically proved canonical without runtime range branches or
   be elided on normal return. The ordinary zero loop remains alongside `wipe`
   where functional zero postconditions are proved; compiler spills, register
   copies, and abnormal exits remain outside its scope.
-- **Upstream compiler fixes landed (included in pinned `4ff2c82c6a3`):**
+- **Upstream compiler fixes landed (included in pinned `d3136856884`):**
   - [Omega PR #30635](https://github.com/CathedralOS/Omega/pull/30635) — Fixed `FactTransportAccounting` false `SilentSubstitution` rejections on widened integer constants and inlined exact-operation machine namespaces.
   - [Omega #30623](https://github.com/CathedralOS/Omega/issues/30623) ([PR #30651](https://github.com/CathedralOS/Omega/pull/30651), [PR #30657](https://github.com/CathedralOS/Omega/pull/30657)) — Enabled observable `FieldAccess::External` writes over checked scalar recasts (`native/wipe.omg`).
-  - [Omega #30625](https://github.com/CathedralOS/Omega/issues/30625) ([PR #30708](https://github.com/CathedralOS/Omega/pull/30708)) — Single-step dynamic `@mutable [u8]` scalar store readback and disjoint-slot preservation (interprocedural `Stored::ViewPayload` call postconditions remain tracked for dynamic slices).
+  - [Omega #30625](https://github.com/CathedralOS/Omega/issues/30625) ([PR #30708](https://github.com/CathedralOS/Omega/pull/30708)) — Single-step dynamic `@mutable [u8]` scalar store readback and disjoint-slot preservation.
   - [Omega #30696](https://github.com/CathedralOS/Omega/issues/30696) ([PR #30714](https://github.com/CathedralOS/Omega/pull/30714)) — Indexed per-lane scalar postconditions over checked SIMD integer writes.
   - [Omega #30689](https://github.com/CathedralOS/Omega/issues/30689) ([PR #30720](https://github.com/CathedralOS/Omega/pull/30720)) — Kept transferred obligations off `ConditionalBranch*` terminators during `view_descriptor_loads` and raised early-exit `if_convert` loop caps, eliminating all secret conditional branches in ML-KEM-768 and ML-DSA-65 NTT/INTT/basemul loops on both x86-64 and ARM64.
   - [Omega PR #30734](https://github.com/CathedralOS/Omega/pull/30734) — Accepted concrete zero-length fixed arrays (`[u8; 0]`) as unreachable element origins in `TargetOperationCorrespondence` placed-backing geometry validation while keeping schema checks fail-closed.
+  - [Omega PR #30739](https://github.com/CathedralOS/Omega/pull/30739) — Propagated proved callee indexed `ensures` postconditions across forwarded `@mutable [u8]` slice calls (`Stored::ViewPayload`).
+  - [Omega PR #30750](https://github.com/CathedralOS/Omega/pull/30750) — Canonicalized exact forwarded incoming-view loop element cells in Stage 06 so tail-recursive dynamic `@mutable [u8]` zeroization loops (`clear_slice_witnessed`) verify for arbitrary slice lengths.
 - **Remaining open upstream Omega specification gaps:**
   1. [Omega #30622](https://github.com/CathedralOS/Omega/issues/30622) — First-class constant-time secret tainting and non-interference.
   2. [Omega #30624](https://github.com/CathedralOS/Omega/issues/30624) — Recursive pure specification functions in executable contracts (closed-form SHA-2 rounds and whole-message streaming chunk invariance).

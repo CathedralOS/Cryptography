@@ -134,8 +134,8 @@ public machine seal<'s>(
 }
 
 // Authenticate ciphertext and associated data before decrypting. Any tag
-// mismatch or invalid length clears the plaintext buffer and returns Rejected
-// or InvalidInput without releasing unauthenticated plaintext.
+// mismatch or invalid length observably and provably zeroes every byte of
+// the dynamic plaintext slice before returning Rejected or InvalidInput.
 public machine open<'s>(
     key: @Key<'s>,
     nonce: @Nonce,
@@ -145,18 +145,81 @@ public machine open<'s>(
     plaintext: @mutable [u8]
 ) -> Status
     requires ciphertext.length in |chacha20|::EncryptLength
+    ensures (result in Status::Success) || plaintext.length == 0 || plaintext[0] == 0
     reaches none
 {
     transition {
-        plaintext.length != ciphertext.length -> invalid_open(plaintext),
-        _ -> open_valid(key, nonce, aad, ciphertext, tag, plaintext)
+        plaintext.length == 0 -> open_empty(key, nonce, aad, ciphertext, tag, plaintext),
+        _ -> open_witnessed(key, nonce, aad, ciphertext, tag, plaintext, 0)
+    }
+
+    machine open_empty<'k>(
+        key: @Key<'k>,
+        nonce: @Nonce,
+        aad: @[u8],
+        ciphertext: @[u8],
+        tag: @Tag,
+        plaintext: @mutable [u8]
+    ) -> Status
+        requires ciphertext.length in |chacha20|::EncryptLength && plaintext.length == 0
+    {
+        transition {
+            ciphertext.length != 0 -> Status::InvalidInput,
+            _ -> open_empty_valid(key, nonce, aad, ciphertext, tag, plaintext)
+        }
+    }
+
+    machine open_empty_valid<'k>(
+        key: @Key<'k>,
+        nonce: @Nonce,
+        aad: @[u8],
+        ciphertext: @[u8],
+        tag: @Tag,
+        plaintext: @mutable [u8]
+    ) -> Status
+        requires ciphertext.length == 0 && plaintext.length == 0
+    {
+        mutable otk: [u8; 32] = poly1305_key_gen(key.bytes, @nonce.bytes);
+        let expected: [u8; 16] = |poly1305|::aead_tag(@otk, aad, ciphertext);
+        |wipe|::wipe(@mutable otk[..]);
+        let ok: bool8 = equal16(@expected, @tag.bytes);
+        transition ok {
+            true -> Status::Success,
+            false -> Status::Rejected
+        }
+    }
+}
+
+// Dynamic-slice open carrying an erased byte witness proving that every byte
+// (`target < plaintext.length`) of an arbitrary-length plaintext slice is zero
+// whenever authentication or length validation fails.
+public machine open_witnessed<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [u8],
+    target [erased]: u64
+) -> Status
+    requires ciphertext.length in |chacha20|::EncryptLength && target < plaintext.length
+    ensures (result in Status::Success) || plaintext[target] == 0
+    reaches none
+{
+    transition {
+        plaintext.length != ciphertext.length -> invalid_open(plaintext, target),
+        _ -> open_valid(key, nonce, aad, ciphertext, tag, plaintext, target)
     }
 
     machine invalid_open(
-        plaintext: @mutable [u8]
-    ) -> Status {
+        plaintext: @mutable [u8],
+        target [erased]: u64
+    ) -> Status
+        requires target < plaintext.length
+        ensures result in Status::InvalidInput && plaintext[target] == 0
+    {
         |wipe|::wipe(plaintext);
-        clear_slice(plaintext, 0);
+        clear_slice_witnessed(plaintext, 0, target);
         Status::InvalidInput
     }
 
@@ -166,9 +229,12 @@ public machine open<'s>(
         aad: @[u8],
         ciphertext: @[u8],
         tag: @Tag,
-        plaintext: @mutable [u8]
+        plaintext: @mutable [u8],
+        target [erased]: u64
     ) -> Status
         requires ciphertext.length in |chacha20|::EncryptLength && plaintext.length == ciphertext.length
+        requires target < plaintext.length
+        ensures (result in Status::Success) || plaintext[target] == 0
     {
         mutable otk: [u8; 32] = poly1305_key_gen(key.bytes, @nonce.bytes);
         let expected: [u8; 16] = |poly1305|::aead_tag(@otk, aad, ciphertext);
@@ -176,7 +242,7 @@ public machine open<'s>(
         let ok: bool8 = equal16(@expected, @tag.bytes);
         transition ok {
             true -> decrypt_authenticated(key, nonce, ciphertext, plaintext),
-            false -> reject_and_clear(plaintext)
+            false -> reject_and_clear(plaintext, target)
         }
     }
 
@@ -187,16 +253,21 @@ public machine open<'s>(
         plaintext: @mutable [u8]
     ) -> Status
         requires ciphertext.length in |chacha20|::EncryptLength && plaintext.length == ciphertext.length
+        ensures result in Status::Success
     {
         |chacha20|::xor_stream(key.bytes, 1, @nonce.bytes, ciphertext, plaintext);
         Status::Success
     }
 
     machine reject_and_clear(
-        plaintext: @mutable [u8]
-    ) -> Status {
+        plaintext: @mutable [u8],
+        target [erased]: u64
+    ) -> Status
+        requires target < plaintext.length
+        ensures result in Status::Rejected && plaintext[target] == 0
+    {
         |wipe|::wipe(plaintext);
-        clear_slice(plaintext, 0);
+        clear_slice_witnessed(plaintext, 0, target);
         Status::Rejected
     }
 }
@@ -302,6 +373,38 @@ machine clear_slice(
     {
         buffer[index] = 0;
         clear_slice(buffer, index + 1)
+    }
+}
+
+// Proved total zeroization over any arbitrary-length dynamic byte slice.
+public machine clear_slice_witnessed(
+    buffer: @mutable [u8],
+    index: u64,
+    target [erased]: u64
+)
+    requires index <= buffer.length && target < buffer.length
+    requires index <= target || buffer[target] == 0
+    ensures buffer[target] == 0
+    terminates by buffer.length - index
+    reaches none
+{
+    transition {
+        index < buffer.length -> step(buffer, index, target),
+        _ -> {}
+    }
+
+    machine step(
+        buffer: @mutable [u8],
+        index: u64,
+        target [erased]: u64
+    )
+        requires index < buffer.length && target < buffer.length
+        requires index <= target || buffer[target] == 0
+        ensures buffer[target] == 0
+        terminates by buffer.length - index
+    {
+        buffer[index] = 0;
+        clear_slice_witnessed(buffer, index + 1, target)
     }
 }
 

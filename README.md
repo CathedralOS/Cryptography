@@ -114,17 +114,17 @@ All modules accept borrowed byte slices, use fixed stack storage, require no all
 | [`mac/hmac_sha512.omg`](native/mac/hmac_sha512.omg) | `sign(key, msg)`, `accept(key, msg, tag)`, `authenticate`, `verify` | Distinct 64-byte `Key<'s>` / `Tag` + raw byte API |
 | [`mac/kmac256.omg`](native/mac/kmac256.omg) | `sign(key, msg, custom)`, `accept(key, msg, custom, tag)` | NIST SP 800-185 KMAC256 (L = 512 bits) |
 | [`kdf/hkdf_sha256.omg`](native/kdf/hkdf_sha256.omg) | `derive(salt, ikm, info, output)` | RFC 5869 Extract + Expand (1–8160 bytes; leaves `output` untouched on rejection) |
-| [`aead/chacha20_poly1305.omg`](native/aead/chacha20_poly1305.omg) | `seal(...)`, `open(...)`, `open_record_witnessed(...)` | RFC 8439 §2.8 AEAD; zeroes plaintext on any failure |
+| [`aead/chacha20_poly1305.omg`](native/aead/chacha20_poly1305.omg) | `seal(...)`, `open(...)`, `open_witnessed(...)` | RFC 8439 §2.8 AEAD; provably zeroes dynamic plaintext on any failure |
 | [`aead/chacha20_simd.omg`](native/aead/chacha20_simd.omg) | `block_simd(key, counter, nonce)` | Checked 4-lane `asm machine` SIMD (SSE2 / NEON / Psi) |
 | [`aead/session.omg`](native/aead/session.omg) | `start(...)`, `seal(...)`, `open(...)`, `close(move sender)` | Linear `AccessPlan` nonce-safe ChaCha20-Poly1305 `Sender` |
-| [`aead/aes256_gcm.omg`](native/aead/aes256_gcm.omg) | `seal(...)`, `open(...)`, `open_record_witnessed(...)` | FIPS 197 4-block bitsliced AES-256 + NIST SP 800-38D GHASH; zero tables |
+| [`aead/aes256_gcm.omg`](native/aead/aes256_gcm.omg) | `seal(...)`, `open(...)`, `open_witnessed(...)` | FIPS 197 4-block bitsliced AES-256 + NIST SP 800-38D GHASH; provably zeroes dynamic plaintext on failure |
 | [`aead/aes256_gcm_session.omg`](native/aead/aes256_gcm_session.omg) | `start(...)`, `seal(...)`, `open(...)`, `close(move sender)` | Linear `AccessPlan` nonce-safe AES-256-GCM `Sender` |
 | [`curve25519/x25519.omg`](native/curve25519/x25519.omg) | `start(...)`, `public_key(...)`, `exchange(...)`, `close(move key)` | RFC 7748 X25519 over proved `Field25519`; rejects low-order points |
 | [`curve25519/ed25519.omg`](native/curve25519/ed25519.omg) | `from_seed(...)`, `public_key(...)`, `sign(...)`, `verify(...)`, `close(move key)` | RFC 8032 Ed25519; strict canonical decoding & small-order rejection |
 | [`pq/ml_kem768.omg`](native/pq/ml_kem768.omg) | `generate(...)`, `import_validated(...)`, `encapsulate_deterministic(...)`, `decapsulate(...)`, `close(move key)` | FIPS 203 ML-KEM-768 with §7.2/§7.3 validation and branchless implicit rejection |
 | [`pq/ml_dsa65.omg`](native/pq/ml_dsa65.omg) | `generate(...)`, `from_bytes(...)`, `sign_deterministic(...)`, `sign_hedged(...)`, `verify_pure(...)`, `close(move key)` | FIPS 204 ML-DSA-65 (deterministic, hedged, and `externalMu`) |
 | [`pq/x25519_mlkem768.omg`](native/pq/x25519_mlkem768.omg) | `generate(...)`, `import_validated(...)`, `client_share(...)`, `encapsulate_deterministic(...)`, `decapsulate(...)`, `close(move key)` | RFC 10024 `X25519MLKEM768` (`0x11EC`) hybrid PQ KEM (ML-KEM first, 1216B/1120B/64B) |
-| [`hpke/hpke.omg`](native/hpke/hpke.omg) | `derive_keypair(...)`, `setup_base_sender_deterministic(...)`, `setup_base_recipient(...)`, `sender_seal(...)`, `recipient_open(...)`, `sender_export(...)`, `recipient_export(...)`, `close_sender(...)`, `close_recipient(...)` | RFC 9180 HPKE Base Mode (`DHKEM(X25519, HKDF-SHA256)` + `HKDF-SHA256` + `AES-256-GCM` / `ChaCha20Poly1305`) with role-separated linear handles |
+| [`hpke/hpke.omg`](native/hpke/hpke.omg) | `derive_keypair(...)`, `setup_base_sender_deterministic(...)`, `setup_base_recipient(...)`, `sender_seal(...)`, `recipient_open(...)`, `recipient_open_witnessed(...)`, `sender_export(...)`, `recipient_export(...)`, `close_sender(...)`, `close_recipient(...)` | RFC 9180 HPKE Base Mode (`DHKEM(X25519, HKDF-SHA256)` + `HKDF-SHA256` + `AES-256-GCM` / `ChaCha20Poly1305`) with role-separated linear handles and proved dynamic-slice failure zeroization |
 
 ### `{crypto_entropy}` (`reaches {system}/random::Random`)
 
@@ -147,7 +147,7 @@ Requires Linux x86-64 and `libcrypto.so.3` with versioned `OPENSSL_3.0.0` symbol
 
 ## Verification and benchmarks
 
-Toolchain: [Omega `4ff2c82c6a3`](https://github.com/CathedralOS/Omega/tree/4ff2c82c6a394468d02244d86a54177d9c15be1b) with its matching core library, GNU Make 4.2+, and GNU `timeout`. From a sibling Omega checkout built with `cargo build --locked --release -p omega`:
+Toolchain: [Omega `d3136856884`](https://github.com/CathedralOS/Omega/tree/d313685688405b600c43936259b9811905fe0c43) with its matching core library, GNU Make 4.2+, and GNU `timeout`. From a sibling Omega checkout built with `cargo build --locked --release -p omega`:
 
 ```console
 export OMEGA_LIBRARY_ROOT="$PWD/../Omega/source/library"

@@ -272,9 +272,14 @@ machine check_gcm_rejection_and_zeroization()
     require_true(|gcm|::open(@key, @bad_nonce, @aad[..], @ct[..], @tag, @mutable plain[..]) in |gcm|::Status::Rejected);
     require_true(all_zero(@plain[..], 0));
 
-    // 5. Length mismatch
+    // 5. Length mismatch (exercising dynamic-slice open_witnessed at tail index 22)
     fill_nonzero(@mutable plain[..], 0);
-    require_true(|gcm|::open(@key, @nonce, @aad[..], @ct[..22], @tag, @mutable plain[..]) in |gcm|::Status::InvalidInput);
+    require_true(|gcm|::open_witnessed(@key, @nonce, @aad[..], @ct[..22], @tag, @mutable plain[..], 22) in |gcm|::Status::InvalidInput);
+    require_true(all_zero(@plain[..], 0));
+
+    // 6. Flipped tag via dynamic-slice open_witnessed at tail index 22
+    fill_nonzero(@mutable plain[..], 0);
+    require_true(|gcm|::open_witnessed(@key, @nonce, @aad[..], @ct[..], @bad_tag, @mutable plain[..], 22) in |gcm|::Status::Rejected);
     require_true(all_zero(@plain[..], 0));
 }
 

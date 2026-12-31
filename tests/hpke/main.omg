@@ -380,12 +380,17 @@ machine run_vector_contexts(
         require(|hpke|::recipient_open(@mutable live_recipient, @RFC9180_AAD0[..], @ct0[..], @bad_tag0, @mutable pt_buf[..]) in |hpke|::Status::Rejected);
         require(all_zero(@pt_buf[..], 0u64));
 
-        // Tampered AAD must also fail, wipe plaintext, and NOT advance seq.
+        // Tampered AAD via recipient_open_witnessed must fail, wipe plaintext (proved at tail byte 28), and NOT advance seq.
         fill_byte(@mutable pt_buf[..], 0xbbu8, 0u64);
-        require(|hpke|::recipient_open(@mutable live_recipient, @RFC9180_AAD1[..], @ct0[..], @tag0, @mutable pt_buf[..]) in |hpke|::Status::Rejected);
+        require(|hpke|::recipient_open_witnessed(@mutable live_recipient, @RFC9180_AAD1[..], @ct0[..], @tag0, @mutable pt_buf[..], 28u64) in |hpke|::Status::Rejected);
         require(all_zero(@pt_buf[..], 0u64));
 
-        // Valid seq 0 still opens cleanly right after two failed opens!
+        // Length mismatch via recipient_open_witnessed must also fail, wipe plaintext (proved at tail byte 28), and NOT advance seq.
+        fill_byte(@mutable pt_buf[..], 0xccu8, 0u64);
+        require(|hpke|::recipient_open_witnessed(@mutable live_recipient, @RFC9180_AAD0[..], @ct0[..28], @tag0, @mutable pt_buf[..], 28u64) in |hpke|::Status::InvalidInput);
+        require(all_zero(@pt_buf[..], 0u64));
+
+        // Valid seq 0 still opens cleanly right after three failed opens!
         require(|hpke|::recipient_open(@mutable live_recipient, @RFC9180_AAD0[..], @ct0[..], @tag0, @mutable pt_buf[..]) in |hpke|::Status::Success);
         require(slices_equal(@pt_buf[..], @RFC9180_PT[..], 0u64));
 
