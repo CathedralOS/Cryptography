@@ -1,0 +1,862 @@
+// Pure-Omega (`reaches none`) RFC 8032 Ed25519 digital signatures built on
+// formally verified Field25519 arithmetic, constant-time scalar arithmetic
+// mod L, proved SHA-512, complete extended twisted Edwards point arithmetic,
+// strict canonical point and scalar decoding, and linear non-copyable
+// AccessPlan-enforced SigningKey lifecycle with proved seed zeroization.
+use curve25519/field.omg as fe;
+use curve25519/scalar.omg as sc;
+use hash/sha512.omg;
+use mac/comparison.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/proof/foundation.omg as proof;
+use {omega}/language/core/types/reflect.omg;
+
+public data PublicKey [copy] {
+    bytes: [u8; 32];
+}
+
+public data Signature [copy] {
+    bytes: [u8; 64];
+}
+
+// Linear, non-copyable Ed25519 signing key enforced by AccessPlan.
+public data SigningKey<'storage> [linear]
+    access SigningKeyAccess
+{
+    seed: @'storage mutable [u8; 32];
+}
+
+SigningKeyAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(from_seed)] });
+        |access|::allow_readers(@mutable plan, schema, [|reflect|::callable(public_key), |reflect|::callable(sign), |reflect|::callable(close)]);
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
+        plan
+    }
+}
+
+public data ExtendedPoint [copy] {
+    x: |fe|::FieldElement;
+    y: |fe|::FieldElement;
+    z: |fe|::FieldElement;
+    t: |fe|::FieldElement;
+}
+
+public data PointDecode [copy] {
+    valid: bool8;
+    point: ExtendedPoint;
+}
+
+public let reduced_point(point: ExtendedPoint): |proof|::Strict<0> = |fe|::reduced_fe(point.x) && |fe|::reduced_fe(point.y) && |fe|::reduced_fe(point.z)
+    && |fe|::reduced_fe(point.t);
+
+// RFC 8032 curve constants in 10-limb 26/25-bit radix 2^25.5 form.
+machine const_d(
+) -> |fe|::FieldElement
+    ensures |fe|::reduced_fe(result)
+    reaches none
+{
+    |fe|::FieldElement {
+        l0: 56195235,
+        l1: 13857412,
+        l2: 51736253,
+        l3: 6949390,
+        l4: 114729,
+        l5: 24766616,
+        l6: 60832955,
+        l7: 30306712,
+        l8: 48412415,
+        l9: 21499315
+    }
+}
+
+machine const_d2(
+) -> |fe|::FieldElement
+    ensures |fe|::reduced_fe(result)
+    reaches none
+{
+    |fe|::FieldElement {
+        l0: 45281625,
+        l1: 27714825,
+        l2: 36363642,
+        l3: 13898781,
+        l4: 229458,
+        l5: 15978800,
+        l6: 54557047,
+        l7: 27058993,
+        l8: 29715967,
+        l9: 9444199
+    }
+}
+
+machine const_sqrtm1(
+) -> |fe|::FieldElement
+    ensures |fe|::reduced_fe(result)
+    reaches none
+{
+    |fe|::FieldElement {
+        l0: 34513072,
+        l1: 25610706,
+        l2: 9377949,
+        l3: 3500415,
+        l4: 12389472,
+        l5: 33281959,
+        l6: 41962654,
+        l7: 31548777,
+        l8: 326685,
+        l9: 11406482
+    }
+}
+
+public machine identity(
+) -> ExtendedPoint
+    ensures reduced_point(result)
+    reaches none
+{
+    ExtendedPoint {
+        x: |fe|::zero(),
+        y: |fe|::one(),
+        z: |fe|::one(),
+        t: |fe|::zero()
+    }
+}
+
+public machine basepoint(
+) -> ExtendedPoint
+    ensures reduced_point(result)
+    reaches none
+{
+    ExtendedPoint {
+        x: |fe|::FieldElement {
+            l0: 52811034,
+            l1: 25909283,
+            l2: 16144682,
+            l3: 17082669,
+            l4: 27570973,
+            l5: 30858332,
+            l6: 40966398,
+            l7: 8378388,
+            l8: 20764389,
+            l9: 8758491
+        },
+        y: |fe|::FieldElement {
+            l0: 40265304,
+            l1: 26843545,
+            l2: 13421772,
+            l3: 20132659,
+            l4: 26843545,
+            l5: 6710886,
+            l6: 53687091,
+            l7: 13421772,
+            l8: 40265318,
+            l9: 26843545
+        },
+        z: |fe|::one(),
+        t: |fe|::FieldElement {
+            l0: 28827043,
+            l1: 27438313,
+            l2: 39759291,
+            l3: 244362,
+            l4: 8635006,
+            l5: 11264893,
+            l6: 19351346,
+            l7: 13413597,
+            l8: 16611511,
+            l9: 27139452
+        }
+    }
+}
+
+// Complete unified extended twisted Edwards addition (a = -1, d non-square).
+// Valid for all point pairs including doubling, identity, and inverses.
+public machine point_add(
+    p: ExtendedPoint,
+    q: ExtendedPoint
+) -> ExtendedPoint
+    requires reduced_point(p) && reduced_point(q)
+    ensures reduced_point(result)
+    reaches none
+{
+    let a: |fe|::FieldElement = |fe|::mul(|fe|::sub(p.y, p.x), |fe|::sub(q.y, q.x));
+    let b: |fe|::FieldElement = |fe|::mul(|fe|::add(p.y, p.x), |fe|::add(q.y, q.x));
+    let c: |fe|::FieldElement = |fe|::mul(|fe|::mul(p.t, const_d2()), q.t);
+    let zz: |fe|::FieldElement = |fe|::mul(p.z, q.z);
+    let d: |fe|::FieldElement = |fe|::add(zz, zz);
+    let e: |fe|::FieldElement = |fe|::sub(b, a);
+    let f: |fe|::FieldElement = |fe|::sub(d, c);
+    let g: |fe|::FieldElement = |fe|::add(d, c);
+    let h: |fe|::FieldElement = |fe|::add(b, a);
+    ExtendedPoint {
+        x: |fe|::mul(e, f),
+        y: |fe|::mul(g, h),
+        z: |fe|::mul(f, g),
+        t: |fe|::mul(e, h)
+    }
+}
+
+public machine point_double(
+    p: ExtendedPoint
+) -> ExtendedPoint
+    requires reduced_point(p)
+    ensures reduced_point(result)
+    reaches none
+{
+    point_add(p, p)
+}
+
+public machine point_neg(
+    p: ExtendedPoint
+) -> ExtendedPoint
+    requires reduced_point(p)
+    ensures reduced_point(result)
+    reaches none
+{
+    ExtendedPoint { x: |fe|::neg(p.x), y: p.y, z: p.z, t: |fe|::neg(p.t) }
+}
+
+// Branchless constant-time extended point selection.
+machine ct_select_point(
+    selector: u64,
+    when_one: ExtendedPoint,
+    when_zero: ExtendedPoint
+) -> ExtendedPoint
+    requires (selector == 0 || selector == 1) && reduced_point(when_one) && reduced_point(when_zero)
+    ensures reduced_point(result)
+    reaches none
+{
+    ExtendedPoint {
+        x: |fe|::ct_select(selector, when_one.x, when_zero.x),
+        y: |fe|::ct_select(selector, when_one.y, when_zero.y),
+        z: |fe|::ct_select(selector, when_one.z, when_zero.z),
+        t: |fe|::ct_select(selector, when_one.t, when_zero.t)
+    }
+}
+
+machine scalar_bit_256(
+    scalar: @[u8; 32],
+    bit_index: u64
+) -> u64
+    requires bit_index < 256
+    ensures result == 0 || result == 1
+    reaches none
+{
+    let byte_value: u8 = scalar[bit_index / 8];
+    let shift: u64 = bit_index % 8;
+    ((((byte_value as u64) >> shift) & 1) != 0) as u64
+}
+
+// Constant-time double-and-add scalar multiplication over the complete Edwards law.
+machine scalar_mul_loop(
+    scalar: @[u8; 32],
+    base: ExtendedPoint,
+    acc: ExtendedPoint,
+    remaining: u64
+) -> ExtendedPoint
+    requires remaining <= 256 && reduced_point(base) && reduced_point(acc)
+    ensures reduced_point(result)
+    terminates by remaining
+    reaches none
+{
+    transition {
+        remaining == 0 -> acc,
+        _ -> step(scalar, base, acc, remaining)
+    }
+
+    machine step(
+        scalar: @[u8; 32],
+        base: ExtendedPoint,
+        acc: ExtendedPoint,
+        remaining: u64
+    ) -> ExtendedPoint
+        requires remaining > 0 && remaining <= 256 && reduced_point(base) && reduced_point(acc)
+        ensures reduced_point(result)
+        terminates by remaining
+    {
+        let bit_index: u64 = remaining - 1;
+        let bit: u64 = scalar_bit_256(scalar, bit_index);
+        let doubled: ExtendedPoint = point_double(acc);
+        let added: ExtendedPoint = point_add(doubled, base);
+        let next_acc: ExtendedPoint = ct_select_point(bit, added, doubled);
+        scalar_mul_loop(scalar, base, next_acc, bit_index)
+    }
+}
+
+public machine scalar_mul(
+    scalar: @[u8; 32],
+    point: ExtendedPoint
+) -> ExtendedPoint
+    requires reduced_point(point)
+    ensures reduced_point(result)
+    reaches none
+{
+    scalar_mul_loop(scalar, point, identity(), 256)
+}
+
+public machine scalar_mul_base(
+    scalar: @[u8; 32]
+) -> ExtendedPoint
+    ensures reduced_point(result)
+    reaches none
+{
+    scalar_mul(scalar, basepoint())
+}
+
+// RFC 8032 section 5.1.2 canonical 32-byte point encoding.
+public machine point_encode(
+    point: ExtendedPoint
+) -> [u8; 32]
+    requires reduced_point(point)
+    reaches none
+{
+    let recip: |fe|::FieldElement = |fe|::invert(point.z);
+    let x: |fe|::FieldElement = |fe|::mul(point.x, recip);
+    let y: |fe|::FieldElement = |fe|::mul(point.y, recip);
+    let y_bytes: [u8; 32] = |fe|::to_bytes(y);
+    let sign: u8 = |fe|::is_negative(x);
+    [
+        y_bytes[0],
+        y_bytes[1],
+        y_bytes[2],
+        y_bytes[3],
+        y_bytes[4],
+        y_bytes[5],
+        y_bytes[6],
+        y_bytes[7],
+        y_bytes[8],
+        y_bytes[9],
+        y_bytes[10],
+        y_bytes[11],
+        y_bytes[12],
+        y_bytes[13],
+        y_bytes[14],
+        y_bytes[15],
+        y_bytes[16],
+        y_bytes[17],
+        y_bytes[18],
+        y_bytes[19],
+        y_bytes[20],
+        y_bytes[21],
+        y_bytes[22],
+        y_bytes[23],
+        y_bytes[24],
+        y_bytes[25],
+        y_bytes[26],
+        y_bytes[27],
+        y_bytes[28],
+        y_bytes[29],
+        y_bytes[30],
+        y_bytes[31] | (sign << 7)
+    ]
+}
+
+// Strict RFC 8032 section 5.1.3 point decoding:
+// - rejects non-canonical y >= 2^255 - 19
+// - rejects points not on -x^2 + y^2 = 1 + d*x^2*y^2
+// - rejects non-canonical negative zero (x == 0 && sign_bit == 1)
+public machine point_decode(
+    bytes: @[u8; 32]
+) -> PointDecode
+    ensures reduced_point(result.point)
+    reaches none
+{
+    let y_dec: |fe|::DecodeResult = |fe|::from_bytes_canonical_y(bytes);
+    let sign_bit: u8 = ((bytes[31] & 128) != 0) as u8;
+    let fallback: ExtendedPoint = identity();
+    transition y_dec.valid {
+        false -> PointDecode { valid: false, point: fallback },
+        true -> decode_x(y_dec.element, sign_bit)
+    }
+}
+
+machine decode_x(
+    y: |fe|::FieldElement,
+    sign_bit: u8
+) -> PointDecode
+    requires |fe|::reduced_fe(y) && (sign_bit == 0 || sign_bit == 1)
+    ensures reduced_point(result.point)
+    reaches none
+{
+    let y2: |fe|::FieldElement = |fe|::sq(y);
+    let u: |fe|::FieldElement = |fe|::sub(y2, |fe|::one());
+    let v: |fe|::FieldElement = |fe|::add(|fe|::mul(const_d(), y2), |fe|::one());
+    let v2: |fe|::FieldElement = |fe|::sq(v);
+    let v3: |fe|::FieldElement = |fe|::mul(v2, v);
+    let v7: |fe|::FieldElement = |fe|::mul(|fe|::sq(v3), v);
+    let uv7: |fe|::FieldElement = |fe|::mul(u, v7);
+    let x_cand: |fe|::FieldElement = |fe|::mul(|fe|::mul(u, v3), |fe|::pow22523(uv7));
+
+    let vx2: |fe|::FieldElement = |fe|::mul(v, |fe|::sq(x_cand));
+    let exact_ok: bool8 = |fe|::is_zero(|fe|::sub(vx2, u));
+    let neg_ok: bool8 = |fe|::is_zero(|fe|::add(vx2, u));
+    let x_rot: |fe|::FieldElement = |fe|::mul(x_cand, const_sqrtm1());
+    let fallback: ExtendedPoint = identity();
+
+    transition {
+        exact_ok -> finish_x(x_cand, y, sign_bit),
+        neg_ok -> finish_x(x_rot, y, sign_bit),
+        _ -> PointDecode { valid: false, point: fallback }
+    }
+}
+
+machine finish_x(
+    x_root: |fe|::FieldElement,
+    y: |fe|::FieldElement,
+    sign_bit: u8
+) -> PointDecode
+    requires |fe|::reduced_fe(x_root) && |fe|::reduced_fe(y) && (sign_bit == 0 || sign_bit == 1)
+    ensures reduced_point(result.point)
+    reaches none
+{
+    let x_zero: bool8 = |fe|::is_zero(x_root);
+    let fallback: ExtendedPoint = identity();
+    transition {
+        x_zero && sign_bit == 1 -> PointDecode { valid: false, point: fallback },
+        _ -> build_point(x_root, y, sign_bit)
+    }
+}
+
+machine build_point(
+    x_root: |fe|::FieldElement,
+    y: |fe|::FieldElement,
+    sign_bit: u8
+) -> PointDecode
+    requires |fe|::reduced_fe(x_root) && |fe|::reduced_fe(y) && (sign_bit == 0 || sign_bit == 1)
+    ensures reduced_point(result.point)
+    reaches none
+{
+    let x_neg: u8 = |fe|::is_negative(x_root);
+    let flip: u64 = (x_neg != sign_bit) as u64;
+    let x_final: |fe|::FieldElement = |fe|::ct_select(flip, |fe|::neg(x_root), x_root);
+    PointDecode {
+        valid: true,
+        point: ExtendedPoint { x: x_final, y: y, z: |fe|::one(), t: |fe|::mul(x_final, y) }
+    }
+}
+
+// Clamp the lower 32 bytes of SHA-512(seed) per RFC 8032 section 5.1.5.
+machine clamp_expanded_seed(
+    digest: @[u8; 64]
+) -> [u8; 32]
+    ensures result[0] == (digest[0] & 248)
+    ensures result[31] == ((digest[31] & 63) | 64)
+    reaches none
+{
+    [
+        digest[0] & 248,
+        digest[1],
+        digest[2],
+        digest[3],
+        digest[4],
+        digest[5],
+        digest[6],
+        digest[7],
+        digest[8],
+        digest[9],
+        digest[10],
+        digest[11],
+        digest[12],
+        digest[13],
+        digest[14],
+        digest[15],
+        digest[16],
+        digest[17],
+        digest[18],
+        digest[19],
+        digest[20],
+        digest[21],
+        digest[22],
+        digest[23],
+        digest[24],
+        digest[25],
+        digest[26],
+        digest[27],
+        digest[28],
+        digest[29],
+        digest[30],
+        (digest[31] & 63) | 64
+    ]
+}
+
+machine sha512_one(
+    input: @[u8]
+) -> [u8; 64]
+    reaches none
+{
+    let d: |sha512|::Digest = |sha512|::hash(|sha512|::Variant::Sha512, input);
+    d.bytes
+}
+
+machine sha512_two(
+    first: @[u8],
+    second: @[u8]
+) -> [u8; 64]
+    requires first.length <= 64 && second.length <= 18446744073709551551
+    reaches none
+{
+    mutable stream: |sha512|::Stream = |sha512|::start(|sha512|::Variant::Sha512);
+    |sha512|::update(@mutable stream, first);
+    |sha512|::update(@mutable stream, second);
+    let d: |sha512|::Digest = |sha512|::finish(move stream);
+    d.bytes
+}
+
+machine sha512_three(
+    first: @[u8; 32],
+    second: @[u8; 32],
+    third: @[u8]
+) -> [u8; 64]
+    requires third.length <= 18446744073709551551
+    reaches none
+{
+    mutable stream: |sha512|::Stream = |sha512|::start(|sha512|::Variant::Sha512);
+    |sha512|::update(@mutable stream, @first[..]);
+    |sha512|::update(@mutable stream, @second[..]);
+    |sha512|::update(@mutable stream, third);
+    let d: |sha512|::Digest = |sha512|::finish(move stream);
+    d.bytes
+}
+
+// Linear SigningKey lifecycle API.
+public machine from_seed<'s>(
+    seed_storage: @'s mutable [u8; 32]
+) -> SigningKey<'s>
+    reaches none
+{
+    SigningKey { seed: seed_storage }
+}
+
+public machine public_key<'s>(
+    key: @SigningKey<'s>
+) -> PublicKey
+    reaches none
+{
+    let raw: [u8; 32] = public_key_from_seed(@$key.seed);
+    PublicKey { bytes: raw }
+}
+
+public machine sign<'s>(
+    key: @SigningKey<'s>,
+    message: @[u8]
+) -> Signature
+    requires message.length <= 18446744073709551551
+    reaches none
+{
+    let raw: [u8; 64] = sign_with_seed(@$key.seed, message);
+    Signature { bytes: raw }
+}
+
+// Consume the linear SigningKey and prove every byte of the 32-byte seed is zeroed.
+public machine close<'s>(
+    key: SigningKey<'s>
+)
+    reaches none
+{
+    let SigningKey { seed } = move key;
+    erase_seed(seed, 0);
+}
+
+machine erase_seed(
+    storage: @mutable [u8; 32],
+    target [erased]: u64
+)
+    requires target < 32
+    ensures storage[target] == 0
+    reaches none
+{
+    clear_seed(storage, 0, target);
+}
+
+machine clear_seed(
+    buffer: @mutable [u8; 32],
+    index: u64,
+    target [erased]: u64
+)
+    requires index <= 32 && target < 32
+    requires index <= target || buffer[target] == 0
+    ensures buffer[target] == 0
+    terminates by 32 - index
+    reaches none
+{
+    transition {
+        index < 32 -> step(buffer, index, target),
+        _ -> {}
+    }
+
+    machine step(
+        buffer: @mutable [u8; 32],
+        index: u64,
+        target [erased]: u64
+    )
+        requires index < 32 && target < 32
+        requires index <= target || buffer[target] == 0
+        ensures buffer[target] == 0
+        terminates by 32 - index
+    {
+        buffer[index] = 0;
+        clear_seed(buffer, index + 1, target)
+    }
+}
+
+// Derive the 32-byte Ed25519 public key from a 32-byte seed (RFC 8032 section 5.1.5).
+public machine public_key_from_seed(
+    seed: @[u8; 32]
+) -> [u8; 32]
+    reaches none
+{
+    let expanded: [u8; 64] = sha512_one(@seed[..]);
+    let secret_scalar: [u8; 32] = clamp_expanded_seed(@expanded);
+    let pub_point: ExtendedPoint = scalar_mul_base(@secret_scalar);
+    point_encode(pub_point)
+}
+
+// Deterministic RFC 8032 section 5.1.6 Ed25519 signing.
+public machine sign_with_seed(
+    seed: @[u8; 32],
+    message: @[u8]
+) -> [u8; 64]
+    requires message.length <= 18446744073709551551
+    reaches none
+{
+    let expanded: [u8; 64] = sha512_one(@seed[..]);
+    let secret_scalar: [u8; 32] = clamp_expanded_seed(@expanded);
+    let pub_bytes: [u8; 32] = point_encode(scalar_mul_base(@secret_scalar));
+
+    let r_hash: [u8; 64] = sha512_two(@expanded[32..64], message);
+    let r_scalar: [u8; 32] = |sc|::reduce64_to_bytes(@r_hash);
+    let r_bytes: [u8; 32] = point_encode(scalar_mul_base(@r_scalar));
+
+    let k_hash: [u8; 64] = sha512_three(@r_bytes, @pub_bytes, message);
+    let k_scalar: [u8; 32] = |sc|::reduce64_to_bytes(@k_hash);
+    let s_bytes: [u8; 32] = |sc|::muladd_bytes(@k_scalar, @secret_scalar, @r_scalar);
+
+    [
+        r_bytes[0],
+        r_bytes[1],
+        r_bytes[2],
+        r_bytes[3],
+        r_bytes[4],
+        r_bytes[5],
+        r_bytes[6],
+        r_bytes[7],
+        r_bytes[8],
+        r_bytes[9],
+        r_bytes[10],
+        r_bytes[11],
+        r_bytes[12],
+        r_bytes[13],
+        r_bytes[14],
+        r_bytes[15],
+        r_bytes[16],
+        r_bytes[17],
+        r_bytes[18],
+        r_bytes[19],
+        r_bytes[20],
+        r_bytes[21],
+        r_bytes[22],
+        r_bytes[23],
+        r_bytes[24],
+        r_bytes[25],
+        r_bytes[26],
+        r_bytes[27],
+        r_bytes[28],
+        r_bytes[29],
+        r_bytes[30],
+        r_bytes[31],
+        s_bytes[0],
+        s_bytes[1],
+        s_bytes[2],
+        s_bytes[3],
+        s_bytes[4],
+        s_bytes[5],
+        s_bytes[6],
+        s_bytes[7],
+        s_bytes[8],
+        s_bytes[9],
+        s_bytes[10],
+        s_bytes[11],
+        s_bytes[12],
+        s_bytes[13],
+        s_bytes[14],
+        s_bytes[15],
+        s_bytes[16],
+        s_bytes[17],
+        s_bytes[18],
+        s_bytes[19],
+        s_bytes[20],
+        s_bytes[21],
+        s_bytes[22],
+        s_bytes[23],
+        s_bytes[24],
+        s_bytes[25],
+        s_bytes[26],
+        s_bytes[27],
+        s_bytes[28],
+        s_bytes[29],
+        s_bytes[30],
+        s_bytes[31]
+    ]
+}
+
+// Check whether a decoded point has small order (order dividing 8: [8]P == O).
+machine is_small_order(
+    point: ExtendedPoint
+) -> bool8
+    requires reduced_point(point)
+    reaches none
+{
+    let p2: ExtendedPoint = point_double(point);
+    let p4: ExtendedPoint = point_double(p2);
+    let p8: ExtendedPoint = point_double(p4);
+    |fe|::is_zero(p8.x)
+}
+
+// Strict RFC 8032 section 5.1.7 verification:
+// - rejects non-canonical S >= L (signature malleability)
+// - rejects non-canonical public key or R encodings (y >= p or negative zero)
+// - rejects small-order public keys (order dividing 8)
+// - verifies exact group equation [S]B == R + [k]A (equivalent to [S]B - [k]A == R)
+public machine verify(
+    public_key: @PublicKey,
+    message: @[u8],
+    signature: @Signature
+) -> bool8
+    requires message.length <= 18446744073709551551
+    reaches none
+{
+    let r_bytes: [u8; 32] = [
+        signature.bytes[0],
+        signature.bytes[1],
+        signature.bytes[2],
+        signature.bytes[3],
+        signature.bytes[4],
+        signature.bytes[5],
+        signature.bytes[6],
+        signature.bytes[7],
+        signature.bytes[8],
+        signature.bytes[9],
+        signature.bytes[10],
+        signature.bytes[11],
+        signature.bytes[12],
+        signature.bytes[13],
+        signature.bytes[14],
+        signature.bytes[15],
+        signature.bytes[16],
+        signature.bytes[17],
+        signature.bytes[18],
+        signature.bytes[19],
+        signature.bytes[20],
+        signature.bytes[21],
+        signature.bytes[22],
+        signature.bytes[23],
+        signature.bytes[24],
+        signature.bytes[25],
+        signature.bytes[26],
+        signature.bytes[27],
+        signature.bytes[28],
+        signature.bytes[29],
+        signature.bytes[30],
+        signature.bytes[31]
+    ];
+    let s_bytes: [u8; 32] = [
+        signature.bytes[32],
+        signature.bytes[33],
+        signature.bytes[34],
+        signature.bytes[35],
+        signature.bytes[36],
+        signature.bytes[37],
+        signature.bytes[38],
+        signature.bytes[39],
+        signature.bytes[40],
+        signature.bytes[41],
+        signature.bytes[42],
+        signature.bytes[43],
+        signature.bytes[44],
+        signature.bytes[45],
+        signature.bytes[46],
+        signature.bytes[47],
+        signature.bytes[48],
+        signature.bytes[49],
+        signature.bytes[50],
+        signature.bytes[51],
+        signature.bytes[52],
+        signature.bytes[53],
+        signature.bytes[54],
+        signature.bytes[55],
+        signature.bytes[56],
+        signature.bytes[57],
+        signature.bytes[58],
+        signature.bytes[59],
+        signature.bytes[60],
+        signature.bytes[61],
+        signature.bytes[62],
+        signature.bytes[63]
+    ];
+    let s_ok: bool8 = |sc|::is_canonical_bytes(@s_bytes);
+    transition s_ok {
+        false -> false,
+        true -> verify_decoded(@public_key.bytes, message, @r_bytes, @s_bytes)
+    }
+}
+
+machine verify_decoded(
+    pub_bytes: @[u8; 32],
+    message: @[u8],
+    r_bytes: @[u8; 32],
+    s_bytes: @[u8; 32]
+) -> bool8
+    requires message.length <= 18446744073709551551
+    reaches none
+{
+    let a_dec: PointDecode = point_decode(pub_bytes);
+    let r_dec: PointDecode = point_decode(r_bytes);
+    transition {
+        !a_dec.valid || !r_dec.valid -> false,
+        _ -> verify_equation(pub_bytes, message, r_bytes, s_bytes, a_dec.point, r_dec.point)
+    }
+}
+
+machine verify_equation(
+    pub_bytes: @[u8; 32],
+    message: @[u8],
+    r_bytes: @[u8; 32],
+    s_bytes: @[u8; 32],
+    a_point: ExtendedPoint,
+    r_point: ExtendedPoint
+) -> bool8
+    requires message.length <= 18446744073709551551
+    requires reduced_point(a_point) && reduced_point(r_point)
+    reaches none
+{
+    let low_order: bool8 = is_small_order(a_point);
+    transition low_order {
+        true -> false,
+        false -> check_group_eq(pub_bytes, message, r_bytes, s_bytes, a_point, r_point)
+    }
+}
+
+machine check_group_eq(
+    pub_bytes: @[u8; 32],
+    message: @[u8],
+    r_bytes: @[u8; 32],
+    s_bytes: @[u8; 32],
+    a_point: ExtendedPoint,
+    r_point: ExtendedPoint
+) -> bool8
+    requires message.length <= 18446744073709551551
+    requires reduced_point(a_point) && reduced_point(r_point)
+    reaches none
+{
+    let k_hash: [u8; 64] = sha512_three(r_bytes, pub_bytes, message);
+    let k_scalar: [u8; 32] = |sc|::reduce64_to_bytes(@k_hash);
+    let sb: ExtendedPoint = scalar_mul_base(s_bytes);
+    let ka: ExtendedPoint = scalar_mul(@k_scalar, a_point);
+    let rhs: ExtendedPoint = point_add(r_point, ka);
+    let lhs_bytes: [u8; 32] = point_encode(sb);
+    let rhs_bytes: [u8; 32] = point_encode(rhs);
+    |comparison|::equal32(@lhs_bytes, @rhs_bytes)
+}

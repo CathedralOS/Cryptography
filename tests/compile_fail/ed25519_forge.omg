@@ -1,0 +1,9 @@
+use {crypto_native}/curve25519/ed25519.omg;
+
+machine main()
+    reaches none
+{
+    mutable seed: [u8; 32];
+    let key: |ed25519|::SigningKey<'_> = |ed25519|::SigningKey { seed: @mutable seed };
+    |ed25519|::close(move key);
+}

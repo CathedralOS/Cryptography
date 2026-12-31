@@ -31,6 +31,9 @@ proof search.
 | [ChaCha20](../native/aead/chacha20.omg) | Proves the RFC 8439 `"expand 32-byte k"` ASCII little-endian constants, quarter-round half-step ARX equations (`quarter_half_16_12`, `quarter_half_8_7`), `add_initial` wrapping 32-bit state additions, 64-byte little-endian `serialize`, and counter-overflow impossibility across `xor_stream` / `xor_blocks` (`embed(input.length) - embed(offset) + embed(counter) * 64 <= 2^38`). |
 | [Poly1305](../native/aead/poly1305.omg) | Proves RFC 8439 `r` clamping and 5×26-bit limb unpacking, exact schoolbook convolution modulo $2^{130}-5$, overflow-free `u64` limb bounds across `carry_reduce`, `normalize`, and branchless `canonicalize` via an exact two-half (52-bit / 78-bit) integer telescope, canonical output range `0 <= eval < 2^130 - 5`, branchless `split26_bit` / `ct_select_reduced`, and 16-byte AEAD length encoding. |
 | [Native ChaCha20-Poly1305](../native/aead/chacha20_poly1305.omg) and [linear session](../native/aead/session.omg) | Pure `reaches none` RFC 8439 §2.8 AEAD with proved 16-byte XOR/OR tag comparison (`equal16`), proved total zeroization on `open_record_witnessed` / `session::open_witnessed` failure (`plaintext[target] == 0` for any `target < 4096`), `AccessPlan`-enforced linear `Sender<'storage>` (issuance, reads, writes, consumption), strictly monotonic counter reservation (`sender.next == old(sender.next) + 1`), proved 96-bit `record_nonce`, and proved 32-byte key zeroization on `close`. |
+| [Field25519](../native/curve25519/field.omg) | Proves 10-limb alternating 26/25-bit unsigned `u64` bounds (zero overflow, no `u128`), exact 10-limb schoolbook multiplication equations modulo $2^{255}-19$, exact 5-pair (51-bit) congruence modulo $2^{255}-19$ across `carry_reduce_witnessed`, `normalize_witnessed`, and branchless `canonicalize_witnessed`, canonical output range `0 <= eval < 2^255 - 19`, branchless `cswap` and `ct_select`, canonical 32-byte `to_bytes` (`result[31] < 128`), and strict `from_bytes_canonical_y`. |
+| [X25519](../native/curve25519/x25519.omg) | Proves RFC 7748 §5 scalar clamping (`result[0] == scalar[0] & 248`, `result[31] == (scalar[31] & 127) | 64`), reduced coordinate invariants across all 255 branchless Montgomery ladder steps, constant-time all-zero / low-order rejection with zeroed `SharedSecret` on failure, and `AccessPlan`-enforced linear `SecretKey<'storage>` with proved 32-byte key zeroization on `close`. |
+| [Ed25519](../native/curve25519/ed25519.omg) and [scalars mod L](../native/curve25519/scalar.omg) | Proves strict canonical scalar range `is_canonical` ($0 \le S < L$), constant-time branchless `reduce32`/`reduce64`/`muladd_bytes` over $L$, complete extended twisted Edwards arithmetic over proved `Field25519` and `SHA-512`, strict canonical point decoding (rejecting $y \ge p$, non-curve points, and negative zero), small-order public key rejection, and `AccessPlan`-enforced linear `SigningKey<'storage>` with proved 32-byte seed zeroization on `close`. |
 | [OpenSSL](../openssl/digest.omg) | Context operations require nonzero handles, updates fit the 4096-byte buffer and API results have either zero length or exactly the algorithm's width. |
 | [Managed sender](../openssl/session.omg) | The sender carries a valid budget and a counter at most equal to that budget. Each reservation returns the old counter and increases it by exactly one. The nonce encoder requires a 24-bit index and checks the nine zero bytes and three big-endian index bytes. The access plan limits issuance, field access, mutation and consumption. |
 | [MAC](../openssl/mac.omg) and [STUN](../openssl/stun.omg) | Hosted MAC and credential calls return zero length or the selected profile width. Successful raw MAC verification requires the full tag length. |
@@ -187,6 +190,20 @@ It gives no guarantee about the calculation of a tag or execution time.
   forging a `Sender`, resetting its counter, reading its key, observing
   borrowed key storage, abandoning, double-closing, or supplying a zero or
   oversized budget are all compile-time errors.
+* [Curve25519 / Ed25519 tests](../tests/curve25519/) run natively on x86-64
+  and ARM64 (`--every-validator`, zero dynamic linkage). They verify
+  `Field25519` $p-1$/$p$/$p+1$ boundaries, Fermat inversion, RFC 7748 §5.2
+  and §6.1 X25519 vectors, Wycheproof non-canonical $u \ge p$ and low-order
+  point rejection, RFC 8032 §7.1 Ed25519 test vectors 1–3, Wycheproof
+  malleability ($S \ge L$), non-canonical negative-zero and small-order
+  public key rejection, and linear `SecretKey` / `SigningKey` zeroization on
+  `close`. [Differential tests](../tests/differential/main.omg) cross-check
+  16 X25519 keypairs/shared secrets and 16 Ed25519 keypairs/signatures
+  (messages 0–480 bytes) directly against OpenSSL 3 `EVP_PKEY_X25519` and
+  `EVP_PKEY_ED25519`. Ten [compile-fail tests](../tests/compile_fail/)
+  confirm that forging, reading, observing borrowed storage, abandoning, or
+  double-closing either `x25519::SecretKey` or `ed25519::SigningKey` is a
+  compile-time error.
 * [AEAD tests](../tests/aead/) cover zero-key AES-256-GCM vectors, the
   complete RFC 8439 section 2.8.2 example, empty and maximum records,
   oversized inputs, tampering, key and nonce mismatch, reservation on

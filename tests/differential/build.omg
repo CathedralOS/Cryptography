@@ -124,5 +124,148 @@ machine build(
             }
         }
     );
+    Build::bind_native::<|oracle|::OpenSSL::pkey_new_raw_priv>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_PKEY_new_raw_private_key",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|oracle|::OpenSSL::pkey_new_raw_pub>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_PKEY_new_raw_public_key",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|oracle|::OpenSSL::pkey_get_raw_pub>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_PKEY_get_raw_public_key",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|oracle|::OpenSSL::pkey_free>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_PKEY_free",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|oracle|::OpenSSL::pkey_ctx_new>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_PKEY_CTX_new",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|oracle|::OpenSSL::pkey_ctx_free>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_PKEY_CTX_free",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|oracle|::OpenSSL::pkey_derive_init>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_PKEY_derive_init",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|oracle|::OpenSSL::pkey_derive_set_peer>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_PKEY_derive_set_peer",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|oracle|::OpenSSL::pkey_derive>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_PKEY_derive",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|oracle|::OpenSSL::digest_sign_init>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_DigestSignInit",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|oracle|::OpenSSL::digest_sign>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_DigestSign",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|oracle|::OpenSSL::digest_verify_init>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_DigestVerifyInit",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
+    Build::bind_native::<|oracle|::OpenSSL::digest_verify>(
+        plan,
+        linux_x86_64,
+        |native|::ForeignBinding::DllImport {
+            import: |native|::DllImport::ElfVersioned {
+                object: "libcrypto.so.3",
+                symbol: "EVP_DigestVerify",
+                version: "OPENSSL_3.0.0"
+            }
+        }
+    );
     Build::bind(plan, linux_x86_64::ProgramEntry, |app|::main);
 }

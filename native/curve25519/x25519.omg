@@ -1,0 +1,367 @@
+// Pure-Omega (`reaches none`) RFC 7748 X25519 Diffie-Hellman over formally
+// verified Field25519 arithmetic with constant-time Montgomery ladder,
+// proved scalar clamping, constant-time low-order / all-zero rejection,
+// and linear AccessPlan-enforced SecretKey lifecycle with proved key wipe.
+use curve25519/field.omg as fe;
+use mac/comparison.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+
+public data Status [copy] {
+    case Success;
+    case LowOrderPoint;
+}
+
+public data PublicKey [copy] {
+    bytes: [u8; 32];
+}
+
+public data SharedSecret [copy] {
+    bytes: [u8; 32];
+}
+
+// Linear, non-copyable X25519 secret key handle enforced by AccessPlan.
+public data SecretKey<'storage> [linear]
+    access SecretKeyAccess
+{
+    secret: @'storage mutable [u8; 32];
+}
+
+SecretKeyAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(start)] });
+        |access|::allow_readers(@mutable plan, schema, [|reflect|::callable(public_key), |reflect|::callable(exchange), |reflect|::callable(close)]);
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
+        plan
+    }
+}
+
+public machine start<'s>(
+    storage: @'s mutable [u8; 32]
+) -> SecretKey<'s>
+    reaches none
+{
+    SecretKey { secret: storage }
+}
+
+public machine public_key<'s>(
+    key: @SecretKey<'s>
+) -> PublicKey
+    reaches none
+{
+    let raw: [u8; 32] = scalarmult_base(@$key.secret);
+    PublicKey { bytes: raw }
+}
+
+// Perform contributory X25519 key agreement, rejecting any peer point that
+// yields the all-zero shared secret and clearing shared_out on failure.
+public machine exchange<'s>(
+    key: @SecretKey<'s>,
+    peer: @PublicKey,
+    shared_out: @mutable SharedSecret
+) -> Status
+    ensures (result in Status::Success) || shared_out.bytes[0] == 0
+    reaches none
+{
+    diffie_hellman(@$key.secret, @peer.bytes, shared_out)
+}
+
+// Consume the linear SecretKey and prove every byte of backing storage is zeroed.
+public machine close<'s>(
+    key: SecretKey<'s>
+)
+    reaches none
+{
+    let SecretKey { secret } = move key;
+    erase_key(secret, 0);
+}
+
+machine erase_key(
+    storage: @mutable [u8; 32],
+    target [erased]: u64
+)
+    requires target < 32
+    ensures storage[target] == 0
+    reaches none
+{
+    clear32(storage, 0, target);
+}
+
+machine clear32(
+    buffer: @mutable [u8; 32],
+    index: u64,
+    target [erased]: u64
+)
+    requires index <= 32 && target < 32
+    requires index <= target || buffer[target] == 0
+    ensures buffer[target] == 0
+    terminates by 32 - index
+    reaches none
+{
+    transition {
+        index < 32 -> step(buffer, index, target),
+        _ -> {}
+    }
+
+    machine step(
+        buffer: @mutable [u8; 32],
+        index: u64,
+        target [erased]: u64
+    )
+        requires index < 32 && target < 32
+        requires index <= target || buffer[target] == 0
+        ensures buffer[target] == 0
+        terminates by 32 - index
+    {
+        buffer[index] = 0;
+        clear32(buffer, index + 1, target)
+    }
+}
+
+// RFC 7748 section 5 scalar clamping with proved bit constraints.
+public machine clamp_scalar(
+    scalar: @[u8; 32]
+) -> [u8; 32]
+    ensures result[0] == (scalar[0] & 248)
+    ensures result[31] == ((scalar[31] & 127) | 64)
+    ensures (result[0] & 7) == 0
+    ensures result[31] >= 64 && result[31] < 128
+    reaches none
+{
+    [
+        scalar[0] & 248,
+        scalar[1],
+        scalar[2],
+        scalar[3],
+        scalar[4],
+        scalar[5],
+        scalar[6],
+        scalar[7],
+        scalar[8],
+        scalar[9],
+        scalar[10],
+        scalar[11],
+        scalar[12],
+        scalar[13],
+        scalar[14],
+        scalar[15],
+        scalar[16],
+        scalar[17],
+        scalar[18],
+        scalar[19],
+        scalar[20],
+        scalar[21],
+        scalar[22],
+        scalar[23],
+        scalar[24],
+        scalar[25],
+        scalar[26],
+        scalar[27],
+        scalar[28],
+        scalar[29],
+        scalar[30],
+        (scalar[31] & 127) | 64
+    ]
+}
+
+// Constant-time all-zero check over 32 bytes using proved XOR/OR tree.
+public machine is_all_zero32(
+    bytes: @[u8; 32]
+) -> bool8
+    reaches none
+{
+    let zero_buf: [u8; 32] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    |comparison|::equal32(bytes, @zero_buf)
+}
+
+data LadderState [copy] {
+    x2: |fe|::FieldElement;
+    z2: |fe|::FieldElement;
+    x3: |fe|::FieldElement;
+    z3: |fe|::FieldElement;
+    swap: u64;
+}
+
+machine scalar_bit(
+    clamped: @[u8; 32],
+    bit_index: u64
+) -> u64
+    requires bit_index < 255
+    ensures result == 0 || result == 1
+    reaches none
+{
+    let byte_value: u8 = clamped[bit_index / 8];
+    let shift: u64 = bit_index % 8;
+    ((((byte_value as u64) >> shift) & 1) != 0) as u64
+}
+
+// Single RFC 7748 section 5 Montgomery ladder step (branchless).
+machine ladder_step(
+    x1: |fe|::FieldElement,
+    state: LadderState,
+    k_t: u64
+) -> LadderState
+    requires |fe|::reduced_fe(x1)
+    requires |fe|::reduced_fe(state.x2) && |fe|::reduced_fe(state.z2)
+    requires |fe|::reduced_fe(state.x3) && |fe|::reduced_fe(state.z3)
+    requires (state.swap == 0 || state.swap == 1) && (k_t == 0 || k_t == 1)
+    ensures |fe|::reduced_fe(result.x2) && |fe|::reduced_fe(result.z2)
+    ensures |fe|::reduced_fe(result.x3) && |fe|::reduced_fe(result.z3)
+    ensures result.swap == k_t
+    reaches none
+{
+    let toggle: u64 = state.swap ^ k_t;
+    let swapped_x: |fe|::FieldPair = |fe|::cswap(toggle, state.x2, state.x3);
+    let swapped_z: |fe|::FieldPair = |fe|::cswap(toggle, state.z2, state.z3);
+    let x2: |fe|::FieldElement = swapped_x.first;
+    let x3: |fe|::FieldElement = swapped_x.second;
+    let z2: |fe|::FieldElement = swapped_z.first;
+    let z3: |fe|::FieldElement = swapped_z.second;
+
+    let a: |fe|::FieldElement = |fe|::add(x2, z2);
+    let aa: |fe|::FieldElement = |fe|::sq(a);
+    let b: |fe|::FieldElement = |fe|::sub(x2, z2);
+    let bb: |fe|::FieldElement = |fe|::sq(b);
+    let e: |fe|::FieldElement = |fe|::sub(aa, bb);
+    let c: |fe|::FieldElement = |fe|::add(x3, z3);
+    let d: |fe|::FieldElement = |fe|::sub(x3, z3);
+    let da: |fe|::FieldElement = |fe|::mul(d, a);
+    let cb: |fe|::FieldElement = |fe|::mul(c, b);
+
+    let next_x3: |fe|::FieldElement = |fe|::sq(|fe|::add(da, cb));
+    let next_z3: |fe|::FieldElement = |fe|::mul(x1, |fe|::sq(|fe|::sub(da, cb)));
+    let next_x2: |fe|::FieldElement = |fe|::mul(aa, bb);
+    let next_z2: |fe|::FieldElement = |fe|::mul(e, |fe|::add(aa, |fe|::mul_a24(e)));
+
+    LadderState {
+        x2: next_x2,
+        z2: next_z2,
+        x3: next_x3,
+        z3: next_z3,
+        swap: k_t
+    }
+}
+
+// Constant-time 255-step Montgomery ladder from bit 254 down to 0.
+machine run_ladder(
+    clamped: @[u8; 32],
+    x1: |fe|::FieldElement,
+    state: LadderState,
+    remaining: u64
+) -> LadderState
+    requires remaining <= 255 && |fe|::reduced_fe(x1)
+    requires |fe|::reduced_fe(state.x2) && |fe|::reduced_fe(state.z2)
+    requires |fe|::reduced_fe(state.x3) && |fe|::reduced_fe(state.z3)
+    requires state.swap == 0 || state.swap == 1
+    ensures |fe|::reduced_fe(result.x2) && |fe|::reduced_fe(result.z2)
+    ensures |fe|::reduced_fe(result.x3) && |fe|::reduced_fe(result.z3)
+    ensures result.swap == 0 || result.swap == 1
+    terminates by remaining
+    reaches none
+{
+    transition {
+        remaining == 0 -> state,
+        _ -> step(clamped, x1, state, remaining)
+    }
+
+    machine step(
+        clamped: @[u8; 32],
+        x1: |fe|::FieldElement,
+        state: LadderState,
+        remaining: u64
+    ) -> LadderState
+        requires remaining > 0 && remaining <= 255 && |fe|::reduced_fe(x1)
+        requires |fe|::reduced_fe(state.x2) && |fe|::reduced_fe(state.z2)
+        requires |fe|::reduced_fe(state.x3) && |fe|::reduced_fe(state.z3)
+        requires state.swap == 0 || state.swap == 1
+        ensures |fe|::reduced_fe(result.x2) && |fe|::reduced_fe(result.z2)
+        ensures |fe|::reduced_fe(result.x3) && |fe|::reduced_fe(result.z3)
+        ensures result.swap == 0 || result.swap == 1
+        terminates by remaining
+    {
+        let bit_index: u64 = remaining - 1;
+        let k_t: u64 = scalar_bit(clamped, bit_index);
+        let next_state: LadderState = ladder_step(x1, state, k_t);
+        run_ladder(clamped, x1, next_state, bit_index)
+    }
+}
+
+// Raw RFC 7748 X25519(scalar, u_coordinate).
+public machine scalarmult(
+    scalar: @[u8; 32],
+    u_bytes: @[u8; 32]
+) -> [u8; 32]
+    reaches none
+{
+    let clamped: [u8; 32] = clamp_scalar(scalar);
+    let x1: |fe|::FieldElement = |fe|::from_bytes(u_bytes);
+    let initial: LadderState = LadderState {
+        x2: |fe|::one(),
+        z2: |fe|::zero(),
+        x3: x1,
+        z3: |fe|::one(),
+        swap: 0
+    };
+    let final_state: LadderState = run_ladder(@clamped, x1, initial, 255);
+    let final_x: |fe|::FieldPair = |fe|::cswap(final_state.swap, final_state.x2, final_state.x3);
+    let final_z: |fe|::FieldPair = |fe|::cswap(final_state.swap, final_state.z2, final_state.z3);
+    let z_inv: |fe|::FieldElement = |fe|::invert(final_z.first);
+    let affine_x: |fe|::FieldElement = |fe|::mul(final_x.first, z_inv);
+    |fe|::to_bytes(affine_x)
+}
+
+// Compute X25519 public key from a 32-byte private scalar (basepoint u = 9).
+public machine scalarmult_base(
+    scalar: @[u8; 32]
+) -> [u8; 32]
+    reaches none
+{
+    let basepoint: [u8; 32] = [
+        9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    scalarmult(scalar, @basepoint)
+}
+
+// Contributory X25519 Diffie-Hellman: rejects all-zero shared secrets produced
+// by low-order peer points and guarantees shared_out is zero on rejection.
+public machine diffie_hellman(
+    scalar: @[u8; 32],
+    peer_public: @[u8; 32],
+    shared_out: @mutable SharedSecret
+) -> Status
+    ensures (result in Status::Success) || shared_out.bytes[0] == 0
+    reaches none
+{
+    let raw: [u8; 32] = scalarmult(scalar, peer_public);
+    let zero_secret: bool8 = is_all_zero32(@raw);
+    transition zero_secret {
+        true -> reject_low_order(shared_out),
+        false -> accept_shared(@raw, shared_out)
+    }
+
+    machine reject_low_order(
+        shared_out: @mutable SharedSecret
+    ) -> Status
+        ensures result in Status::LowOrderPoint && shared_out.bytes[0] == 0
+    {
+        $shared_out = SharedSecret { .. };
+        Status::LowOrderPoint
+    }
+
+    machine accept_shared(
+        raw: @[u8; 32],
+        shared_out: @mutable SharedSecret
+    ) -> Status
+        ensures result in Status::Success
+    {
+        $shared_out = SharedSecret { bytes: $raw };
+        Status::Success
+    }
+}

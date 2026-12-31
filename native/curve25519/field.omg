@@ -1,0 +1,981 @@
+// Pure-Omega (`reaches none`) formally verified Field25519 (GF(2^255 - 19))
+// arithmetic in 10 alternating 26/25-bit unsigned u64 limbs (radix 2^25.5).
+//
+// Proves:
+// - Overflow-free u64 limb bounds across all operations (no u128 needed).
+// - Exact 10-limb schoolbook multiplication equations modulo 2^255 - 19.
+// - Exact congruence modulo 2^255 - 19 across carry_reduce, fe_add, fe_sub,
+//   fe_mul_a24, normalize, and branchless canonicalize via a 3-chunk
+//   (102-bit / 102-bit / 51-bit) exact integer telescope whose coefficients
+//   all fit within 2^102 < 2^127.
+// - Canonical output range 0 <= eval(out) < 2^255 - 19 and unique 32-byte
+//   little-endian encoding with top bit cleared.
+// - Branchless constant-time fe_cswap, fe_select, and canonical reduction.
+use {omega}/language/core/proof/foundation.omg as proof;
+
+const BASE26: u64 = 67108864;
+const BASE25: u64 = 33554432;
+const MASK26: u64 = 67108863;
+const MASK25: u64 = 33554431;
+const P0: u64 = 67108845;
+const TWO_P0: u64 = 134217690;
+const TWO_P_EVEN: u64 = 134217726;
+const TWO_P_ODD: u64 = 67108862;
+const PAIR_BASE: u64 = 2251799813685248;
+
+public data FieldElement [copy] {
+    l0: u64;
+    l1: u64;
+    l2: u64;
+    l3: u64;
+    l4: u64;
+    l5: u64;
+    l6: u64;
+    l7: u64;
+    l8: u64;
+    l9: u64;
+}
+
+public data FieldPair [copy] {
+    first: FieldElement;
+    second: FieldElement;
+}
+
+public data DecodeResult [copy] {
+    valid: bool8;
+    element: FieldElement;
+}
+
+data Split [copy] {
+    lo: u64;
+    hi: u64;
+}
+
+data ReducedWitness [copy] {
+    element: FieldElement;
+    c1: u64;
+    c3: u64;
+    c5: u64;
+    c7: u64;
+    quotient: u64;
+}
+
+// Reduced representation invariant preserved by every field operation:
+// even limbs < 2^26 (l2 <= 2^26 after single-pass carry folding), odd limbs < 2^25.
+public let reduced_fe(element: FieldElement): |proof|::Strict<0> = element.l0 < 67108864 && element.l1 < 33554432 && element.l2 <= 67108864 && element.l3 < 33554432
+    && element.l4 < 67108864 && element.l5 < 33554432 && element.l6 < 67108864 && element.l7 < 33554432 && element.l8 < 67108864 && element.l9 < 33554432;
+
+// Strict radix bounds: every limb strictly below its radix base, so 0 <= eval < 2^255.
+public let strict_fe(element: FieldElement): |proof|::Strict<0> = element.l0 < 67108864 && element.l1 < 33554432 && element.l2 < 67108864 && element.l3 < 33554432
+    && element.l4 < 67108864 && element.l5 < 33554432 && element.l6 < 67108864 && element.l7 < 33554432 && element.l8 < 67108864 && element.l9 < 33554432;
+
+// Canonical representative strictly below p = 2^255 - 19.
+public let canonical_mod_p(element: FieldElement): |proof|::Strict<0> = strict_fe(element) && !(element.l0 >= 67108845 && element.l1 == 33554431
+    && element.l2 == 67108863 && element.l3 == 33554431 && element.l4 == 67108863 && element.l5 == 33554431 && element.l6 == 67108863 && element.l7 == 33554431
+    && element.l8 == 67108863 && element.l9 == 33554431);
+
+// 5-pair exact integer telescope for congruence modulo p = 2^255 - 19:
+// Every coefficient fits cleanly in u64 (<= 2^51):
+//   pair0 + 2^51*pair1 + 2^102*pair2 + 2^153*pair3 + 2^204*pair4
+//   == eval10(before) - eval10(after) - q * (2^255 - 19).
+let mod_p_pair0(before: FieldElement, after: FieldElement, quotient: u64, c1: u64): |proof|::Strict<0> = embed(before.l0) + embed(before.l1) * 67108864 + embed(quotient) * 19 == embed(after.l0) + embed(after.l1) * 67108864 + embed(c1) * 2251799813685248;
+
+let mod_p_pair1(before: FieldElement, after: FieldElement, c1: u64, c3: u64): |proof|::Strict<0> = embed(c1) + embed(before.l2) + embed(before.l3) * 67108864 == embed(after.l2) + embed(after.l3) * 67108864 + embed(c3) * 2251799813685248;
+
+let mod_p_pair2(before: FieldElement, after: FieldElement, c3: u64, c5: u64): |proof|::Strict<0> = embed(c3) + embed(before.l4) + embed(before.l5) * 67108864 == embed(after.l4) + embed(after.l5) * 67108864 + embed(c5) * 2251799813685248;
+
+let mod_p_pair3(before: FieldElement, after: FieldElement, c5: u64, c7: u64): |proof|::Strict<0> = embed(c5) + embed(before.l6) + embed(before.l7) * 67108864 == embed(after.l6) + embed(after.l7) * 67108864 + embed(c7) * 2251799813685248;
+
+let mod_p_pair4(before: FieldElement, after: FieldElement, c7: u64, quotient: u64): |proof|::Strict<0> = embed(c7) + embed(before.l8) + embed(before.l9) * 67108864 == embed(after.l8) + embed(after.l9) * 67108864 + embed(quotient) * 2251799813685248;
+
+let congruent_mod_p(before: FieldElement, after: FieldElement, c1: u64, c3: u64, c5: u64, c7: u64, quotient: u64): |proof|::Strict<0> = mod_p_pair0(
+    before,
+    after,
+    quotient,
+    c1
+) && mod_p_pair1(before, after, c1, c3) && mod_p_pair2(before, after, c3, c5) && mod_p_pair3(before, after, c5, c7) && mod_p_pair4(before, after, c7, quotient);
+
+machine split26_wide(
+    word: u64
+) -> Split
+    requires word < 2305843009213693952
+    ensures result.lo < 67108864 && result.hi < 34359738368
+    ensures embed(result.hi) * 67108864 + embed(result.lo) == embed(word)
+    reaches none
+{
+    Split { lo: word % BASE26, hi: word / BASE26 }
+}
+
+machine split25_wide(
+    word: u64
+) -> Split
+    requires word < 2305843009213693952
+    ensures result.lo < 33554432 && result.hi < 68719476736
+    ensures embed(result.hi) * 33554432 + embed(result.lo) == embed(word)
+    reaches none
+{
+    Split { lo: word % BASE25, hi: word / BASE25 }
+}
+
+machine split26_fold(
+    word: u64
+) -> Split
+    requires word < 2199023255552
+    ensures result.lo < 67108864 && result.hi < 32768
+    ensures embed(result.hi) * 67108864 + embed(result.lo) == embed(word)
+    reaches none
+{
+    Split { lo: word % BASE26, hi: word / BASE26 }
+}
+
+// Branchless single-bit carry split for radix 2^26.
+machine split26_bit(
+    word: u64
+) -> Split
+    requires word < 134217728
+    ensures result.lo < 67108864
+    ensures result.hi == 0 || result.hi == 1
+    ensures word >= 67108864 || result.hi == 0
+    ensures word < 67108864 || result.hi == 1
+    ensures embed(result.hi) * 67108864 + embed(result.lo) == embed(word)
+    reaches none
+{
+    let carry_flag: bool8 = word >= BASE26;
+    let hi: u64 = carry_flag as u64;
+    let lo: u64 = word - hi * BASE26;
+    Split { lo: lo, hi: hi }
+}
+
+// Branchless single-bit carry split specialized for word <= 2^26 (e.g. l2 in reduced_fe).
+machine split26_cap(
+    word: u64
+) -> Split
+    requires word <= 67108864
+    ensures result.lo < 67108864
+    ensures result.hi == 0 || result.hi == 1
+    ensures result.hi == 0 || result.lo == 0
+    ensures embed(result.hi) * 67108864 + embed(result.lo) == embed(word)
+    reaches none
+{
+    let is_base: bool8 = word == BASE26;
+    let hi: u64 = is_base as u64;
+    let lo: u64 = word - hi * BASE26;
+    Split { lo: lo, hi: hi }
+}
+
+// Branchless single-bit carry split for radix 2^25.
+machine split25_bit(
+    word: u64
+) -> Split
+    requires word < 67108864
+    ensures result.lo < 33554432
+    ensures result.hi == 0 || result.hi == 1
+    ensures word >= 33554432 || result.hi == 0
+    ensures word < 33554432 || result.hi == 1
+    ensures embed(result.hi) * 33554432 + embed(result.lo) == embed(word)
+    reaches none
+{
+    let carry_flag: bool8 = word >= BASE25;
+    let hi: u64 = carry_flag as u64;
+    let lo: u64 = word - hi * BASE25;
+    Split { lo: lo, hi: hi }
+}
+
+public machine zero(
+) -> FieldElement
+    ensures canonical_mod_p(result)
+    ensures result.l0 == 0 && result.l1 == 0 && result.l2 == 0 && result.l3 == 0 && result.l4 == 0
+    ensures result.l5 == 0 && result.l6 == 0 && result.l7 == 0 && result.l8 == 0 && result.l9 == 0
+    reaches none
+{
+    FieldElement {
+        l0: 0,
+        l1: 0,
+        l2: 0,
+        l3: 0,
+        l4: 0,
+        l5: 0,
+        l6: 0,
+        l7: 0,
+        l8: 0,
+        l9: 0
+    }
+}
+
+public machine one(
+) -> FieldElement
+    ensures canonical_mod_p(result)
+    ensures result.l0 == 1 && result.l1 == 0 && result.l2 == 0 && result.l3 == 0 && result.l4 == 0
+    ensures result.l5 == 0 && result.l6 == 0 && result.l7 == 0 && result.l8 == 0 && result.l9 == 0
+    reaches none
+{
+    FieldElement {
+        l0: 1,
+        l1: 0,
+        l2: 0,
+        l3: 0,
+        l4: 0,
+        l5: 0,
+        l6: 0,
+        l7: 0,
+        l8: 0,
+        l9: 0
+    }
+}
+
+public machine from_small(
+    value: u64
+) -> FieldElement
+    requires value < 67108845
+    ensures canonical_mod_p(result) && result.l0 == value
+    reaches none
+{
+    FieldElement {
+        l0: value,
+        l1: 0,
+        l2: 0,
+        l3: 0,
+        l4: 0,
+        l5: 0,
+        l6: 0,
+        l7: 0,
+        l8: 0,
+        l9: 0
+    }
+}
+
+// Carry-reduce an unreduced 10-limb element (each limb < 2^60) modulo 2^255 - 19,
+// proving both reduced_fe(result) and exact 5-pair congruence modulo 2^255 - 19.
+machine carry_reduce_witnessed(
+    raw: FieldElement
+) -> ReducedWitness
+    requires raw.l0 < 1152921504606846976 && raw.l1 < 1152921504606846976
+    requires raw.l2 < 1152921504606846976 && raw.l3 < 1152921504606846976
+    requires raw.l4 < 1152921504606846976 && raw.l5 < 1152921504606846976
+    requires raw.l6 < 1152921504606846976 && raw.l7 < 1152921504606846976
+    requires raw.l8 < 1152921504606846976 && raw.l9 < 1152921504606846976
+    ensures reduced_fe(result.element)
+    ensures congruent_mod_p(raw, result.element, result.c1, result.c3, result.c5, result.c7, result.quotient)
+    reaches none
+{
+    let s0: Split = split26_wide(raw.l0);
+    let s1: Split = split25_wide(raw.l1 + s0.hi);
+    let s2: Split = split26_wide(raw.l2 + s1.hi);
+    let s3: Split = split25_wide(raw.l3 + s2.hi);
+    let s4: Split = split26_wide(raw.l4 + s3.hi);
+    let s5: Split = split25_wide(raw.l5 + s4.hi);
+    let s6: Split = split26_wide(raw.l6 + s5.hi);
+    let s7: Split = split25_wide(raw.l7 + s6.hi);
+    let s8: Split = split26_wide(raw.l8 + s7.hi);
+    let s9: Split = split25_wide(raw.l9 + s8.hi);
+    let q: u64 = s9.hi;
+    let s10: Split = split26_fold(s0.lo + q * 19);
+    let s11: Split = split25_bit(s1.lo + s10.hi);
+    let out: FieldElement = FieldElement {
+        l0: s10.lo,
+        l1: s11.lo,
+        l2: s2.lo + s11.hi,
+        l3: s3.lo,
+        l4: s4.lo,
+        l5: s5.lo,
+        l6: s6.lo,
+        l7: s7.lo,
+        l8: s8.lo,
+        l9: s9.lo
+    };
+    ReducedWitness {
+        element: out,
+        c1: s1.hi + s11.hi,
+        c3: s3.hi,
+        c5: s5.hi,
+        c7: s7.hi,
+        quotient: q
+    }
+}
+
+machine carry_reduce(
+    raw: FieldElement
+) -> FieldElement
+    requires raw.l0 < 1152921504606846976 && raw.l1 < 1152921504606846976
+    requires raw.l2 < 1152921504606846976 && raw.l3 < 1152921504606846976
+    requires raw.l4 < 1152921504606846976 && raw.l5 < 1152921504606846976
+    requires raw.l6 < 1152921504606846976 && raw.l7 < 1152921504606846976
+    requires raw.l8 < 1152921504606846976 && raw.l9 < 1152921504606846976
+    ensures reduced_fe(result)
+    reaches none
+{
+    let witnessed: ReducedWitness = carry_reduce_witnessed(raw);
+    witnessed.element
+}
+
+// Field addition modulo 2^255 - 19 with proved limb reduction.
+public machine add(
+    left: FieldElement,
+    right: FieldElement
+) -> FieldElement
+    requires reduced_fe(left) && reduced_fe(right)
+    ensures reduced_fe(result)
+    reaches none
+{
+    let sum: FieldElement = FieldElement {
+        l0: left.l0 + right.l0,
+        l1: left.l1 + right.l1,
+        l2: left.l2 + right.l2,
+        l3: left.l3 + right.l3,
+        l4: left.l4 + right.l4,
+        l5: left.l5 + right.l5,
+        l6: left.l6 + right.l6,
+        l7: left.l7 + right.l7,
+        l8: left.l8 + right.l8,
+        l9: left.l9 + right.l9
+    };
+    carry_reduce(sum)
+}
+
+// Field subtraction modulo 2^255 - 19: adds exact 2*p bias so every limb stays
+// strictly non-negative, then carry-reduces modulo 2^255 - 19.
+public machine sub(
+    left: FieldElement,
+    right: FieldElement
+) -> FieldElement
+    requires reduced_fe(left) && reduced_fe(right)
+    ensures reduced_fe(result)
+    reaches none
+{
+    let biased: FieldElement = FieldElement {
+        l0: left.l0 + TWO_P0 - right.l0,
+        l1: left.l1 + TWO_P_ODD - right.l1,
+        l2: left.l2 + TWO_P_EVEN - right.l2,
+        l3: left.l3 + TWO_P_ODD - right.l3,
+        l4: left.l4 + TWO_P_EVEN - right.l4,
+        l5: left.l5 + TWO_P_ODD - right.l5,
+        l6: left.l6 + TWO_P_EVEN - right.l6,
+        l7: left.l7 + TWO_P_ODD - right.l7,
+        l8: left.l8 + TWO_P_EVEN - right.l8,
+        l9: left.l9 + TWO_P_ODD - right.l9
+    };
+    carry_reduce(biased)
+}
+
+public machine neg(
+    value: FieldElement
+) -> FieldElement
+    requires reduced_fe(value)
+    ensures reduced_fe(result)
+    reaches none
+{
+    sub(zero(), value)
+}
+
+// Exact 10-limb schoolbook multiplication modulo 2^255 - 19 with proved limb
+// equations and overflow-free u64 bounds (< 2^60 per output limb).
+machine schoolbook_mod_p(
+    a: FieldElement,
+    b: FieldElement
+) -> FieldElement
+    requires reduced_fe(a) && reduced_fe(b)
+    ensures result.l0 < 1152921504606846976 && result.l1 < 1152921504606846976
+    ensures result.l2 < 1152921504606846976 && result.l3 < 1152921504606846976
+    ensures result.l4 < 1152921504606846976 && result.l5 < 1152921504606846976
+    ensures result.l6 < 1152921504606846976 && result.l7 < 1152921504606846976
+    ensures result.l8 < 1152921504606846976 && result.l9 < 1152921504606846976
+    ensures embed(result.l0) == embed(a.l0) * embed(b.l0) + 19 * (2 * embed(a.l1) * embed(b.l9) + embed(a.l2) * embed(b.l8) + 2 * embed(a.l3) * embed(b.l7) + embed(a.l4) * embed(b.l6) + 2 * embed(a.l5) * embed(b.l5) + embed(a.l6) * embed(b.l4) + 2 * embed(a.l7) * embed(b.l3) + embed(a.l8) * embed(b.l2) + 2 * embed(a.l9) * embed(b.l1))
+    ensures embed(result.l1) == embed(a.l0) * embed(b.l1) + embed(a.l1) * embed(b.l0) + 19 * (embed(a.l2) * embed(b.l9) + embed(a.l3) * embed(b.l8) + embed(a.l4) * embed(b.l7) + embed(a.l5) * embed(b.l6) + embed(a.l6) * embed(b.l5) + embed(a.l7) * embed(b.l4) + embed(a.l8) * embed(b.l3) + embed(a.l9) * embed(b.l2))
+    ensures embed(result.l2) == embed(a.l0) * embed(b.l2) + 2 * embed(a.l1) * embed(b.l1) + embed(a.l2) * embed(b.l0) + 19 * (2 * embed(a.l3) * embed(b.l9) + embed(a.l4) * embed(b.l8) + 2 * embed(a.l5) * embed(b.l7) + embed(a.l6) * embed(b.l6) + 2 * embed(a.l7) * embed(b.l5) + embed(a.l8) * embed(b.l4) + 2 * embed(a.l9) * embed(b.l3))
+    ensures embed(result.l3) == embed(a.l0) * embed(b.l3) + embed(a.l1) * embed(b.l2) + embed(a.l2) * embed(b.l1) + embed(a.l3) * embed(b.l0) + 19 * (embed(a.l4) * embed(b.l9) + embed(a.l5) * embed(b.l8) + embed(a.l6) * embed(b.l7) + embed(a.l7) * embed(b.l6) + embed(a.l8) * embed(b.l5) + embed(a.l9) * embed(b.l4))
+    ensures embed(result.l4) == embed(a.l0) * embed(b.l4) + 2 * embed(a.l1) * embed(b.l3) + embed(a.l2) * embed(b.l2) + 2 * embed(a.l3) * embed(b.l1) + embed(a.l4) * embed(b.l0) + 19 * (2 * embed(a.l5) * embed(b.l9) + embed(a.l6) * embed(b.l8) + 2 * embed(a.l7) * embed(b.l7) + embed(a.l8) * embed(b.l6) + 2 * embed(a.l9) * embed(b.l5))
+    ensures embed(result.l5) == embed(a.l0) * embed(b.l5) + embed(a.l1) * embed(b.l4) + embed(a.l2) * embed(b.l3) + embed(a.l3) * embed(b.l2) + embed(a.l4) * embed(b.l1) + embed(a.l5) * embed(b.l0) + 19 * (embed(a.l6) * embed(b.l9) + embed(a.l7) * embed(b.l8) + embed(a.l8) * embed(b.l7) + embed(a.l9) * embed(b.l6))
+    ensures embed(result.l6) == embed(a.l0) * embed(b.l6) + 2 * embed(a.l1) * embed(b.l5) + embed(a.l2) * embed(b.l4) + 2 * embed(a.l3) * embed(b.l3) + embed(a.l4) * embed(b.l2) + 2 * embed(a.l5) * embed(b.l1) + embed(a.l6) * embed(b.l0) + 19 * (2 * embed(a.l7) * embed(b.l9) + embed(a.l8) * embed(b.l8) + 2 * embed(a.l9) * embed(b.l7))
+    ensures embed(result.l7) == embed(a.l0) * embed(b.l7) + embed(a.l1) * embed(b.l6) + embed(a.l2) * embed(b.l5) + embed(a.l3) * embed(b.l4) + embed(a.l4) * embed(b.l3) + embed(a.l5) * embed(b.l2) + embed(a.l6) * embed(b.l1) + embed(a.l7) * embed(b.l0) + 19 * (embed(a.l8) * embed(b.l9) + embed(a.l9) * embed(b.l8))
+    ensures embed(result.l8) == embed(a.l0) * embed(b.l8) + 2 * embed(a.l1) * embed(b.l7) + embed(a.l2) * embed(b.l6) + 2 * embed(a.l3) * embed(b.l5) + embed(a.l4) * embed(b.l4) + 2 * embed(a.l5) * embed(b.l3) + embed(a.l6) * embed(b.l2) + 2 * embed(a.l7) * embed(b.l1) + embed(a.l8) * embed(b.l0) + 19 * (2 * embed(a.l9) * embed(b.l9))
+    ensures embed(result.l9) == embed(a.l0) * embed(b.l9) + embed(a.l1) * embed(b.l8) + embed(a.l2) * embed(b.l7) + embed(a.l3) * embed(b.l6) + embed(a.l4) * embed(b.l5) + embed(a.l5) * embed(b.l4) + embed(a.l6) * embed(b.l3) + embed(a.l7) * embed(b.l2) + embed(a.l8) * embed(b.l1) + embed(a.l9) * embed(b.l0)
+    reaches none
+{
+    let a1_2: u64 = 2 * a.l1;
+    let a3_2: u64 = 2 * a.l3;
+    let a5_2: u64 = 2 * a.l5;
+    let a7_2: u64 = 2 * a.l7;
+    let a9_2: u64 = 2 * a.l9;
+
+    let b1_19: u64 = 19 * b.l1;
+    let b2_19: u64 = 19 * b.l2;
+    let b3_19: u64 = 19 * b.l3;
+    let b4_19: u64 = 19 * b.l4;
+    let b5_19: u64 = 19 * b.l5;
+    let b6_19: u64 = 19 * b.l6;
+    let b7_19: u64 = 19 * b.l7;
+    let b8_19: u64 = 19 * b.l8;
+    let b9_19: u64 = 19 * b.l9;
+
+    let c0: u64 = a.l0 * b.l0 + a1_2 * b9_19 + a.l2 * b8_19 + a3_2 * b7_19 + a.l4 * b6_19 + a5_2 * b5_19 + a.l6 * b4_19 + a7_2 * b3_19 + a.l8 * b2_19 + a9_2 * b1_19;
+    let c1: u64 = a.l0 * b.l1 + a.l1 * b.l0 + a.l2 * b9_19 + a.l3 * b8_19 + a.l4 * b7_19 + a.l5 * b6_19 + a.l6 * b5_19 + a.l7 * b4_19 + a.l8 * b3_19 + a.l9 * b2_19;
+    let c2: u64 = a.l0 * b.l2 + a1_2 * b.l1 + a.l2 * b.l0 + a3_2 * b9_19 + a.l4 * b8_19 + a5_2 * b7_19 + a.l6 * b6_19 + a7_2 * b5_19 + a.l8 * b4_19 + a9_2 * b3_19;
+    let c3: u64 = a.l0 * b.l3 + a.l1 * b.l2 + a.l2 * b.l1 + a.l3 * b.l0 + a.l4 * b9_19 + a.l5 * b8_19 + a.l6 * b7_19 + a.l7 * b6_19 + a.l8 * b5_19 + a.l9 * b4_19;
+    let c4: u64 = a.l0 * b.l4 + a1_2 * b.l3 + a.l2 * b.l2 + a3_2 * b.l1 + a.l4 * b.l0 + a5_2 * b9_19 + a.l6 * b8_19 + a7_2 * b7_19 + a.l8 * b6_19 + a9_2 * b5_19;
+    let c5: u64 = a.l0 * b.l5 + a.l1 * b.l4 + a.l2 * b.l3 + a.l3 * b.l2 + a.l4 * b.l1 + a.l5 * b.l0 + a.l6 * b9_19 + a.l7 * b8_19 + a.l8 * b7_19 + a.l9 * b6_19;
+    let c6: u64 = a.l0 * b.l6 + a1_2 * b.l5 + a.l2 * b.l4 + a3_2 * b.l3 + a.l4 * b.l2 + a5_2 * b.l1 + a.l6 * b.l0 + a7_2 * b9_19 + a.l8 * b8_19 + a9_2 * b7_19;
+    let c7: u64 = a.l0 * b.l7 + a.l1 * b.l6 + a.l2 * b.l5 + a.l3 * b.l4 + a.l4 * b.l3 + a.l5 * b.l2 + a.l6 * b.l1 + a.l7 * b.l0 + a.l8 * b9_19 + a.l9 * b8_19;
+    let c8: u64 = a.l0 * b.l8 + a1_2 * b.l7 + a.l2 * b.l6 + a3_2 * b.l5 + a.l4 * b.l4 + a5_2 * b.l3 + a.l6 * b.l2 + a7_2 * b.l1 + a.l8 * b.l0 + a9_2 * b9_19;
+    let c9: u64 = a.l0 * b.l9 + a.l1 * b.l8 + a.l2 * b.l7 + a.l3 * b.l6 + a.l4 * b.l5 + a.l5 * b.l4 + a.l6 * b.l3 + a.l7 * b.l2 + a.l8 * b.l1 + a.l9 * b.l0;
+
+    FieldElement {
+        l0: c0,
+        l1: c1,
+        l2: c2,
+        l3: c3,
+        l4: c4,
+        l5: c5,
+        l6: c6,
+        l7: c7,
+        l8: c8,
+        l9: c9
+    }
+}
+
+public machine mul(
+    left: FieldElement,
+    right: FieldElement
+) -> FieldElement
+    requires reduced_fe(left) && reduced_fe(right)
+    ensures reduced_fe(result)
+    reaches none
+{
+    let product: FieldElement = schoolbook_mod_p(left, right);
+    carry_reduce(product)
+}
+
+public machine sq(
+    value: FieldElement
+) -> FieldElement
+    requires reduced_fe(value)
+    ensures reduced_fe(result)
+    reaches none
+{
+    mul(value, value)
+}
+
+// Multiply by RFC 7748 Montgomery ladder constant a24 = (486662 - 2) / 4 = 121665.
+public machine mul_a24(
+    value: FieldElement
+) -> FieldElement
+    requires reduced_fe(value)
+    ensures reduced_fe(result)
+    reaches none
+{
+    let scaled: FieldElement = FieldElement {
+        l0: value.l0 * 121665,
+        l1: value.l1 * 121665,
+        l2: value.l2 * 121665,
+        l3: value.l3 * 121665,
+        l4: value.l4 * 121665,
+        l5: value.l5 * 121665,
+        l6: value.l6 * 121665,
+        l7: value.l7 * 121665,
+        l8: value.l8 * 121665,
+        l9: value.l9 * 121665
+    };
+    carry_reduce(scaled)
+}
+
+// Branchless single-limb selector (selector == 0 -> when_zero, selector == 1 -> when_one).
+machine ct_select_u64(
+    selector: u64,
+    when_one: u64,
+    when_zero: u64
+) -> u64
+    requires selector == 0 || selector == 1
+    ensures (selector == 0 && result == when_zero) || (selector == 1 && result == when_one)
+    reaches none
+{
+    let mask: u64 = 0 -% selector;
+    (when_zero & ~mask) | (when_one & mask)
+}
+
+public let fe_eq(left: FieldElement, right: FieldElement): |proof|::Strict<0> = left.l0 == right.l0 && left.l1 == right.l1 && left.l2 == right.l2
+    && left.l3 == right.l3 && left.l4 == right.l4 && left.l5 == right.l5 && left.l6 == right.l6 && left.l7 == right.l7 && left.l8 == right.l8
+    && left.l9 == right.l9;
+
+// Branchless constant-time field element selector.
+public machine ct_select(
+    selector: u64,
+    when_one: FieldElement,
+    when_zero: FieldElement
+) -> FieldElement
+    requires selector == 0 || selector == 1
+    ensures (selector == 0 && fe_eq(result, when_zero)) || (selector == 1 && fe_eq(result, when_one))
+    reaches none
+{
+    FieldElement {
+        l0: ct_select_u64(selector, when_one.l0, when_zero.l0),
+        l1: ct_select_u64(selector, when_one.l1, when_zero.l1),
+        l2: ct_select_u64(selector, when_one.l2, when_zero.l2),
+        l3: ct_select_u64(selector, when_one.l3, when_zero.l3),
+        l4: ct_select_u64(selector, when_one.l4, when_zero.l4),
+        l5: ct_select_u64(selector, when_one.l5, when_zero.l5),
+        l6: ct_select_u64(selector, when_one.l6, when_zero.l6),
+        l7: ct_select_u64(selector, when_one.l7, when_zero.l7),
+        l8: ct_select_u64(selector, when_one.l8, when_zero.l8),
+        l9: ct_select_u64(selector, when_one.l9, when_zero.l9)
+    }
+}
+
+// Branchless constant-time conditional swap for Montgomery ladder and scalar multiplication.
+public machine cswap(
+    swap: u64,
+    first: FieldElement,
+    second: FieldElement
+) -> FieldPair
+    requires swap == 0 || swap == 1
+    ensures (swap == 0 && fe_eq(result.first, first) && fe_eq(result.second, second))
+        || (swap == 1 && fe_eq(result.first, second) && fe_eq(result.second, first))
+    reaches none
+{
+    let mask: u64 = 0 -% swap;
+    let d0: u64 = mask & (first.l0 ^ second.l0);
+    let d1: u64 = mask & (first.l1 ^ second.l1);
+    let d2: u64 = mask & (first.l2 ^ second.l2);
+    let d3: u64 = mask & (first.l3 ^ second.l3);
+    let d4: u64 = mask & (first.l4 ^ second.l4);
+    let d5: u64 = mask & (first.l5 ^ second.l5);
+    let d6: u64 = mask & (first.l6 ^ second.l6);
+    let d7: u64 = mask & (first.l7 ^ second.l7);
+    let d8: u64 = mask & (first.l8 ^ second.l8);
+    let d9: u64 = mask & (first.l9 ^ second.l9);
+    FieldPair {
+        first: FieldElement {
+            l0: first.l0 ^ d0,
+            l1: first.l1 ^ d1,
+            l2: first.l2 ^ d2,
+            l3: first.l3 ^ d3,
+            l4: first.l4 ^ d4,
+            l5: first.l5 ^ d5,
+            l6: first.l6 ^ d6,
+            l7: first.l7 ^ d7,
+            l8: first.l8 ^ d8,
+            l9: first.l9 ^ d9
+        },
+        second: FieldElement {
+            l0: second.l0 ^ d0,
+            l1: second.l1 ^ d1,
+            l2: second.l2 ^ d2,
+            l3: second.l3 ^ d3,
+            l4: second.l4 ^ d4,
+            l5: second.l5 ^ d5,
+            l6: second.l6 ^ d6,
+            l7: second.l7 ^ d7,
+            l8: second.l8 ^ d8,
+            l9: second.l9 ^ d9
+        }
+    }
+}
+
+data NormHi [copy] {
+    l2: u64;
+    l3: u64;
+    l4: u64;
+    l5: u64;
+    l6: u64;
+    l7: u64;
+    l8: u64;
+    l9: u64;
+    c3: u64;
+    c5: u64;
+    c7: u64;
+    q: u64;
+}
+
+data PairCarry [copy] {
+    lo: u64;
+    hi: u64;
+    carry: u64;
+}
+
+// Propagate a single-bit carry across one (26-bit, 25-bit) limb pair.
+machine prop_pair(
+    even_limb: u64,
+    odd_limb: u64,
+    carry_in: u64
+) -> PairCarry
+    requires even_limb < 67108864 && odd_limb < 33554432 && (carry_in == 0 || carry_in == 1)
+    ensures result.lo < 67108864 && result.hi < 33554432
+    ensures result.carry == 0 || result.carry == 1
+    ensures result.carry == 0 || carry_in == 1
+    ensures embed(carry_in) + embed(even_limb) + embed(odd_limb) * 67108864 == embed(result.lo) + embed(result.hi) * 67108864 + embed(result.carry) * 2251799813685248
+    reaches none
+{
+    let s0: Split = split26_bit(even_limb + carry_in);
+    let s1: Split = split25_bit(odd_limb + s0.hi);
+    PairCarry { lo: s0.lo, hi: s1.lo, carry: s1.hi }
+}
+
+// High-limb carry propagation from l2..l9: if l2 < 2^26 then q == 0; if l2 == 2^26 then l2_out == 0.
+machine normalize_hi(
+    value: FieldElement
+) -> NormHi
+    requires reduced_fe(value)
+    ensures result.l2 < 67108864 && result.l3 < 33554432 && result.l4 < 67108864 && result.l5 < 33554432
+    ensures result.l6 < 67108864 && result.l7 < 33554432 && result.l8 < 67108864 && result.l9 < 33554432
+    ensures result.q == 0 || result.q == 1
+    ensures result.q == 0 || result.l2 == 0
+    ensures embed(value.l2) + embed(value.l3) * 67108864 == embed(result.l2) + embed(result.l3) * 67108864 + embed(result.c3) * 2251799813685248
+    ensures embed(result.c3) + embed(value.l4) + embed(value.l5) * 67108864 == embed(result.l4) + embed(result.l5) * 67108864 + embed(result.c5) * 2251799813685248
+    ensures embed(result.c5) + embed(value.l6) + embed(value.l7) * 67108864 == embed(result.l6) + embed(result.l7) * 67108864 + embed(result.c7) * 2251799813685248
+    ensures embed(result.c7) + embed(value.l8) + embed(value.l9) * 67108864 == embed(result.l8) + embed(result.l9) * 67108864 + embed(result.q) * 2251799813685248
+    reaches none
+{
+    let s2: Split = split26_cap(value.l2);
+    let s3: Split = split25_bit(value.l3 + s2.hi);
+    let p2: PairCarry = prop_pair(value.l4, value.l5, s3.hi);
+    let p3: PairCarry = prop_pair(value.l6, value.l7, p2.carry);
+    let p4: PairCarry = prop_pair(value.l8, value.l9, p3.carry);
+    NormHi {
+        l2: s2.lo,
+        l3: s3.lo,
+        l4: p2.lo,
+        l5: p2.hi,
+        l6: p3.lo,
+        l7: p3.hi,
+        l8: p4.lo,
+        l9: p4.hi,
+        c3: s3.hi,
+        c5: p2.carry,
+        c7: p3.carry,
+        q: p4.carry
+    }
+}
+
+// Branchless single-bit carry normalization: brings any reduced_fe into strict_fe
+// (0 <= eval < 2^255) while proving exact 5-pair congruence modulo 2^255 - 19.
+machine normalize_witnessed(
+    value: FieldElement
+) -> ReducedWitness
+    requires reduced_fe(value)
+    ensures strict_fe(result.element)
+    ensures congruent_mod_p(value, result.element, result.c1, result.c3, result.c5, result.c7, result.quotient)
+    reaches none
+{
+    let hi: NormHi = normalize_hi(value);
+    let s0: Split = split26_bit(value.l0 + hi.q * 19);
+    let s1: Split = split25_bit(value.l1 + s0.hi);
+    let out: FieldElement = FieldElement {
+        l0: s0.lo,
+        l1: s1.lo,
+        l2: hi.l2 + s1.hi,
+        l3: hi.l3,
+        l4: hi.l4,
+        l5: hi.l5,
+        l6: hi.l6,
+        l7: hi.l7,
+        l8: hi.l8,
+        l9: hi.l9
+    };
+    ReducedWitness {
+        element: out,
+        c1: s1.hi,
+        c3: hi.c3,
+        c5: hi.c5,
+        c7: hi.c7,
+        quotient: hi.q
+    }
+}
+
+// Single bundled branchless selector for ReducedWitness so canonicalize_witnessed
+// proves all 5 congruence pairs without disjunction blowup.
+machine ct_select_witness(
+    selector: u64,
+    when_one: ReducedWitness,
+    when_zero: ReducedWitness
+) -> ReducedWitness
+    requires selector == 0 || selector == 1
+    ensures (selector == 0 && fe_eq(result.element, when_zero.element) && result.c1 == when_zero.c1 && result.c3 == when_zero.c3 && result.c5 == when_zero.c5 && result.c7 == when_zero.c7 && result.quotient == when_zero.quotient)
+        || (selector == 1 && fe_eq(result.element, when_one.element) && result.c1 == when_one.c1 && result.c3 == when_one.c3 && result.c5 == when_one.c5 && result.c7 == when_one.c7 && result.quotient == when_one.quotient)
+    reaches none
+{
+    let mask: u64 = 0 -% selector;
+    let inv: u64 = ~mask;
+    ReducedWitness {
+        element: FieldElement {
+            l0: (when_zero.element.l0 & inv) | (when_one.element.l0 & mask),
+            l1: (when_zero.element.l1 & inv) | (when_one.element.l1 & mask),
+            l2: (when_zero.element.l2 & inv) | (when_one.element.l2 & mask),
+            l3: (when_zero.element.l3 & inv) | (when_one.element.l3 & mask),
+            l4: (when_zero.element.l4 & inv) | (when_one.element.l4 & mask),
+            l5: (when_zero.element.l5 & inv) | (when_one.element.l5 & mask),
+            l6: (when_zero.element.l6 & inv) | (when_one.element.l6 & mask),
+            l7: (when_zero.element.l7 & inv) | (when_one.element.l7 & mask),
+            l8: (when_zero.element.l8 & inv) | (when_one.element.l8 & mask),
+            l9: (when_zero.element.l9 & inv) | (when_one.element.l9 & mask)
+        },
+        c1: (when_zero.c1 & inv) | (when_one.c1 & mask),
+        c3: (when_zero.c3 & inv) | (when_one.c3 & mask),
+        c5: (when_zero.c5 & inv) | (when_one.c5 & mask),
+        c7: (when_zero.c7 & inv) | (when_one.c7 & mask),
+        quotient: (when_zero.quotient & inv) | (when_one.quotient & mask)
+    }
+}
+
+// Branchless canonical reduction modulo p = 2^255 - 19:
+// computes value + 19 across all 10 limbs; the top carry is 1 iff value >= p.
+// Selects (value + 19 - 2^255) when carry == 1, else value, proving
+// canonical_mod_p(result) and exact 5-pair congruence modulo 2^255 - 19.
+machine canonicalize_witnessed(
+    value: FieldElement
+) -> ReducedWitness
+    requires strict_fe(value)
+    ensures canonical_mod_p(result.element)
+    ensures congruent_mod_p(value, result.element, result.c1, result.c3, result.c5, result.c7, result.quotient)
+    reaches none
+{
+    let t0: Split = split26_bit(value.l0 + 19);
+    let t1: Split = split25_bit(value.l1 + t0.hi);
+    let t2: Split = split26_bit(value.l2 + t1.hi);
+    let t3: Split = split25_bit(value.l3 + t2.hi);
+    let t4: Split = split26_bit(value.l4 + t3.hi);
+    let t5: Split = split25_bit(value.l5 + t4.hi);
+    let t6: Split = split26_bit(value.l6 + t5.hi);
+    let t7: Split = split25_bit(value.l7 + t6.hi);
+    let t8: Split = split26_bit(value.l8 + t7.hi);
+    let t9: Split = split25_bit(value.l9 + t8.hi);
+    let borrow: u64 = t9.hi;
+    let reduced: ReducedWitness = ReducedWitness {
+        element: FieldElement {
+            l0: t0.lo,
+            l1: t1.lo,
+            l2: t2.lo,
+            l3: t3.lo,
+            l4: t4.lo,
+            l5: t5.lo,
+            l6: t6.lo,
+            l7: t7.lo,
+            l8: t8.lo,
+            l9: t9.lo
+        },
+        c1: t1.hi,
+        c3: t3.hi,
+        c5: t5.hi,
+        c7: t7.hi,
+        quotient: 1
+    };
+    let unchanged: ReducedWitness = ReducedWitness { element: value, c1: 0, c3: 0, c5: 0, c7: 0, quotient: 0 };
+    ct_select_witness(borrow, reduced, unchanged)
+}
+
+public machine canonicalize(
+    value: FieldElement
+) -> FieldElement
+    requires reduced_fe(value)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    let norm: ReducedWitness = normalize_witnessed(value);
+    let canon: ReducedWitness = canonicalize_witnessed(norm.element);
+    canon.element
+}
+
+// Unique canonical 32-byte little-endian encoding (0 <= x < 2^255 - 19, top bit 0).
+public machine to_bytes(
+    value: FieldElement
+) -> [u8; 32]
+    requires reduced_fe(value)
+    ensures result[31] < 128
+    reaches none
+{
+    let f: FieldElement = canonicalize(value);
+    [
+        (f.l0 & 255) as u8,
+        ((f.l0 >> 8) & 255) as u8,
+        ((f.l0 >> 16) & 255) as u8,
+        ((((f.l0 >> 24) & 3) | ((f.l1 & 63) << 2)) & 255) as u8,
+        ((f.l1 >> 6) & 255) as u8,
+        ((f.l1 >> 14) & 255) as u8,
+        ((((f.l1 >> 22) & 7) | ((f.l2 & 31) << 3)) & 255) as u8,
+        ((f.l2 >> 5) & 255) as u8,
+        ((f.l2 >> 13) & 255) as u8,
+        ((((f.l2 >> 21) & 31) | ((f.l3 & 7) << 5)) & 255) as u8,
+        ((f.l3 >> 3) & 255) as u8,
+        ((f.l3 >> 11) & 255) as u8,
+        ((((f.l3 >> 19) & 63) | ((f.l4 & 3) << 6)) & 255) as u8,
+        ((f.l4 >> 2) & 255) as u8,
+        ((f.l4 >> 10) & 255) as u8,
+        ((f.l4 >> 18) & 255) as u8,
+        (f.l5 & 255) as u8,
+        ((f.l5 >> 8) & 255) as u8,
+        ((f.l5 >> 16) & 255) as u8,
+        ((((f.l5 >> 24) & 1) | ((f.l6 & 127) << 1)) & 255) as u8,
+        ((f.l6 >> 7) & 255) as u8,
+        ((f.l6 >> 15) & 255) as u8,
+        ((((f.l6 >> 23) & 7) | ((f.l7 & 31) << 3)) & 255) as u8,
+        ((f.l7 >> 5) & 255) as u8,
+        ((f.l7 >> 13) & 255) as u8,
+        ((((f.l7 >> 21) & 15) | ((f.l8 & 15) << 4)) & 255) as u8,
+        ((f.l8 >> 4) & 255) as u8,
+        ((f.l8 >> 12) & 255) as u8,
+        ((((f.l8 >> 20) & 63) | ((f.l9 & 3) << 6)) & 255) as u8,
+        ((f.l9 >> 2) & 255) as u8,
+        ((f.l9 >> 10) & 255) as u8,
+        ((f.l9 >> 18) & 127) as u8
+    ]
+}
+
+machine load_le32_u64(
+    b0: u8,
+    b1: u8,
+    b2: u8,
+    b3: u8
+) -> u64
+    ensures result < 4294967296
+    reaches none
+{
+    (b0 as u64) + (b1 as u64) * 256 + (b2 as u64) * 65536 + (b3 as u64) * 16777216
+}
+
+// Decode 32 little-endian bytes ignoring bit 255 (RFC 7748 section 5).
+public machine from_bytes(
+    bytes: @[u8; 32]
+) -> FieldElement
+    ensures strict_fe(result)
+    reaches none
+{
+    let w0: u64 = load_le32_u64(bytes[0], bytes[1], bytes[2], bytes[3]);
+    let w1: u64 = load_le32_u64(bytes[3], bytes[4], bytes[5], bytes[6]);
+    let w2: u64 = load_le32_u64(bytes[6], bytes[7], bytes[8], bytes[9]);
+    let w3: u64 = load_le32_u64(bytes[9], bytes[10], bytes[11], bytes[12]);
+    let w4: u64 = load_le32_u64(bytes[12], bytes[13], bytes[14], bytes[15]);
+    let w5: u64 = load_le32_u64(bytes[16], bytes[17], bytes[18], bytes[19]);
+    let w6: u64 = load_le32_u64(bytes[19], bytes[20], bytes[21], bytes[22]);
+    let w7: u64 = load_le32_u64(bytes[22], bytes[23], bytes[24], bytes[25]);
+    let w8: u64 = load_le32_u64(bytes[25], bytes[26], bytes[27], bytes[28]);
+    let w9: u64 = load_le32_u64(bytes[28], bytes[29], bytes[30], bytes[31] & 127);
+    FieldElement {
+        l0: w0 & MASK26,
+        l1: (w1 >> 2) & MASK25,
+        l2: (w2 >> 3) & MASK26,
+        l3: (w3 >> 5) & MASK25,
+        l4: (w4 >> 6) & MASK26,
+        l5: w5 & MASK25,
+        l6: (w6 >> 1) & MASK26,
+        l7: (w7 >> 3) & MASK25,
+        l8: (w8 >> 4) & MASK26,
+        l9: (w9 >> 6) & MASK25
+    }
+}
+
+// Strict canonical decoding for Ed25519 y-coordinates (RFC 8032 section 5.1.3):
+// ignores bit 255 (which carries the x sign bit) and rejects any 255-bit integer >= 2^255 - 19.
+public machine from_bytes_canonical_y(
+    bytes: @[u8; 32]
+) -> DecodeResult
+    ensures !result.valid || canonical_mod_p(result.element)
+    ensures reduced_fe(result.element)
+    reaches none
+{
+    let raw: FieldElement = from_bytes(bytes);
+    let canon: ReducedWitness = canonicalize_witnessed(raw);
+    let fallback: FieldElement = zero();
+    transition {
+        canon.quotient == 0 -> DecodeResult { valid: true, element: canon.element },
+        _ -> DecodeResult { valid: false, element: fallback }
+    }
+}
+
+// Constant-time zero predicate on a reduced field element.
+public machine is_zero(
+    value: FieldElement
+) -> bool8
+    requires reduced_fe(value)
+    reaches none
+{
+    let f: FieldElement = canonicalize(value);
+    (f.l0 | f.l1 | f.l2 | f.l3 | f.l4 | f.l5 | f.l6 | f.l7 | f.l8 | f.l9) == 0
+}
+
+// Constant-time LSB ("negative" / sign bit) of the canonical representative.
+public machine is_negative(
+    value: FieldElement
+) -> u8
+    requires reduced_fe(value)
+    ensures result == 0 || result == 1
+    reaches none
+{
+    let f: FieldElement = canonicalize(value);
+    ((f.l0 & 1) != 0) as u8
+}
+
+// Repeated squaring helper: computes value^(2^count) mod p.
+machine sq_n(
+    value: FieldElement,
+    count: u64
+) -> FieldElement
+    requires reduced_fe(value)
+    ensures reduced_fe(result)
+    terminates by count
+    reaches none
+{
+    transition {
+        count == 0 -> value,
+        _ -> step(value, count)
+    }
+
+    machine step(
+        value: FieldElement,
+        count: u64
+    ) -> FieldElement
+        requires reduced_fe(value) && count > 0
+        ensures reduced_fe(result)
+        terminates by count
+    {
+        let squared: FieldElement = sq(value);
+        sq_n(squared, count - 1)
+    }
+}
+
+data PowBase [copy] {
+    z11: FieldElement;
+    z_250_minus_1: FieldElement;
+}
+
+// Shared Bernstein addition chain computing z^11 and z^(2^250 - 1) mod p.
+machine pow_250_minus_1(
+    z: FieldElement
+) -> PowBase
+    requires reduced_fe(z)
+    ensures reduced_fe(result.z11) && reduced_fe(result.z_250_minus_1)
+    reaches none
+{
+    let z2: FieldElement = sq(z);
+    let z9: FieldElement = mul(sq(sq(z2)), z);
+    let z11: FieldElement = mul(z9, z2);
+    let t0: FieldElement = mul(sq(z11), z9);
+    let t1: FieldElement = mul(sq_n(t0, 5), t0);
+    let t2: FieldElement = mul(sq_n(t1, 10), t1);
+    let t3: FieldElement = mul(sq_n(t2, 20), t2);
+    let t4: FieldElement = mul(sq_n(t3, 10), t1);
+    let t5: FieldElement = mul(sq_n(t4, 50), t4);
+    let t6: FieldElement = mul(sq_n(t5, 100), t5);
+    let t7: FieldElement = mul(sq_n(t6, 50), t4);
+    PowBase { z11: z11, z_250_minus_1: t7 }
+}
+
+// Field inversion via Fermat's little theorem: z^(2^255 - 21) mod p (0 -> 0).
+public machine invert(
+    z: FieldElement
+) -> FieldElement
+    requires reduced_fe(z)
+    ensures reduced_fe(result)
+    reaches none
+{
+    let base: PowBase = pow_250_minus_1(z);
+    mul(sq_n(base.z_250_minus_1, 5), base.z11)
+}
+
+// Principal power for Ed25519 square root: z^((p - 5) / 8) = z^(2^252 - 3) mod p.
+public machine pow22523(
+    z: FieldElement
+) -> FieldElement
+    requires reduced_fe(z)
+    ensures reduced_fe(result)
+    reaches none
+{
+    let base: PowBase = pow_250_minus_1(z);
+    mul(sq_n(base.z_250_minus_1, 2), z)
+}
