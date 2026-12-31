@@ -1,0 +1,259 @@
+// NIST SP 800-38D §6.3-6.4: pure-Omega (`reaches none`) branchless constant-time
+// GHASH over GF(2^128) modulo x^128 + x^7 + x^2 + x + 1.
+// Zero lookup tables, zero secret-dependent branches, zero divisions.
+// Maximum byte length whose bit count (len * 8) fits in a u64 without overflow.
+public const MAX_GHASH_BYTES: u64 = 2305843009213693951;
+
+public domain u64::GhashLength requires self <= MAX_GHASH_BYTES;
+
+// Reduction constant R = 11100001 || 0^120 (NIST SP 800-38D §6.3).
+const R_HIGH: u64 = 0xE100000000000000u64;
+
+public data Block128 [copy] {
+    hi: u64;
+    lo: u64;
+}
+
+data MulState [copy] {
+    z_hi: u64;
+    z_lo: u64;
+    v_hi: u64;
+    v_lo: u64;
+}
+
+machine load_be64(
+    bytes: @[u8],
+    offset: u64
+) -> u64
+    requires offset <= bytes.length && bytes.length - offset >= 8u64
+    reaches none
+{
+    ((bytes[offset] as u64) << 56u64) | ((bytes[offset + 1u64] as u64) << 48u64) | ((bytes[offset + 2u64] as u64) << 40u64) | ((bytes[offset + 3u64] as u64) << 32u64) | ((bytes[offset + 4u64] as u64) << 24u64) | ((bytes[offset + 5u64] as u64) << 16u64) | ((bytes[offset + 6u64] as u64) << 8u64) | (bytes[offset + 7u64] as u64)
+}
+
+public machine block_from_bytes(
+    bytes: @[u8; 16]
+) -> Block128
+    reaches none
+{
+    Block128 {
+        hi: load_be64(@bytes[..], 0u64),
+        lo: load_be64(@bytes[..], 8u64)
+    }
+}
+
+public machine block_to_bytes(
+    b: Block128
+) -> [u8; 16]
+    reaches none
+{
+    [
+        ((b.hi >> 56u64) & 0xFFu64) as u8,
+        ((b.hi >> 48u64) & 0xFFu64) as u8,
+        ((b.hi >> 40u64) & 0xFFu64) as u8,
+        ((b.hi >> 32u64) & 0xFFu64) as u8,
+        ((b.hi >> 24u64) & 0xFFu64) as u8,
+        ((b.hi >> 16u64) & 0xFFu64) as u8,
+        ((b.hi >> 8u64) & 0xFFu64) as u8,
+        (b.hi & 0xFFu64) as u8,
+        ((b.lo >> 56u64) & 0xFFu64) as u8,
+        ((b.lo >> 48u64) & 0xFFu64) as u8,
+        ((b.lo >> 40u64) & 0xFFu64) as u8,
+        ((b.lo >> 32u64) & 0xFFu64) as u8,
+        ((b.lo >> 24u64) & 0xFFu64) as u8,
+        ((b.lo >> 16u64) & 0xFFu64) as u8,
+        ((b.lo >> 8u64) & 0xFFu64) as u8,
+        (b.lo & 0xFFu64) as u8
+    ]
+}
+
+// Single branchless bit step of NIST SP 800-38D Algorithm 1.
+machine mul_bit(
+    st: MulState,
+    bit: u64
+) -> MulState
+    requires bit <= 1u64
+    reaches none
+{
+    let mask: u64 = 0u64 -% bit;
+    let z_hi: u64 = st.z_hi ^ (st.v_hi & mask);
+    let z_lo: u64 = st.z_lo ^ (st.v_lo & mask);
+    let lsb: u64 = st.v_lo & 1u64;
+    let rmask: u64 = 0u64 -% lsb;
+    let next_v_lo: u64 = (st.v_lo >> 1u64) | ((st.v_hi & 1u64) << 63u64);
+    let next_v_hi: u64 = (st.v_hi >> 1u64) ^ (R_HIGH & rmask);
+    MulState { z_hi: z_hi, z_lo: z_lo, v_hi: next_v_hi, v_lo: next_v_lo }
+}
+
+// 8 unrolled branchless bit steps over a single byte (MSB first).
+machine mul_byte(
+    st: MulState,
+    byte: u64
+) -> MulState
+    requires byte <= 0xFFu64
+    reaches none
+{
+    let s1: MulState = mul_bit(st, (byte >> 7u64) & 1u64);
+    let s2: MulState = mul_bit(s1, (byte >> 6u64) & 1u64);
+    let s3: MulState = mul_bit(s2, (byte >> 5u64) & 1u64);
+    let s4: MulState = mul_bit(s3, (byte >> 4u64) & 1u64);
+    let s5: MulState = mul_bit(s4, (byte >> 3u64) & 1u64);
+    let s6: MulState = mul_bit(s5, (byte >> 2u64) & 1u64);
+    let s7: MulState = mul_bit(s6, (byte >> 1u64) & 1u64);
+    mul_bit(s7, byte & 1u64)
+}
+
+machine mul_word64(
+    st: MulState,
+    word: u64
+) -> MulState
+    reaches none
+{
+    let s1: MulState = mul_byte(st, (word >> 56u64) & 0xFFu64);
+    let s2: MulState = mul_byte(s1, (word >> 48u64) & 0xFFu64);
+    let s3: MulState = mul_byte(s2, (word >> 40u64) & 0xFFu64);
+    let s4: MulState = mul_byte(s3, (word >> 32u64) & 0xFFu64);
+    let s5: MulState = mul_byte(s4, (word >> 24u64) & 0xFFu64);
+    let s6: MulState = mul_byte(s5, (word >> 16u64) & 0xFFu64);
+    let s7: MulState = mul_byte(s6, (word >> 8u64) & 0xFFu64);
+    mul_byte(s7, word & 0xFFu64)
+}
+
+// Branchless, table-free GF(2^128) multiplication (NIST SP 800-38D Algorithm 1).
+public machine gf128_mul(
+    x: Block128,
+    y: Block128
+) -> Block128
+    reaches none
+{
+    let init: MulState = MulState { z_hi: 0u64, z_lo: 0u64, v_hi: y.hi, v_lo: y.lo };
+    let mid: MulState = mul_word64(init, x.hi);
+    let fin: MulState = mul_word64(mid, x.lo);
+    Block128 { hi: fin.z_hi, lo: fin.z_lo }
+}
+
+machine absorb_block(
+    acc: Block128,
+    h: Block128,
+    block: Block128
+) -> Block128
+    reaches none
+{
+    gf128_mul(Block128 { hi: acc.hi ^ block.hi, lo: acc.lo ^ block.lo }, h)
+}
+
+machine copy_tail(
+    input: @[u8],
+    offset: u64,
+    count: u64,
+    dst: @mutable [u8; 16],
+    index: u64
+)
+    requires offset <= input.length && count < 16u64 && count <= input.length - offset && index <= count
+    terminates by count - index
+    reaches none
+{
+    transition index == count {
+        true -> {},
+        false -> copy_tail_step(input, offset, count, dst, index)
+    }
+
+    machine copy_tail_step(
+        input: @[u8],
+        offset: u64,
+        count: u64,
+        dst: @mutable [u8; 16],
+        index: u64
+    )
+        requires offset <= input.length && count < 16u64 && count <= input.length - offset && index < count
+        terminates by count - index
+        reaches none
+    {
+        dst[index] = input[offset + index];
+        copy_tail(input, offset, count, dst, index + 1u64)
+    }
+}
+
+machine absorb_padded(
+    acc: Block128,
+    h: Block128,
+    input: @[u8],
+    offset: u64
+) -> Block128
+    requires offset <= input.length
+    terminates by input.length - offset
+    reaches none
+{
+    transition offset == input.length {
+        true -> acc,
+        false -> absorb_padded_step(acc, h, input, offset)
+    }
+
+    machine absorb_padded_step(
+        acc: Block128,
+        h: Block128,
+        input: @[u8],
+        offset: u64
+    ) -> Block128
+        requires offset < input.length
+        terminates by input.length - offset
+        reaches none
+    {
+        let remaining: u64 = input.length - offset;
+        transition remaining >= 16u64 {
+            true -> absorb_full(acc, h, input, offset),
+            false -> absorb_partial(acc, h, input, offset)
+        }
+    }
+
+    machine absorb_full(
+        acc: Block128,
+        h: Block128,
+        input: @[u8],
+        offset: u64
+    ) -> Block128
+        requires offset <= input.length && input.length - offset >= 16u64
+        terminates by input.length - offset
+        reaches none
+    {
+        let blk: Block128 = Block128 {
+            hi: load_be64(input, offset),
+            lo: load_be64(input, offset + 8u64)
+        };
+        let next: Block128 = absorb_block(acc, h, blk);
+        absorb_padded(next, h, input, offset + 16u64)
+    }
+
+    machine absorb_partial(
+        acc: Block128,
+        h: Block128,
+        input: @[u8],
+        offset: u64
+    ) -> Block128
+        requires offset < input.length && input.length - offset < 16u64
+        reaches none
+    {
+        mutable buf: [u8; 16];
+        copy_tail(input, offset, input.length - offset, @mutable buf, 0u64);
+        let blk: Block128 = block_from_bytes(@buf);
+        absorb_block(acc, h, blk)
+    }
+}
+
+// Compute GHASH(H, aad || pad || ciphertext || pad || [len(aad)*8]_64 || [len(ct)*8]_64).
+public machine ghash_aead(
+    h_bytes: @[u8; 16],
+    aad: @[u8],
+    ciphertext: @[u8]
+) -> [u8; 16]
+    requires aad.length in GhashLength && ciphertext.length in GhashLength
+    reaches none
+{
+    let h: Block128 = block_from_bytes(h_bytes);
+    let zero: Block128 = Block128 { hi: 0u64, lo: 0u64 };
+    let after_aad: Block128 = absorb_padded(zero, h, aad, 0u64);
+    let after_ct: Block128 = absorb_padded(after_aad, h, ciphertext, 0u64);
+    let lengths: Block128 = Block128 { hi: aad.length * 8u64, lo: ciphertext.length * 8u64 };
+    let final_acc: Block128 = absorb_block(after_ct, h, lengths);
+    block_to_bytes(final_acc)
+}

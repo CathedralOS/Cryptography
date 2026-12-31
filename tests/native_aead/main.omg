@@ -5,6 +5,7 @@ use {crypto_native}/aead/chacha20_simd.omg;
 use {crypto_native}/aead/poly1305.omg;
 use {crypto_native}/aead/chacha20_poly1305.omg as aead;
 use {crypto_native}/aead/session.omg;
+use aes256_gcm_tests.omg;
 
 machine main()
     crashes? Trap
@@ -17,6 +18,7 @@ machine main()
     check_aead_edge_cases();
     check_wycheproof_aead_edges();
     check_linear_session();
+    |aes256_gcm_tests|::run_all();
 }
 
 machine require_true(

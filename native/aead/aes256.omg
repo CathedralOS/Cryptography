@@ -1,0 +1,687 @@
+// FIPS 197 pure-Omega (`reaches none`) bitsliced constant-time AES-256.
+// Zero lookup tables, zero secret-dependent branches, zero divisions.
+// SubBytes evaluates SBox(x) = A * x^254 + 0x63 in GF(2^8) = GF(2)[X]/(X^8+X^4+X^3+X+1)
+// across all 16 state bytes simultaneously using 8 bitsliced u32 planes.
+
+public const KEY_BYTES: u64 = 32;
+public const BLOCK_BYTES: u64 = 16;
+public const ROUND_KEYS_BYTES: u64 = 240;
+// NIST SP 800-38D §5.2.1.1 maximum plaintext length: (2^32 - 2) * 16 bytes.
+public const MAX_GCTR_BYTES: u64 = 68719476704;
+
+public domain u64::GctrLength requires self <= MAX_GCTR_BYTES;
+
+// 8 bit-planes holding up to 16 bytes in parallel (lane i in 0..15 is byte i;
+// bit i of plane b_k is bit k of byte i, for k in 0..7).
+data BitPlanes [copy] {
+    b0: u32;
+    b1: u32;
+    b2: u32;
+    b3: u32;
+    b4: u32;
+    b5: u32;
+    b6: u32;
+    b7: u32;
+}
+
+// Multiply by X in bitsliced GF(2^8) modulo X^8 + X^4 + X^3 + X + 1.
+machine xtime_planes(
+    a: BitPlanes
+) -> BitPlanes
+    reaches none
+{
+    BitPlanes {
+        b0: a.b7,
+        b1: a.b0 ^ a.b7,
+        b2: a.b1,
+        b3: a.b2 ^ a.b7,
+        b4: a.b3 ^ a.b7,
+        b5: a.b4,
+        b6: a.b5,
+        b7: a.b6
+    }
+}
+
+// Squaring in bitsliced GF(2^8) modulo X^8 + X^4 + X^3 + X + 1 (linear over GF(2)).
+// X^8  = X^4 + X^3 + X + 1
+// X^10 = X^6 + X^5 + X^3 + X^2
+// X^12 = X^7 + X^5 + X^3 + X + 1
+// X^14 = X^7 + X^4 + X^3 + X
+machine gf256_sq(
+    a: BitPlanes
+) -> BitPlanes
+    reaches none
+{
+    BitPlanes {
+        b0: a.b0 ^ a.b4 ^ a.b6,
+        b1: a.b4 ^ a.b6 ^ a.b7,
+        b2: a.b1 ^ a.b5,
+        b3: a.b4 ^ a.b5 ^ a.b6 ^ a.b7,
+        b4: a.b2 ^ a.b4 ^ a.b7,
+        b5: a.b5 ^ a.b6,
+        b6: a.b3 ^ a.b5,
+        b7: a.b6 ^ a.b7
+    }
+}
+
+machine planes_xor_and(
+    acc: BitPlanes,
+    mask: u32,
+    v: BitPlanes
+) -> BitPlanes
+    reaches none
+{
+    BitPlanes {
+        b0: acc.b0 ^ (mask & v.b0),
+        b1: acc.b1 ^ (mask & v.b1),
+        b2: acc.b2 ^ (mask & v.b2),
+        b3: acc.b3 ^ (mask & v.b3),
+        b4: acc.b4 ^ (mask & v.b4),
+        b5: acc.b5 ^ (mask & v.b5),
+        b6: acc.b6 ^ (mask & v.b6),
+        b7: acc.b7 ^ (mask & v.b7)
+    }
+}
+
+// Unrolled branchless bitsliced GF(2^8) multiplication.
+machine gf256_mul(
+    a: BitPlanes,
+    b: BitPlanes
+) -> BitPlanes
+    reaches none
+{
+    let z: BitPlanes = BitPlanes { b0: 0, b1: 0, b2: 0, b3: 0, b4: 0, b5: 0, b6: 0, b7: 0 };
+    let p0: BitPlanes = planes_xor_and(z, a.b0, b);
+    let b1: BitPlanes = xtime_planes(b);
+    let p1: BitPlanes = planes_xor_and(p0, a.b1, b1);
+    let b2: BitPlanes = xtime_planes(b1);
+    let p2: BitPlanes = planes_xor_and(p1, a.b2, b2);
+    let b3: BitPlanes = xtime_planes(b2);
+    let p3: BitPlanes = planes_xor_and(p2, a.b3, b3);
+    let b4: BitPlanes = xtime_planes(b3);
+    let p4: BitPlanes = planes_xor_and(p3, a.b4, b4);
+    let b5: BitPlanes = xtime_planes(b4);
+    let p5: BitPlanes = planes_xor_and(p4, a.b5, b5);
+    let b6: BitPlanes = xtime_planes(b5);
+    let p6: BitPlanes = planes_xor_and(p5, a.b6, b6);
+    let b7: BitPlanes = xtime_planes(b6);
+    planes_xor_and(p6, a.b7, b7)
+}
+
+// Multiplicative inverse in GF(2^8) via x^254 (maps 0 -> 0).
+machine gf256_inv(
+    x: BitPlanes
+) -> BitPlanes
+    reaches none
+{
+    let x2: BitPlanes = gf256_sq(x);
+    let x3: BitPlanes = gf256_mul(x2, x);
+    let x6: BitPlanes = gf256_sq(x3);
+    let x12: BitPlanes = gf256_sq(x6);
+    let x15: BitPlanes = gf256_mul(x12, x3);
+    let x30: BitPlanes = gf256_sq(x15);
+    let x60: BitPlanes = gf256_sq(x30);
+    let x120: BitPlanes = gf256_sq(x60);
+    let x126: BitPlanes = gf256_mul(x120, x6);
+    let x127: BitPlanes = gf256_mul(x126, x);
+    gf256_sq(x127)
+}
+
+// FIPS 197 §5.1.1 affine transformation over bitsliced planes (lanes 0..15).
+machine sbox_planes(
+    x: BitPlanes
+) -> BitPlanes
+    reaches none
+{
+    let y: BitPlanes = gf256_inv(x);
+    let ones: u32 = 0xFFFFu32;
+    BitPlanes {
+        b0: (y.b0 ^ y.b4 ^ y.b5 ^ y.b6 ^ y.b7 ^ ones) & ones,
+        b1: (y.b1 ^ y.b5 ^ y.b6 ^ y.b7 ^ y.b0 ^ ones) & ones,
+        b2: (y.b2 ^ y.b6 ^ y.b7 ^ y.b0 ^ y.b1) & ones,
+        b3: (y.b3 ^ y.b7 ^ y.b0 ^ y.b1 ^ y.b2) & ones,
+        b4: (y.b4 ^ y.b0 ^ y.b1 ^ y.b2 ^ y.b3) & ones,
+        b5: (y.b5 ^ y.b1 ^ y.b2 ^ y.b3 ^ y.b4 ^ ones) & ones,
+        b6: (y.b6 ^ y.b2 ^ y.b3 ^ y.b4 ^ y.b5 ^ ones) & ones,
+        b7: (y.b7 ^ y.b3 ^ y.b4 ^ y.b5 ^ y.b6) & ones
+    }
+}
+
+machine plane_bit(
+    s: @[u8; 16],
+    bit: u32
+) -> u32
+    requires bit < 8u32
+    reaches none
+{
+    (((s[0] as u32) >> bit) & 1u32) | ((((s[1] as u32) >> bit) & 1u32) << 1u32) | ((((s[2] as u32) >> bit) & 1u32) << 2u32) | ((((s[3] as u32) >> bit) & 1u32) << 3u32) | ((((s[4] as u32) >> bit) & 1u32) << 4u32) | ((((s[5] as u32) >> bit) & 1u32) << 5u32) | ((((s[6] as u32) >> bit) & 1u32) << 6u32) | ((((s[7] as u32) >> bit) & 1u32) << 7u32) | ((((s[8] as u32) >> bit) & 1u32) << 8u32) | ((((s[9] as u32) >> bit) & 1u32) << 9u32) | ((((s[10] as u32) >> bit) & 1u32) << 10u32) | ((((s[11] as u32) >> bit) & 1u32) << 11u32) | ((((s[12] as u32) >> bit) & 1u32) << 12u32) | ((((s[13] as u32) >> bit) & 1u32) << 13u32) | ((((s[14] as u32) >> bit) & 1u32) << 14u32) | ((((s[15] as u32) >> bit) & 1u32) << 15u32)
+}
+
+machine pack_bytes16(
+    s: @[u8; 16]
+) -> BitPlanes
+    reaches none
+{
+    BitPlanes {
+        b0: plane_bit(s, 0u32),
+        b1: plane_bit(s, 1u32),
+        b2: plane_bit(s, 2u32),
+        b3: plane_bit(s, 3u32),
+        b4: plane_bit(s, 4u32),
+        b5: plane_bit(s, 5u32),
+        b6: plane_bit(s, 6u32),
+        b7: plane_bit(s, 7u32)
+    }
+}
+
+machine extract_lane(
+    p: @BitPlanes,
+    lane: u32
+) -> u8
+    requires lane < 16u32
+    reaches none
+{
+    let raw: u32 = (((p.b0 >> lane) & 1u32)) | (((p.b1 >> lane) & 1u32) << 1u32) | (((p.b2 >> lane) & 1u32) << 2u32) | (((p.b3 >> lane) & 1u32) << 3u32) | (((p.b4 >> lane) & 1u32) << 4u32) | (((p.b5 >> lane) & 1u32) << 5u32) | (((p.b6 >> lane) & 1u32) << 6u32) | (((p.b7 >> lane) & 1u32) << 7u32);
+    (raw & 0xFFu32) as u8
+}
+
+machine unpack_bytes16(
+    p: @BitPlanes
+) -> [u8; 16]
+    reaches none
+{
+    [
+        extract_lane(p, 0u32),
+        extract_lane(p, 1u32),
+        extract_lane(p, 2u32),
+        extract_lane(p, 3u32),
+        extract_lane(p, 4u32),
+        extract_lane(p, 5u32),
+        extract_lane(p, 6u32),
+        extract_lane(p, 7u32),
+        extract_lane(p, 8u32),
+        extract_lane(p, 9u32),
+        extract_lane(p, 10u32),
+        extract_lane(p, 11u32),
+        extract_lane(p, 12u32),
+        extract_lane(p, 13u32),
+        extract_lane(p, 14u32),
+        extract_lane(p, 15u32)
+    ]
+}
+
+// Public single-byte S-box helper (for FIPS 197 table self-verification).
+public machine sbox_byte(
+    byte: u8
+) -> u8
+    reaches none
+{
+    let b: u32 = byte as u32;
+    let p: BitPlanes = BitPlanes {
+        b0: b & 1u32,
+        b1: (b >> 1u32) & 1u32,
+        b2: (b >> 2u32) & 1u32,
+        b3: (b >> 3u32) & 1u32,
+        b4: (b >> 4u32) & 1u32,
+        b5: (b >> 5u32) & 1u32,
+        b6: (b >> 6u32) & 1u32,
+        b7: (b >> 7u32) & 1u32
+    };
+    let out: BitPlanes = sbox_planes(p);
+    extract_lane(@out, 0u32)
+}
+
+// Apply SubBytes to all 16 state bytes in parallel using bitsliced GF(2^8).
+machine sub_bytes(
+    state: @[u8; 16]
+) -> [u8; 16]
+    reaches none
+{
+    let packed: BitPlanes = pack_bytes16(state);
+    let substituted: BitPlanes = sbox_planes(packed);
+    unpack_bytes16(@substituted)
+}
+
+// Apply SubWord to 4 bytes in parallel via bitsliced GF(2^8).
+machine sub_word4(
+    w0: u8,
+    w1: u8,
+    w2: u8,
+    w3: u8
+) -> [u8; 4]
+    reaches none
+{
+    let tmp: [u8; 16] = [w0, w1, w2, w3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let packed: BitPlanes = pack_bytes16(@tmp);
+    let out: BitPlanes = sbox_planes(packed);
+    [
+        extract_lane(@out, 0u32),
+        extract_lane(@out, 1u32),
+        extract_lane(@out, 2u32),
+        extract_lane(@out, 3u32)
+    ]
+}
+
+// Branchless multiplication by X in GF(2^8) modulo X^8 + X^4 + X^3 + X + 1.
+// Zero conditional branches on both x86-64 and ARM64.
+public machine xtime_u8(
+    byte: u8
+) -> u8
+    reaches none
+{
+    let v: u32 = byte as u32;
+    let hi: u32 = (v >> 7u32) & 1u32;
+    let doubled: u32 = (v << 1u32) & 0xFFu32;
+    let mask: u32 = hi * 0x1Bu32;
+    ((doubled ^ mask) & 0xFFu32) as u8
+}
+
+machine shift_rows(
+    s: @[u8; 16]
+) -> [u8; 16]
+    reaches none
+{
+    [
+        s[0],
+        s[5],
+        s[10],
+        s[15],
+        s[4],
+        s[9],
+        s[14],
+        s[3],
+        s[8],
+        s[13],
+        s[2],
+        s[7],
+        s[12],
+        s[1],
+        s[6],
+        s[11]
+    ]
+}
+
+machine mix_columns(
+    s: @[u8; 16]
+) -> [u8; 16]
+    reaches none
+{
+    let t0: u8 = s[0] ^ s[1] ^ s[2] ^ s[3];
+    let t1: u8 = s[4] ^ s[5] ^ s[6] ^ s[7];
+    let t2: u8 = s[8] ^ s[9] ^ s[10] ^ s[11];
+    let t3: u8 = s[12] ^ s[13] ^ s[14] ^ s[15];
+    [
+        s[0] ^ t0 ^ xtime_u8(s[0] ^ s[1]),
+        s[1] ^ t0 ^ xtime_u8(s[1] ^ s[2]),
+        s[2] ^ t0 ^ xtime_u8(s[2] ^ s[3]),
+        s[3] ^ t0 ^ xtime_u8(s[3] ^ s[0]),
+        s[4] ^ t1 ^ xtime_u8(s[4] ^ s[5]),
+        s[5] ^ t1 ^ xtime_u8(s[5] ^ s[6]),
+        s[6] ^ t1 ^ xtime_u8(s[6] ^ s[7]),
+        s[7] ^ t1 ^ xtime_u8(s[7] ^ s[4]),
+        s[8] ^ t2 ^ xtime_u8(s[8] ^ s[9]),
+        s[9] ^ t2 ^ xtime_u8(s[9] ^ s[10]),
+        s[10] ^ t2 ^ xtime_u8(s[10] ^ s[11]),
+        s[11] ^ t2 ^ xtime_u8(s[11] ^ s[8]),
+        s[12] ^ t3 ^ xtime_u8(s[12] ^ s[13]),
+        s[13] ^ t3 ^ xtime_u8(s[13] ^ s[14]),
+        s[14] ^ t3 ^ xtime_u8(s[14] ^ s[15]),
+        s[15] ^ t3 ^ xtime_u8(s[15] ^ s[12])
+    ]
+}
+
+machine add_round_key(
+    s: @[u8; 16],
+    rk: @[u8; 240],
+    offset: u64
+) -> [u8; 16]
+    requires offset <= 224
+    reaches none
+{
+    [
+        s[0] ^ rk[offset],
+        s[1] ^ rk[offset + 1],
+        s[2] ^ rk[offset + 2],
+        s[3] ^ rk[offset + 3],
+        s[4] ^ rk[offset + 4],
+        s[5] ^ rk[offset + 5],
+        s[6] ^ rk[offset + 6],
+        s[7] ^ rk[offset + 7],
+        s[8] ^ rk[offset + 8],
+        s[9] ^ rk[offset + 9],
+        s[10] ^ rk[offset + 10],
+        s[11] ^ rk[offset + 11],
+        s[12] ^ rk[offset + 12],
+        s[13] ^ rk[offset + 13],
+        s[14] ^ rk[offset + 14],
+        s[15] ^ rk[offset + 15]
+    ]
+}
+
+machine finish_half_round(
+    rk: @mutable [u8; 240],
+    dst_off: u64,
+    sw: @[u8; 4],
+    rc: u8
+)
+    requires dst_off >= 32 && dst_off <= 224
+    reaches none
+{
+    let w0_0: u8 = rk[dst_off - 32] ^ sw[0] ^ rc;
+    let w0_1: u8 = rk[dst_off - 31] ^ sw[1];
+    let w0_2: u8 = rk[dst_off - 30] ^ sw[2];
+    let w0_3: u8 = rk[dst_off - 29] ^ sw[3];
+    rk[dst_off] = w0_0;
+    rk[dst_off + 1] = w0_1;
+    rk[dst_off + 2] = w0_2;
+    rk[dst_off + 3] = w0_3;
+
+    let w1_0: u8 = rk[dst_off - 28] ^ w0_0;
+    let w1_1: u8 = rk[dst_off - 27] ^ w0_1;
+    let w1_2: u8 = rk[dst_off - 26] ^ w0_2;
+    let w1_3: u8 = rk[dst_off - 25] ^ w0_3;
+    rk[dst_off + 4] = w1_0;
+    rk[dst_off + 5] = w1_1;
+    rk[dst_off + 6] = w1_2;
+    rk[dst_off + 7] = w1_3;
+
+    let w2_0: u8 = rk[dst_off - 24] ^ w1_0;
+    let w2_1: u8 = rk[dst_off - 23] ^ w1_1;
+    let w2_2: u8 = rk[dst_off - 22] ^ w1_2;
+    let w2_3: u8 = rk[dst_off - 21] ^ w1_3;
+    rk[dst_off + 8] = w2_0;
+    rk[dst_off + 9] = w2_1;
+    rk[dst_off + 10] = w2_2;
+    rk[dst_off + 11] = w2_3;
+
+    rk[dst_off + 12] = rk[dst_off - 20] ^ w2_0;
+    rk[dst_off + 13] = rk[dst_off - 19] ^ w2_1;
+    rk[dst_off + 14] = rk[dst_off - 18] ^ w2_2;
+    rk[dst_off + 15] = rk[dst_off - 17] ^ w2_3;
+}
+
+// Expand 4 words with RotWord + SubWord + Rcon (branchless).
+machine expand_half_rot(
+    rk: @mutable [u8; 240],
+    dst_off: u64,
+    rcon: u8
+)
+    requires dst_off >= 32 && dst_off <= 224
+    reaches none
+{
+    let sw: [u8; 4] = sub_word4(rk[dst_off - 3], rk[dst_off - 2], rk[dst_off - 1], rk[dst_off - 4]);
+    finish_half_round(rk, dst_off, @sw, rcon);
+}
+
+// Expand 4 words with SubWord only (branchless).
+machine expand_half_sub(
+    rk: @mutable [u8; 240],
+    dst_off: u64
+)
+    requires dst_off >= 32 && dst_off <= 224
+    reaches none
+{
+    let sw: [u8; 4] = sub_word4(rk[dst_off - 4], rk[dst_off - 3], rk[dst_off - 2], rk[dst_off - 1]);
+    finish_half_round(rk, dst_off, @sw, 0u8);
+}
+
+machine copy_key_bytes(
+    key: @[u8; 32],
+    rk: @mutable [u8; 240],
+    index: u64
+)
+    requires index <= 32
+    terminates by 32 - index
+    reaches none
+{
+    transition index == 32 {
+        true -> {},
+        false -> copy_key_step(key, rk, index)
+    }
+
+    machine copy_key_step(
+        key: @[u8; 32],
+        rk: @mutable [u8; 240],
+        index: u64
+    )
+        requires index < 32
+        terminates by 32 - index
+        reaches none
+    {
+        rk[index] = key[index];
+        copy_key_bytes(key, rk, index + 1)
+    }
+}
+
+// FIPS 197 §5.2 AES-256 key expansion (15 round keys = 240 bytes).
+// Round constants follow the GF(2^8) doubling progression:
+// 0x01 -> 0x02 -> 0x04 -> 0x08 -> 0x10 -> 0x20 -> 0x40.
+public machine expand_key(
+    key: @[u8; 32],
+    rk: @mutable [u8; 240]
+)
+    reaches none
+{
+    copy_key_bytes(key, rk, 0);
+    let rc1: u8 = 0x01u8;
+    let rc2: u8 = xtime_u8(rc1);
+    let rc3: u8 = xtime_u8(rc2);
+    let rc4: u8 = xtime_u8(rc3);
+    let rc5: u8 = xtime_u8(rc4);
+    let rc6: u8 = xtime_u8(rc5);
+    let rc7: u8 = xtime_u8(rc6);
+    expand_half_rot(rk, 32, rc1);
+    expand_half_sub(rk, 48);
+    expand_half_rot(rk, 64, rc2);
+    expand_half_sub(rk, 80);
+    expand_half_rot(rk, 96, rc3);
+    expand_half_sub(rk, 112);
+    expand_half_rot(rk, 128, rc4);
+    expand_half_sub(rk, 144);
+    expand_half_rot(rk, 160, rc5);
+    expand_half_sub(rk, 176);
+    expand_half_rot(rk, 192, rc6);
+    expand_half_sub(rk, 208);
+    expand_half_rot(rk, 224, rc7);
+}
+
+machine full_round(
+    state: @[u8; 16],
+    rk: @[u8; 240],
+    offset: u64
+) -> [u8; 16]
+    requires offset <= 224
+    reaches none
+{
+    let s1: [u8; 16] = sub_bytes(state);
+    let s2: [u8; 16] = shift_rows(@s1);
+    let s3: [u8; 16] = mix_columns(@s2);
+    add_round_key(@s3, rk, offset)
+}
+
+// FIPS 197 §5.1 AES-256 single-block encryption (14 rounds).
+// Straight-line, zero conditional branches, zero lookup tables, zero divisions.
+public machine encrypt_block(
+    rk: @[u8; 240],
+    input: @[u8; 16]
+) -> [u8; 16]
+    reaches none
+{
+    let s0: [u8; 16] = add_round_key(input, rk, 0);
+    let s1: [u8; 16] = full_round(@s0, rk, 16);
+    let s2: [u8; 16] = full_round(@s1, rk, 32);
+    let s3: [u8; 16] = full_round(@s2, rk, 48);
+    let s4: [u8; 16] = full_round(@s3, rk, 64);
+    let s5: [u8; 16] = full_round(@s4, rk, 80);
+    let s6: [u8; 16] = full_round(@s5, rk, 96);
+    let s7: [u8; 16] = full_round(@s6, rk, 112);
+    let s8: [u8; 16] = full_round(@s7, rk, 128);
+    let s9: [u8; 16] = full_round(@s8, rk, 144);
+    let s10: [u8; 16] = full_round(@s9, rk, 160);
+    let s11: [u8; 16] = full_round(@s10, rk, 176);
+    let s12: [u8; 16] = full_round(@s11, rk, 192);
+    let s13: [u8; 16] = full_round(@s12, rk, 208);
+    let f1: [u8; 16] = sub_bytes(@s13);
+    let f2: [u8; 16] = shift_rows(@f1);
+    add_round_key(@f2, rk, 224)
+}
+
+// Convenience single-block encrypt from raw 32-byte key (zeroes expanded round keys).
+public machine encrypt_block_raw(
+    key: @[u8; 32],
+    input: @[u8; 16]
+) -> [u8; 16]
+    reaches none
+{
+    mutable rk: [u8; 240];
+    expand_key(key, @mutable rk);
+    let out: [u8; 16] = encrypt_block(@rk, input);
+    clear_round_keys(@mutable rk, 0);
+    out
+}
+
+public machine clear_round_keys(
+    rk: @mutable [u8; 240],
+    index: u64
+)
+    requires index <= 240
+    terminates by 240 - index
+    reaches none
+{
+    transition index == 240 {
+        true -> {},
+        false -> clear_rk_step(rk, index)
+    }
+
+    machine clear_rk_step(
+        rk: @mutable [u8; 240],
+        index: u64
+    )
+        requires index < 240
+        terminates by 240 - index
+        reaches none
+    {
+        rk[index] = 0;
+        clear_round_keys(rk, index + 1)
+    }
+}
+
+// NIST SP 800-38D §6.2 inc_32: increment rightmost 32 bits big-endian mod 2^32.
+machine make_counter_block(
+    nonce: @[u8; 12],
+    counter: u32
+) -> [u8; 16]
+    reaches none
+{
+    [
+        nonce[0],
+        nonce[1],
+        nonce[2],
+        nonce[3],
+        nonce[4],
+        nonce[5],
+        nonce[6],
+        nonce[7],
+        nonce[8],
+        nonce[9],
+        nonce[10],
+        nonce[11],
+        ((counter >> 24u32) & 0xFFu32) as u8,
+        ((counter >> 16u32) & 0xFFu32) as u8,
+        ((counter >> 8u32) & 0xFFu32) as u8,
+        (counter & 0xFFu32) as u8
+    ]
+}
+
+machine xor_bytes(
+    keystream: @[u8; 16],
+    input: @[u8],
+    output: @mutable [u8],
+    base: u64,
+    count: u64,
+    index: u64
+)
+    requires count <= 16 && index <= count && base <= input.length && count <= input.length - base && output.length == input.length
+    terminates by count - index
+    reaches none
+{
+    transition index == count {
+        true -> {},
+        false -> xor_step(keystream, input, output, base, count, index)
+    }
+
+    machine xor_step(
+        keystream: @[u8; 16],
+        input: @[u8],
+        output: @mutable [u8],
+        base: u64,
+        count: u64,
+        index: u64
+    )
+        requires count <= 16 && index < count && base <= input.length && count <= input.length - base && output.length == input.length
+        terminates by count - index
+        reaches none
+    {
+        output[base + index] = input[base + index] ^ keystream[index];
+        xor_bytes(keystream, input, output, base, count, index + 1)
+    }
+}
+
+// NIST SP 800-38D §6.5 GCTR with 96-bit nonce starting at counter = 2.
+// Proves the 32-bit block counter stays strictly within [2, 2^32 - 1]
+// (never wraps back to J0 counter = 1 or 0) for every input in GctrLength.
+public machine gctr_stream(
+    rk: @[u8; 240],
+    nonce: @[u8; 12],
+    input: @[u8],
+    output: @mutable [u8]
+)
+    requires input.length in GctrLength && output.length == input.length
+    reaches none
+{
+    transition input.length == 0u64 {
+        true -> {},
+        false -> gctr_blocks(rk, nonce, 2u64, input, output, 0u64)
+    }
+}
+
+machine gctr_blocks(
+    rk: @[u8; 240],
+    nonce: @[u8; 12],
+    counter: u64,
+    input: @[u8],
+    output: @mutable [u8],
+    offset: u64
+)
+    requires output.length == input.length && offset < input.length && counter >= 2u64 && counter <= 4294967295u64
+    requires embed(input.length) - embed(offset) + embed(counter) * 16 <= 68719476736
+    terminates by input.length - offset
+    reaches none
+{
+    let cb: [u8; 16] = make_counter_block(nonce, counter as u32);
+    let ks: [u8; 16] = encrypt_block(rk, @cb);
+    let remaining: u64 = input.length - offset;
+    transition remaining > 16u64 {
+        true -> gctr_more(rk, nonce, counter, @ks, input, output, offset),
+        false -> xor_bytes(@ks, input, output, offset, remaining, 0u64)
+    }
+
+    machine gctr_more(
+        rk: @[u8; 240],
+        nonce: @[u8; 12],
+        counter: u64,
+        ks: @[u8; 16],
+        input: @[u8],
+        output: @mutable [u8],
+        offset: u64
+    )
+        requires output.length == input.length && offset < input.length && input.length - offset > 16u64
+        requires counter >= 2u64 && counter <= 4294967295u64
+        requires embed(input.length) - embed(offset) + embed(counter) * 16 <= 68719476736
+        terminates by input.length - offset
+        reaches none
+    {
+        xor_bytes(ks, input, output, offset, 16u64, 0u64);
+        gctr_blocks(rk, nonce, counter + 1u64, input, output, offset + 16u64)
+    }
+}

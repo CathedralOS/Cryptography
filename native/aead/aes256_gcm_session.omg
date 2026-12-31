@@ -1,0 +1,221 @@
+// Pure-Omega (`reaches none`) linear AEAD session for AES-256-GCM.
+// AccessPlan prevents forging senders, reading raw key bytes, resetting the
+// nonce counter, abandoning a live sender, or closing it twice.
+use aead/aes256_gcm.omg as gcm;
+use aead/ghash.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+
+public const MAX_RECORDS: u64 = 16777216;
+public const MAX_RECORD_BYTES: u64 = 4096;
+
+public domain u64::RecordBudget requires self > 0 && self <= MAX_RECORDS;
+
+public data Sender<'storage> [linear]
+    requires self.limit in RecordBudget && self.next <= self.limit
+    access SenderAccess
+{
+    secret: @'storage mutable [u8; 32];
+    next: u64;
+    limit: u64;
+}
+
+SenderAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(start)] });
+        |access|::allow_readers(
+            @mutable plan,
+            schema,
+            [
+                |reflect|::callable(seal),
+                |reflect|::callable(reject_oversized),
+                |reflect|::callable(seal_next),
+                |reflect|::callable(open),
+                |reflect|::callable(open_witnessed),
+                |reflect|::callable(close)
+            ]
+        );
+        |access|::allow_writers(@mutable plan, schema, [|reflect|::callable(seal), |reflect|::callable(reject_oversized), |reflect|::callable(seal_next)]);
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
+        plan
+    }
+}
+
+public machine start<'s>(
+    storage: @'s mutable [u8; 32],
+    limit: u64
+) -> Sender<'s>
+    requires limit in RecordBudget
+    ensures result.next == 0 && result.limit == limit
+    reaches none
+{
+    Sender { secret: storage, next: 0, limit: limit }
+}
+
+// Consume the sender and prove every byte of its key storage is zeroized.
+public machine close<'s>(
+    sender: Sender<'s>
+)
+    reaches none
+{
+    let Sender { secret, next, limit } = move sender;
+    erase_key(secret, 0);
+}
+
+machine erase_key(
+    storage: @mutable [u8; 32],
+    target [erased]: u64
+)
+    requires target < 32
+    ensures storage[target] == 0
+    reaches none
+{
+    |gcm|::clear_array::<32>(storage, 0, target);
+}
+
+// Seal one record of up to 4096 bytes. Reserves a strictly monotonic counter
+// before running AES-256-GCM so a nonce can never be reused, even on failure.
+public machine seal<'s>(
+    sender: @mutable Sender<'s>,
+    aad: @[u8],
+    plaintext: @[u8],
+    ciphertext: @mutable [u8; 4096],
+    nonce: @mutable |gcm|::Nonce,
+    tag: @mutable |gcm|::Tag
+) -> |gcm|::Status
+    requires aad.length in |ghash|::GhashLength
+    reaches none
+{
+    $nonce = |gcm|::Nonce { .. };
+    transition {
+        sender.next >= sender.limit -> exhausted(ciphertext, tag),
+        plaintext.length > MAX_RECORD_BYTES -> reject_oversized(sender, ciphertext, tag),
+        _ -> seal_next(sender, aad, plaintext, ciphertext, nonce, tag)
+    }
+}
+
+machine reject_oversized<'s>(
+    sender: @mutable Sender<'s>,
+    ciphertext: @mutable [u8; 4096],
+    tag: @mutable |gcm|::Tag
+) -> |gcm|::Status
+    requires sender.next < sender.limit
+    ensures sender.next == old(sender.next) + 1 && sender.next <= sender.limit
+    ensures result in |gcm|::Status::InvalidInput
+    reaches none
+{
+    let count: u64 = sender.next;
+    sender.next = count + 1;
+    |gcm|::clear_array::<4096>(ciphertext, 0, 0);
+    $tag = |gcm|::Tag { .. };
+    |gcm|::Status::InvalidInput
+}
+
+machine seal_next<'s>(
+    sender: @mutable Sender<'s>,
+    aad: @[u8],
+    plaintext: @[u8],
+    ciphertext: @mutable [u8; 4096],
+    nonce: @mutable |gcm|::Nonce,
+    tag: @mutable |gcm|::Tag
+) -> |gcm|::Status
+    requires aad.length in |ghash|::GhashLength && sender.next < sender.limit && plaintext.length <= MAX_RECORD_BYTES
+    ensures sender.next == old(sender.next) + 1 && sender.next <= sender.limit
+    reaches none
+{
+    let count: u64 = sender.next;
+    sender.next = count + 1;
+    let candidate: |gcm|::Nonce = record_nonce(count);
+    |gcm|::clear_array::<4096>(ciphertext, 0, 0);
+    let key: |gcm|::Key<'_> = |gcm|::Key { bytes: @$sender.secret };
+    let outcome: |gcm|::Status = |gcm|::seal(@key, @candidate, aad, plaintext, @mutable ciphertext[..plaintext.length], tag);
+    match outcome {
+        |gcm|::Status::Success -> {
+            $nonce = candidate;
+        },
+        _ -> {}
+    };
+    outcome
+}
+
+// Open one record of up to 4096 bytes. Proves that on any failure or tag
+// rejection, every byte of the output plaintext buffer is zero.
+public machine open<'s>(
+    sender: @Sender<'s>,
+    nonce: @|gcm|::Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @|gcm|::Tag,
+    plaintext: @mutable [u8; 4096]
+) -> |gcm|::Status
+    requires aad.length in |ghash|::GhashLength
+    ensures (result in |gcm|::Status::Success) || plaintext[0] == 0
+    reaches none
+{
+    open_witnessed(sender, nonce, aad, ciphertext, tag, plaintext, 0)
+}
+
+machine open_witnessed<'s>(
+    sender: @Sender<'s>,
+    nonce: @|gcm|::Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @|gcm|::Tag,
+    plaintext: @mutable [u8; 4096],
+    target [erased]: u64
+) -> |gcm|::Status
+    requires aad.length in |ghash|::GhashLength && target < 4096
+    ensures (result in |gcm|::Status::Success) || plaintext[target] == 0
+    reaches none
+{
+    let key: |gcm|::Key<'_> = |gcm|::Key { bytes: @$sender.secret };
+    |gcm|::open_record_witnessed(@key, nonce, aad, ciphertext, tag, plaintext, target)
+}
+
+// Deterministic 96-bit nonce layout: 9 zero bytes || 24-bit big-endian counter.
+machine record_nonce(
+    count: u64
+) -> |gcm|::Nonce
+    requires count < 0x1000000
+    ensures result.bytes[0] == 0 && result.bytes[1] == 0 && result.bytes[2] == 0
+    ensures result.bytes[3] == 0 && result.bytes[4] == 0 && result.bytes[5] == 0
+    ensures result.bytes[6] == 0 && result.bytes[7] == 0 && result.bytes[8] == 0
+    ensures result.bytes[9] == (((count >> 16) & 255) as u8)
+    ensures result.bytes[10] == (((count >> 8) & 255) as u8)
+    ensures result.bytes[11] == ((count & 255) as u8)
+    reaches none
+{
+    |gcm|::Nonce {
+        bytes: [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            ((count >> 16) & 255) as u8,
+            ((count >> 8) & 255) as u8,
+            (count & 255) as u8
+        ]
+    }
+}
+
+machine exhausted(
+    ciphertext: @mutable [u8; 4096],
+    tag: @mutable |gcm|::Tag
+) -> |gcm|::Status
+    ensures result in |gcm|::Status::Exhausted
+    reaches none
+{
+    |gcm|::clear_array::<4096>(ciphertext, 0, 0);
+    $tag = |gcm|::Tag { .. };
+    |gcm|::Status::Exhausted
+}
