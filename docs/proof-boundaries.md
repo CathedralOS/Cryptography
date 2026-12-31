@@ -89,7 +89,7 @@ store, change the middle source offset in `sources` from 7 to 6 and
 pass 10 instead of 9 at the compression call. The `expand_word`
 postcondition then fails to verify with incomplete code 36.
 
-## Checking the round constants
+## Checking the round constants and initial vectors
 
 At the call to `begin_rounds`, the checker sees the actual constant
 array. The [specification](../native/hash/sha2/constants32.omg) lists
@@ -101,13 +101,20 @@ the checker proves both inequalities in mathematical integers.
 root³ ≤ prime × scale³ < (root + 1)³
 ```
 
+The same file defines square-root bounds for the SHA-256 and SHA-224
+initial chaining states: `root² ≤ prime × scale² < (root + 1)²` for
+SHA-256 (primes 2 through 19) and `root² ≤ prime × 2¹²⁸ < (root + 1)²`
+over the second 32 fractional bits for SHA-224 (primes 23 through 53).
+Both public `start` machines prove those square-root postconditions
+alongside their concrete hex words.
+
 These bounds determine the integer part and the 32 fractional bits
 without rounding. The proof takes the prime list as input. Primality
 and completeness of that list are outside its scope.
 Changing the final word from `0xc67178f2` to `0xc67178f3` failed the
 requirement for rounds 56 through 63 at the call from `compress`.
 
-## Transferring the working words
+## Transferring the working words and partial-block state
 
 The [SHA-256 loop](../native/hash/sha2/compress32.omg) checks its two
 entry cases separately. At position zero the working words equal the
@@ -118,16 +125,26 @@ at the preceding index, advance the position by one and establish all
 eight equations. The last round passes its result directly to
 `finish`, which requires position 63 and checks all eight additions.
 
-This checks the transfers in the loop for the arrays supplied to it.
-The compression interface still needs a single postcondition relating
-its output to the original block and chaining words. A complete SHA-256
-proof must connect each round to the schedule equation for its index and
-preserve the chaining words and pending suffix across every update.
-The padding case must relate the final one or two blocks to the original
-message. The [reference consumer](../tests/reference/main.omg) compares
-these observable stream states and the final output on a finite corpus.
-Its independent [whole-message calculation](../tests/reference/sha256.omg)
-is executable test evidence. HMAC and HKDF inherit this boundary.
+`compress_with_schedule` carries `represents(schedule, block, selected)`
+and `expanded(schedule, target, ...)` across `prepare_schedule` and
+`begin_rounds` for arbitrary erased witness indices. On the pinned
+compiler, forwarding those same two postconditions into `begin_rounds`
+as explicit `requires` clauses still fails with incomplete code 36 when
+`schedule` is re-borrowed from `@mutable [u32; 64]` to `@[u32; 64]`,
+and executable contract propositions cannot invoke recursive machines to
+state a single closed-form 64-round functional specification.
+
+In [sha256.omg](../native/hash/sha256.omg), `update` dispatches
+terminally between empty appends, partial-block appends (`input.length <
+64 - start_pending`), and full-block feeds. Empty and partial-block
+appends prove that all eight chaining words are unchanged; `stage_partial_from_zero`
+and `stage_partial_append` prove that every staged input byte lands at
+its exact pending slot and that every earlier pending byte retains its
+value. Full-block streaming chunk invariance across arbitrary multi-block
+splits remains outside the executable contract subset and is checked by
+the [reference consumer](../tests/reference/main.omg) and its independent
+[whole-message calculation](../tests/reference/sha256.omg). HMAC and
+HKDF inherit that streaming boundary.
 
 ## Padding bytes
 
@@ -143,14 +160,17 @@ With fewer than 56 pending bytes, `single_block` carries the three
 observations through the length write. Its caller selects byte 0,
 the marker and byte 55. For 56 through 63 pending bytes, the caller
 selects bytes 0 and 63 in the first block and byte 0 in `second_block`.
-Both final block contracts include all eight big-endian bytes of the
-original byte count multiplied by eight.
+Both final-block transitions in `pad` call `compress_witnessed` at
+witness indices `(15, 63)` and prove `length_at_end(tail, total * 8)`
+at exit.
 
 In isolated checks, changing the marker to 0x81 or stopping either
 clearing loop one byte early failed verification. Passing a zero count
 to the length writer blocked both final block proofs with incomplete
-code 36. The proof still needs to relate the pending bytes on entry to
-the original message and carry the block guarantees into compression.
+code 36, and writing `0` instead of `input[slot - start_pending]` in
+`stage_byte_append` failed both staging postconditions. Relating the
+final encoded digest back to a recursive whole-message specification
+still requires recursive specification functions in executable contracts.
 
 ## Native placement of a borrowed view
 

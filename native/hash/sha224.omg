@@ -1,6 +1,7 @@
 // FIPS 180-4 sections 5.3.2 and 6.3. SHA-224 uses the SHA-256 block
 // function with its own starting words and emits the first seven words.
 use hash/sha256.omg;
+use hash/sha2/constants32.omg as fips;
 use hash/sha2/encode32.omg as encoding;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
@@ -33,6 +34,7 @@ public machine start(
 ) -> Stream
     ensures result.state.total == 0
     ensures |sha256|::sha224_initial(result.state.h)
+    ensures |fips|::sha224_initial(result.state.h)
     reaches none
 {
     Stream { state: |sha256|::start_sha224() }
@@ -44,6 +46,8 @@ public machine update(
 )
     requires |sha256|::can_append(stream.state.total, input.length)
     ensures stream.state.total == old(stream.state.total) + input.length
+    ensures input.length > 0
+        || |sha256|::same_chaining(@stream.state.h, old(stream.state.h[0]), old(stream.state.h[1]), old(stream.state.h[2]), old(stream.state.h[3]), old(stream.state.h[4]), old(stream.state.h[5]), old(stream.state.h[6]), old(stream.state.h[7]))
     reaches none
 {
     |sha256|::update(@mutable stream.state, input);

@@ -8,6 +8,41 @@ use {omega}/language/core/proof/foundation.omg as proof;
 let cube_root_bits(word: u32, whole: u32, prime: u32): |proof|::Strict<0> = (embed(whole) * 4294967296 + embed(word)) * (embed(whole) * 4294967296 + embed(word)) * (embed(whole) * 4294967296 + embed(word)) <= embed(prime) * 4294967296 * 4294967296 * 4294967296
     && embed(prime) * 4294967296 * 4294967296 * 4294967296 < (embed(whole) * 4294967296 + embed(word) + 1) * (embed(whole) * 4294967296 + embed(word) + 1) * (embed(whole) * 4294967296 + embed(word) + 1);
 
+// FIPS 180-4 section 5.3.3. First 32 fractional bits of the positive
+// square root of prime: root^2 <= prime * 2^64 < (root + 1)^2.
+let square_root_bits(word: u32, whole: u32, prime: u32): |proof|::Strict<0> = (embed(whole) * 4294967296 + embed(word)) * (embed(whole) * 4294967296 + embed(word)) <= embed(prime) * 4294967296 * 4294967296
+    && embed(prime) * 4294967296 * 4294967296 < (embed(whole) * 4294967296 + embed(word) + 1) * (embed(whole) * 4294967296 + embed(word) + 1);
+
+// FIPS 180-4 section 5.3.2. Second 32 fractional bits (bits 32..63 after
+// the binary point) of the positive square root of prime:
+// root^2 <= prime * 2^128 < (root + 1)^2 where root = whole*2^64 + high*2^32 + word.
+let second_square_root_bits(word: u32, high: u32, whole: u32, prime: u32): |proof|::Strict<0> = (embed(whole) * 18446744073709551616 + embed(high) * 4294967296 + embed(word)) * (embed(whole) * 18446744073709551616 + embed(high) * 4294967296 + embed(word)) <= embed(prime) * 18446744073709551616 * 18446744073709551616
+    && embed(prime) * 18446744073709551616 * 18446744073709551616 < (embed(whole) * 18446744073709551616 + embed(high) * 4294967296 + embed(word) + 1) * (embed(whole) * 18446744073709551616 + embed(high) * 4294967296 + embed(word) + 1);
+
+let sha256_initial(words: [u32; 8]): |proof|::Strict<0> = square_root_bits(words[0], 1, 2) && square_root_bits(words[1], 1, 3) && square_root_bits(
+    words[2],
+    2,
+    5
+) && square_root_bits(words[3], 2, 7) && square_root_bits(words[4], 3, 11) && square_root_bits(words[5], 3, 13) && square_root_bits(words[6], 4, 17)
+    && square_root_bits(words[7], 4, 19);
+
+let sha224_initial(words: [u32; 8]): |proof|::Strict<0> = second_square_root_bits(words[0], 0xcbbb9d5d, 4, 23) && second_square_root_bits(
+    words[1],
+    0x629a292a,
+    5,
+    29
+) && second_square_root_bits(words[2], 0x9159015a, 5, 31) && second_square_root_bits(words[3], 0x152fecd8, 6, 37) && second_square_root_bits(
+    words[4],
+    0x67332667,
+    6,
+    41
+) && second_square_root_bits(words[5], 0x8eb44a87, 6, 43) && second_square_root_bits(words[6], 0xdb0c2e0d, 6, 47) && second_square_root_bits(
+    words[7],
+    0x47b5481d,
+    7,
+    53
+);
+
 // The ordered primes are specification data. Each group of eight
 // gives a separate obligation at the entry to compression.
 let rounds_0_to_7(words: @[u32; 64]): |proof|::Strict<0> = cube_root_bits(words[0], 1, 2) && cube_root_bits(words[1], 1, 3) && cube_root_bits(words[2], 1, 5)

@@ -1,4 +1,5 @@
 use hash/sha2/compress32.omg as compression;
+use hash/sha2/constants32.omg as fips;
 use hash/sha2/encode32.omg as encoding;
 use hash/sha2/padding32.omg as padding;
 use {omega}/language/core/proof/foundation.omg as proof;
@@ -75,10 +76,14 @@ StreamAccess satisfies |layout|::AccessPolicy {
 let sha224_initial(words: [u32; 8]): |proof|::Strict<0> = words[0] == 0xc1059ed8 && words[1] == 0x367cd507 && words[2] == 0x3070dd17 && words[3] == 0xf70e5939
     && words[4] == 0xffc00b31 && words[5] == 0x68581511 && words[6] == 0x64f98fa7 && words[7] == 0xbefa4fa4;
 
+let same_chaining(words: @[u32; 8], word0: u32, word1: u32, word2: u32, word3: u32, word4: u32, word5: u32, word6: u32, word7: u32): |proof|::Strict<0> = words[0] == word0
+    && words[1] == word1 && words[2] == word2 && words[3] == word3 && words[4] == word4 && words[5] == word5 && words[6] == word6 && words[7] == word7;
+
 machine start_sha224(
 ) -> Stream
     ensures result.total == 0
     ensures sha224_initial(result.h)
+    ensures |fips|::sha224_initial(result.h)
     reaches none
 {
     Stream {
@@ -97,6 +102,7 @@ public machine start(
     ensures result.h[2] == 0x3c6ef372 && result.h[3] == 0xa54ff53a
     ensures result.h[4] == 0x510e527f && result.h[5] == 0x9b05688c
     ensures result.h[6] == 0x1f83d9ab && result.h[7] == 0x5be0cd19
+    ensures |fips|::sha256_initial(result.h)
     reaches none
 {
     Stream {
@@ -114,10 +120,196 @@ public machine update(
 )
     requires can_append(stream.total, input.length)
     ensures stream.total == old(stream.total) + input.length
+    ensures input.length > 0
+        || same_chaining(@stream.h, old(stream.h[0]), old(stream.h[1]), old(stream.h[2]), old(stream.h[3]), old(stream.h[4]), old(stream.h[5]), old(stream.h[6]), old(stream.h[7]))
     reaches none
 {
     let prior_bytes: u64 = stream.total;
-    stream.total = feed(@mutable stream.h, @mutable stream.tail, prior_bytes, input, 0);
+    let start_pending: u64 = pending(prior_bytes);
+    transition {
+        input.length == 0 -> {},
+        input.length < 64 - start_pending -> update_partial(stream, prior_bytes, start_pending, input),
+        _ -> update_full(stream, prior_bytes, input)
+    }
+
+    machine update_partial(
+        stream: @mutable Stream,
+        prior_bytes: u64,
+        start_pending: u64,
+        input: @[u8]
+    )
+        requires stream.total == prior_bytes && can_append(prior_bytes, input.length)
+        requires start_pending in PendingBytes && start_pending == prior_bytes % 64
+        requires input.length > 0 && input.length < 64 - start_pending
+        ensures stream.total == old(stream.total) + input.length
+        ensures same_chaining(@stream.h, old(stream.h[0]), old(stream.h[1]), old(stream.h[2]), old(stream.h[3]), old(stream.h[4]), old(stream.h[5]), old(stream.h[6]), old(stream.h[7]))
+    {
+        let end_pending: u64 = start_pending + input.length;
+        stage_partial_entry(@mutable stream.tail, start_pending, end_pending, input);
+        stream.total = prior_bytes + input.length;
+    }
+
+    machine update_full(
+        stream: @mutable Stream,
+        prior_bytes: u64,
+        input: @[u8]
+    )
+        requires stream.total == prior_bytes && can_append(prior_bytes, input.length) && input.length > 0
+        ensures stream.total == old(stream.total) + input.length
+    {
+        stream.total = feed(@mutable stream.h, @mutable stream.tail, prior_bytes, input, 0);
+    }
+}
+
+machine stage_partial_entry(
+    tail: @mutable [u8; 64],
+    start_pending: u64,
+    end_pending: u64,
+    input: @[u8]
+)
+    requires start_pending in PendingBytes && end_pending in PendingBytes && input.length < 64 - start_pending
+    requires start_pending < end_pending && end_pending == start_pending + input.length
+{
+    let first_pending: u8 = tail[0];
+    transition {
+        start_pending == 0 -> stage_partial_from_zero(tail, start_pending, end_pending, input, 0, 0),
+        _ -> stage_partial_append(tail, start_pending, end_pending, input, start_pending, 0, first_pending, start_pending)
+    }
+}
+
+// Appending a partial block onto an empty tail stages every input byte at its
+// exact slot without invoking compression.
+machine stage_partial_from_zero(
+    tail: @mutable [u8; 64],
+    start_pending: u64,
+    end_pending: u64,
+    input: @[u8],
+    slot: u64,
+    target [erased]: u64
+)
+    requires start_pending == 0 && end_pending in PendingBytes && end_pending > 0 && end_pending == start_pending + input.length
+    requires slot >= start_pending && slot <= end_pending
+    requires target in PendingBytes && target >= start_pending && target < end_pending && target -start_pending < input.length
+    requires slot <= target || tail[target] == input[target -start_pending]
+    ensures tail[target] == input[target -start_pending]
+    terminates by end_pending - slot
+{
+    transition {
+        slot < end_pending -> step(tail, start_pending, end_pending, input, slot, target),
+        _ -> {}
+    }
+
+    machine step(
+        tail: @mutable [u8; 64],
+        start_pending: u64,
+        end_pending: u64,
+        input: @[u8],
+        slot: u64,
+        target [erased]: u64
+    )
+        requires start_pending == 0 && end_pending in PendingBytes && end_pending > 0 && end_pending == start_pending + input.length
+        requires slot in PendingBytes && slot >= start_pending && slot < end_pending && slot - start_pending < input.length
+        requires target in PendingBytes && target >= start_pending && target < end_pending && target -start_pending < input.length
+        requires slot <= target || tail[target] == input[target -start_pending]
+        ensures tail[target] == input[target -start_pending]
+        terminates by end_pending - slot
+    {
+        stage_byte_from_zero(tail, start_pending, end_pending, input, slot, target);
+        stage_partial_from_zero(tail, start_pending, end_pending, input, slot + 1, target)
+    }
+}
+
+machine stage_byte_from_zero(
+    tail: @mutable [u8; 64],
+    start_pending: u64,
+    end_pending [erased]: u64,
+    input: @[u8],
+    slot: u64,
+    target [erased]: u64
+)
+    requires start_pending == 0 && end_pending in PendingBytes && end_pending > 0 && end_pending == start_pending + input.length
+    requires slot in PendingBytes && slot >= start_pending && slot < end_pending && slot - start_pending < input.length
+    requires target in PendingBytes && target >= start_pending && target < end_pending && target -start_pending < input.length
+    requires slot <= target || tail[target] == input[target -start_pending]
+    ensures tail[slot] == input[slot - start_pending]
+    ensures slot + 1 <= target || tail[target] == input[target -start_pending]
+{
+    tail[slot] = input[slot - start_pending];
+}
+
+// Appending a partial block onto a non-empty tail preserves every earlier
+// pending byte and stages every new input byte at its exact pending slot.
+machine stage_partial_append(
+    tail: @mutable [u8; 64],
+    start_pending: u64,
+    end_pending: u64,
+    input: @[u8],
+    slot: u64,
+    earlier [erased]: u64,
+    prior_byte [erased]: u8,
+    target [erased]: u64
+)
+    requires start_pending in PendingBytes && start_pending > 0 && end_pending in PendingBytes && input.length < 64 - start_pending
+    requires start_pending < end_pending && end_pending == start_pending + input.length
+    requires slot >= start_pending && slot <= end_pending
+    requires earlier in PendingBytes && earlier < start_pending && tail[earlier] == prior_byte
+    requires target in PendingBytes && target >= start_pending && target < end_pending && target -start_pending < input.length
+    requires slot <= target || tail[target] == input[target -start_pending]
+    ensures tail[earlier] == prior_byte
+    ensures tail[target] == input[target -start_pending]
+    terminates by end_pending - slot
+{
+    transition {
+        slot < end_pending -> step(tail, start_pending, end_pending, input, slot, earlier, prior_byte, target),
+        _ -> {}
+    }
+
+    machine step(
+        tail: @mutable [u8; 64],
+        start_pending: u64,
+        end_pending: u64,
+        input: @[u8],
+        slot: u64,
+        earlier [erased]: u64,
+        prior_byte [erased]: u8,
+        target [erased]: u64
+    )
+        requires start_pending in PendingBytes && start_pending > 0 && end_pending in PendingBytes && input.length < 64 - start_pending
+        requires start_pending < end_pending && end_pending == start_pending + input.length
+        requires slot in PendingBytes && slot >= start_pending && slot < end_pending && slot - start_pending < input.length
+        requires earlier in PendingBytes && earlier < start_pending && tail[earlier] == prior_byte
+        requires target in PendingBytes && target >= start_pending && target < end_pending && target -start_pending < input.length
+        requires slot <= target || tail[target] == input[target -start_pending]
+        ensures tail[earlier] == prior_byte
+        ensures tail[target] == input[target -start_pending]
+        terminates by end_pending - slot
+    {
+        stage_byte_append(tail, start_pending, end_pending, input, slot, earlier, prior_byte, target);
+        stage_partial_append(tail, start_pending, end_pending, input, slot + 1, earlier, prior_byte, target)
+    }
+}
+
+machine stage_byte_append(
+    tail: @mutable [u8; 64],
+    start_pending: u64,
+    end_pending [erased]: u64,
+    input: @[u8],
+    slot: u64,
+    earlier [erased]: u64,
+    prior_byte [erased]: u8,
+    target [erased]: u64
+)
+    requires start_pending in PendingBytes && start_pending > 0 && end_pending in PendingBytes && input.length < 64 - start_pending
+    requires start_pending < end_pending && end_pending == start_pending + input.length
+    requires slot in PendingBytes && slot >= start_pending && slot < end_pending && slot - start_pending < input.length
+    requires earlier in PendingBytes && earlier < start_pending && tail[earlier] == prior_byte
+    requires target in PendingBytes && target >= start_pending && target < end_pending && target -start_pending < input.length
+    requires slot <= target || tail[target] == input[target -start_pending]
+    ensures tail[earlier] == prior_byte
+    ensures tail[slot] == input[slot - start_pending]
+    ensures slot + 1 <= target || tail[target] == input[target -start_pending]
+{
+    tail[slot] = input[slot - start_pending];
 }
 
 public machine finish(
@@ -253,16 +445,43 @@ machine pad(
     total: u64
 )
     requires total in InputLength && pending_bytes in PendingBytes && pending_bytes == total % 64
+    ensures length_at_end(tail, total * 8)
 {
-    match pending_bytes + padding_bytes(pending_bytes) > 64 {
-        true -> {
-            |padding|::begin(tail, pending_bytes, 0, 63);
-            |compression|::compress(chaining_words, @tail[..]);
-            second_block(tail, total, pending_bytes, 0);
-        },
-        false -> single_block(tail, total, pending_bytes, 0, 55)
-    };
-    |compression|::compress(chaining_words, @tail[..]);
+    let padding_count: u64 = padding_bytes(pending_bytes);
+    transition {
+        pending_bytes + padding_count > 64 -> pad_two_blocks(chaining_words, tail, pending_bytes, total),
+        _ -> pad_single_block(chaining_words, tail, pending_bytes, total)
+    }
+
+    machine pad_two_blocks(
+        chaining_words: @mutable [u32; 8],
+        tail: @mutable [u8; 64],
+        pending_bytes: u64,
+        total: u64
+    )
+        requires total in InputLength && pending_bytes in PendingBytes && pending_bytes == total % 64
+        requires pending_bytes >= 56
+        ensures length_at_end(tail, total * 8)
+    {
+        |padding|::begin(tail, pending_bytes, 0, 63);
+        |compression|::compress(chaining_words, @tail[..]);
+        second_block(tail, total, pending_bytes, 0);
+        |compression|::compress_witnessed(chaining_words, @tail[..], 15, 63, 61, 56, 48, 47);
+    }
+
+    machine pad_single_block(
+        chaining_words: @mutable [u32; 8],
+        tail: @mutable [u8; 64],
+        pending_bytes: u64,
+        total: u64
+    )
+        requires total in InputLength && pending_bytes in PendingBytes && pending_bytes == total % 64
+        requires pending_bytes in |padding|::BeforeLength
+        ensures length_at_end(tail, total * 8)
+    {
+        single_block(tail, total, pending_bytes, 0, 55);
+        |compression|::compress_witnessed(chaining_words, @tail[..], 15, 63, 61, 56, 48, 47);
+    }
 }
 
 // A short suffix leaves room for the bit count after the marker.

@@ -24,18 +24,65 @@ machine compress(
     requires block.length == 64
     reaches none
 {
+    compress_witnessed(state, block, 0, 16, 14, 9, 1, 0);
+}
+
+machine compress_witnessed(
+    state: @mutable [u32; 8],
+    block: @[u8],
+    selected [erased]: u64,
+    target [erased]: u64,
+    recent [erased]: u64,
+    middle [erased]: u64,
+    earlier [erased]: u64,
+    distant [erased]: u64
+)
+    requires block.length == 64 && selected in InitialIndex && target in ExpansionIndex
+    requires recent in RoundIndex && middle in RoundIndex && earlier in RoundIndex && distant in RoundIndex
+    requires sources(target, recent, middle, earlier, distant)
+    reaches none
+{
     mutable message_schedule: [u32; 64];
-    // The erased arguments select one initial word and one recurrence.
-    // Here they witness the first position of each range.
-    prepare_schedule(@mutable message_schedule, block, 0, 16, 14, 9, 1, 0);
-    begin_rounds(state, @message_schedule, @ROUND_CONSTANTS);
+    compress_with_schedule(state, @mutable message_schedule, block, selected, target, recent, middle, earlier, distant);
+}
+
+machine compress_with_schedule(
+    state: @mutable [u32; 8],
+    schedule: @mutable [u32; 64],
+    block: @[u8],
+    selected [erased]: u64,
+    target [erased]: u64,
+    recent [erased]: u64,
+    middle [erased]: u64,
+    earlier [erased]: u64,
+    distant [erased]: u64
+)
+    requires block.length == 64 && selected in InitialIndex && target in ExpansionIndex
+    requires recent in RoundIndex && middle in RoundIndex && earlier in RoundIndex && distant in RoundIndex
+    requires sources(target, recent, middle, earlier, distant)
+    ensures represents(schedule, block, selected)
+    ensures expanded(schedule, target, recent, middle, earlier, distant)
+    reaches none
+{
+    prepare_schedule(schedule, block, selected, target, recent, middle, earlier, distant);
+    begin_rounds(state, block, schedule, @ROUND_CONSTANTS, selected, target, recent, middle, earlier, distant)
 }
 
 machine begin_rounds(
     state: @mutable [u32; 8],
+    block: @[u8],
     schedule: @[u32; 64],
-    constants: @[u32; 64]
+    constants: @[u32; 64],
+    selected [erased]: u64,
+    target [erased]: u64,
+    recent [erased]: u64,
+    middle [erased]: u64,
+    earlier [erased]: u64,
+    distant [erased]: u64
 )
+    requires block.length == 64 && selected in InitialIndex && target in ExpansionIndex
+    requires recent in RoundIndex && middle in RoundIndex && earlier in RoundIndex && distant in RoundIndex
+    requires sources(target, recent, middle, earlier, distant)
     requires |fips|::rounds_0_to_7(constants)
     requires |fips|::rounds_8_to_15(constants)
     requires |fips|::rounds_16_to_23(constants)
@@ -47,7 +94,38 @@ machine begin_rounds(
 {
     // Round zero takes its working words directly from the incoming state.
     // It has no predecessor, so the eleven erased inputs are unused here.
-    rounds(state, schedule, constants, 0, state[0], state[1], state[2], state[3], state[4], state[5], state[6], state[7], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    rounds(
+        state,
+        block,
+        schedule,
+        constants,
+        0,
+        state[0],
+        state[1],
+        state[2],
+        state[3],
+        state[4],
+        state[5],
+        state[6],
+        state[7],
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        selected,
+        target,
+        recent,
+        middle,
+        earlier,
+        distant
+    );
 }
 
 // FIPS 180-4 section 5.2.1. The selected word is interpreted in
@@ -294,23 +372,23 @@ machine apply_round(
     sixth: u32,
     seventh: u32,
     eighth: u32,
-    schedule: @[u32; 64],
+    scheduled: u32,
     constants: @[u32; 64],
     position: u64
 ) -> WorkingWords
     requires position in RoundIndex
-    ensures result.first == choice_term(fifth, sixth, seventh, eighth, constants[position], schedule[position]) +% majority_term(first, second, third)
+    ensures result.first == choice_term(fifth, sixth, seventh, eighth, constants[position], scheduled) +% majority_term(first, second, third)
     ensures result.second == first
     ensures result.third == second
     ensures result.fourth == third
-    ensures result.fifth == fourth +% choice_term(fifth, sixth, seventh, eighth, constants[position], schedule[position])
+    ensures result.fifth == fourth +% choice_term(fifth, sixth, seventh, eighth, constants[position], scheduled)
     ensures result.sixth == fifth
     ensures result.seventh == sixth
     ensures result.eighth == seventh
 {
     let choice_rotations: u32 = ((fifth >> 6) | (fifth <<% 26)) ^ ((fifth >> 11) | (fifth <<% 21)) ^ ((fifth >> 25) | (fifth <<% 7));
     let majority_rotations: u32 = ((first >> 2) | (first <<% 30)) ^ ((first >> 13) | (first <<% 19)) ^ ((first >> 22) | (first <<% 10));
-    let choice: u32 = eighth +% choice_rotations +% choose(fifth, sixth, seventh) +% constants[position] +% schedule[position];
+    let choice: u32 = eighth +% choice_rotations +% choose(fifth, sixth, seventh) +% constants[position] +% scheduled;
     let majority_value: u32 = majority_rotations +% majority(first, second, third);
     WorkingWords {
         first: choice +% majority_value,
@@ -324,10 +402,11 @@ machine apply_round(
     }
 }
 
-// Check the actual transfer of all eight working words. The erased
-// inputs describe the round just executed and have no stored representation.
+// Check the actual transfer of all eight working words and bind the
+// schedule word consumed by any initial round (0..15) or expanded round (16..63).
 machine rounds(
     state: @mutable [u32; 8],
+    block: @[u8],
     schedule: @[u32; 64],
     constants: @[u32; 64],
     position: u64,
@@ -349,9 +428,18 @@ machine rounds(
     prior_seventh [erased]: u32,
     prior_eighth [erased]: u32,
     prior_constant [erased]: u32,
-    prior_word [erased]: u32
+    prior_word [erased]: u32,
+    selected [erased]: u64,
+    target [erased]: u64,
+    recent [erased]: u64,
+    middle [erased]: u64,
+    earlier [erased]: u64,
+    distant [erased]: u64
 )
-    requires position in RoundIndex && previous in RoundIndex
+    requires block.length == 64 && position in RoundIndex && previous in RoundIndex
+    requires selected in InitialIndex && target in ExpansionIndex
+    requires recent in RoundIndex && middle in RoundIndex && earlier in RoundIndex && distant in RoundIndex
+    requires sources(target, recent, middle, earlier, distant)
     requires position > 0
         || (first == state[0] && second == state[1] && third == state[2] && fourth == state[3] && fifth == state[4] && sixth == state[5] && seventh == state[6] && eighth == state[7])
     requires position == 0 || position == previous + 1
@@ -370,12 +458,13 @@ machine rounds(
 {
     let constant: u32 = constants[position];
     let scheduled: u32 = schedule[position];
-    let next: WorkingWords = apply_round(first, second, third, fourth, fifth, sixth, seventh, eighth, schedule, constants, position);
+    let next: WorkingWords = apply_round(first, second, third, fourth, fifth, sixth, seventh, eighth, scheduled, constants, position);
     transition {
         position == 63 -> finish(state, next, position),
         _ ->
             rounds(
                 state,
+                block,
                 schedule,
                 constants,
                 position + 1,
@@ -397,7 +486,13 @@ machine rounds(
                 seventh,
                 eighth,
                 constant,
-                scheduled
+                scheduled,
+                selected,
+                target,
+                recent,
+                middle,
+                earlier,
+                distant
             )
     }
 }
