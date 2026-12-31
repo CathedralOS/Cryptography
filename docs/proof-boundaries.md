@@ -168,9 +168,29 @@ In isolated checks, changing the marker to 0x81 or stopping either
 clearing loop one byte early failed verification. Passing a zero count
 to the length writer blocked both final block proofs with incomplete
 code 36, and writing `0` instead of `input[slot - start_pending]` in
-`stage_byte_append` failed both staging postconditions. Relating the
+`stage_byte_append` failed both staging postconditions. The 64-bit
+SHA-512 family ([constants64.omg](../native/hash/sha2/constants64.omg),
+[compress64.omg](../native/hash/sha2/compress64.omg),
+[padding64.omg](../native/hash/sha2/padding64.omg), and
+[sha512.omg](../native/hash/sha512.omg)) proves the matching 80-round
+cube-root constants, 64-bit square-root IVs, schedule recurrence,
+partial-block staging, and 128-bit padding contracts. Relating the
 final encoded digest back to a recursive whole-message specification
 still requires recursive specification functions in executable contracts.
+
+## Mutable byte-slice element stores
+
+On the pinned compiler, indexed scalar store postconditions
+(`tail[slot] == input[slot - start_pending]`) verify on fixed-size
+mutable arrays (`@mutable [u8; 64]`, `@mutable [u8; 128]`), whereas
+writing a byte into a dynamic mutable slice (`@mutable [u8]`) currently
+reports `the last overlapping store supplies no scalar operand` when a
+postcondition reads back `destination[byte_index]`. Consequently,
+[hkdf_sha256.omg](../native/kdf/hkdf_sha256.omg) proves that rejected
+lengths leave every byte of `output` untouched (`derive_nonempty`,
+where no store occurs on the rejection exit) and proves exact written
+counts on `emit`, while byte-for-byte HKDF output agreement is checked
+by the RFC 5869, reference, and OpenSSL differential test suites.
 
 ## Native placement of a borrowed view
 
