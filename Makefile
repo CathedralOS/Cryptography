@@ -153,13 +153,19 @@ compare-benchmarks: build-comparator
 	paste -d'|' -- "$(BASELINE)" "$(CANDIDATE)" >"$(PAIRED_REPORT)"
 	timeout 10 build/compare/compare <"$(PAIRED_REPORT)"
 
+.PHONY: verify-constant-time
+verify-constant-time: verify-comparison native_aead curve25519 pq build-arm64
+	python3 tools/verify_constant_time.py --self-test >build/constant-time-audit.txt
+	python3 tools/verify_constant_time.py >>build/constant-time-audit.txt
+	cat build/constant-time-audit.txt
+
 PURE_BINARIES := build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/pq/pq build/reference/reference build/long/million build/examples/native_mac/native_mac build/faults/faults build/comparison/comparison \
                  build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/pq/pq build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison
 
 # Compile representative consumers again with all stage validators enabled.
 # Compare the resulting files to the ordinary binaries under test.
 .PHONY: qualify
-qualify: verify build-arm64 verify-comparison build-comparator
+qualify: verify build-arm64 verify-comparison build-comparator verify-constant-time
 	LC_ALL=C readelf -d $(PURE_BINARIES) >build/native-linkage.txt
 	grep -Fxc 'There is no dynamic section in this file.' build/native-linkage.txt | grep -Fx '$(words $(PURE_BINARIES))'
 	LC_ALL=C readelf -lW $(PURE_BINARIES) >build/native-segments.txt

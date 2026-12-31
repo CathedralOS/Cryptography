@@ -70,6 +70,7 @@ reserves space for the HMAC inner pad. Existing numeric bounds still work.
 | [mac/kmac256.omg](native/mac/kmac256.omg) | `sign(key, message, customization)`, `accept(key, message, customization, tag)` | Typed 64-byte tag or a Boolean |
 | [kdf/hkdf_sha256.omg](native/kdf/hkdf_sha256.omg) | `derive(salt, input_key_material, info, output)` | Fills a mutable slice of 1–8160 bytes. Other lengths return false and leave the destination untouched. |
 | [aead/chacha20_poly1305.omg](native/aead/chacha20_poly1305.omg) | `seal(...)`, `open(...)` | RFC 8439 ChaCha20-Poly1305 AEAD; clears plaintext on any failure or tag mismatch |
+| [aead/chacha20_simd.omg](native/aead/chacha20_simd.omg) | `block_simd(key, counter, nonce)` | Checked 4-lane SIMD `asm machine` ChaCha20 block (SSE2 on x86-64, NEON on ARM64, catalog semantics in Psi) |
 | [aead/session.omg](native/aead/session.omg) | `start(...)`, `seal(...)`, `open(...)`, `close(move sender)` | Linear `AccessPlan` nonce-safe AEAD sender with proved key and rejected-plaintext zeroization |
 | [curve25519/x25519.omg](native/curve25519/x25519.omg) | `start(...)`, `public_key(...)`, `exchange(...)`, `close(move key)` | RFC 7748 X25519 over proved `Field25519` with low-order rejection and linear `SecretKey` zeroization |
 | [curve25519/ed25519.omg](native/curve25519/ed25519.omg) | `from_seed(...)`, `public_key(...)`, `sign(...)`, `verify(...)`, `close(move key)` | RFC 8032 Ed25519 with strict canonical decoding, small-order rejection, and linear `SigningKey` zeroization |
@@ -262,7 +263,7 @@ The unavailable-provider test checks both calls with the null provider.
 
 ## Verification
 
-Use [Omega 2e2c0831adb](https://github.com/CathedralOS/Omega/tree/2e2c0831adb946a55361b0a04dad3be08c015820)
+Use [Omega 194d93dc1b9](https://github.com/CathedralOS/Omega/tree/194d93dc1b9b081a86451f043929d1c2e3c999fc)
 with its matching core library, GNU Make 4.2 or newer and GNU `timeout`. Omega 0.1.0
 lacks the required slice helpers. For sibling source checkouts, build
 `cargo build --locked --release -p omega` from Omega, then run the following
