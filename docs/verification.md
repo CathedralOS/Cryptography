@@ -314,13 +314,17 @@ segments and interpreter segments. See `build/native-linkage.txt` and
 
 ### Automated constant-time disassembly gate
 
-`make verify-constant-time` runs [`tools/verify_constant_time.py`](../tools/verify_constant_time.py)
-(including its built-in negative `--self-test` that injects `div`, `udiv`,
-`sdiv`, `je`, `b.eq`, `cbz`, `tbz`, and register-indexed loads) against all
-eight native crypto executables (`comparison`, `native_aead`, `curve25519`,
-and `pq` on both `linux_x86_64` and `linux_arm64`), writing the audit report
-to `build/constant-time-audit.txt` (uploaded in CI's `qualification-evidence`
-artifact):
+`make verify-constant-time` builds [`tools/constant_time/`](../tools/constant_time/)
+with `--every-validator` for both `linux_x86_64` and `linux_arm64` (a static,
+zero-linkage pure-Omega ELF64 and instruction decoder with zero Python, zero
+`objdump`, and zero external subprocesses) and runs
+`build/constant_time/constant_time` — including its built-in negative
+self-test that injects `div`, `idiv`, `udiv`, `sdiv`, `je`, `jne`, `b.eq`,
+`cbz`, `tbnz`, register-indexed loads, unaligned ARM64 slices, and invalid
+x86-64 opcodes — against all eight native crypto executables (`comparison`,
+`native_aead`, `curve25519`, and `pq` on both `linux_x86_64` and
+`linux_arm64`), writing the audit report to `build/constant-time-audit.txt`
+(uploaded in CI's `qualification-evidence` artifact):
 
 1. **Whole-binary division ban:** fails on any x86-64 `div`/`idiv` or
    AArch64 `udiv`/`sdiv` anywhere in the emitted `.text` of all eight binaries.

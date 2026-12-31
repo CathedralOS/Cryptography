@@ -1,0 +1,832 @@
+// Pure-Omega automated x86-64 and ARM64 constant-time machine-code gate.
+// Reads emitted ELF64 executables and `omega-symbols.tsv` manifests directly
+// without Python, `objdump`, or external subprocesses:
+//   1. Runs built-in x86-64 and ARM64 decoder self-tests (injected divisions,
+//      branches, register-indexed loads, and fail-closed unknown opcodes).
+//   2. Enforces 0 variable-time divisions (`div`/`idiv`/`udiv`/`sdiv`) across
+//      the entire emitted `.text` of all 8 native crypto binaries.
+//   3. Enforces per-symbol conditional-branch and register-indexed memory
+//      budgets across all 39 secret-touching routines on both x86-64 and ARM64.
+
+use arm64.omg;
+use elf64.omg;
+use symbols.omg;
+use x86_64.omg;
+use {omega}/language/core/authority/filesystem_authority.omg;
+use {omega}/language/core/authority/process_authority.omg as process;
+use {omega}/language/core/collections/byte_observation.omg;
+use {omega}/language/core/process/process_exit.omg as exit;
+use {system}/console/console.omg;
+use {system}/filesystem/filesystem.omg;
+use {system}/filesystem/filesystem_host.omg;
+
+data ReadResult [copy] {
+    ok: bool8;
+    length: u64;
+}
+
+data SuiteSummary [copy] {
+    ok: bool8;
+    checked_symbols: u64;
+}
+
+data X86SymbolResult [copy] {
+    ok: bool8;
+    count: u64;
+    jcc: u64;
+    sib: u64;
+    memcpy_loops: u64;
+}
+
+data ArmSymbolResult [copy] {
+    ok: bool8;
+    br: u64;
+    reg_mem: u64;
+}
+
+machine write_u64(
+    value: u64
+)
+    reaches |process|::StandardOutput
+{
+    mutable digits: [u8; 20];
+    let start: u64 = format_u64(value, @mutable digits, 20u64);
+    |console|::Console::write(@digits[start..20u64]);
+}
+
+machine format_u64(
+    value: u64,
+    digits: @mutable [u8; 20],
+    pos: u64
+) -> u64
+    requires pos > 0u64 && pos <= 20u64
+    ensures result < 20u64
+    terminates by pos
+    reaches none
+{
+    let next_pos: u64 = pos - 1u64;
+    let rem: u64 = value % 10u64;
+    let quot: u64 = value / 10u64;
+    digits[next_pos] = (48u64 + rem) as u8;
+    transition quot == 0u64 || next_pos == 0u64 {
+        true -> next_pos,
+        false -> format_u64(quot, digits, next_pos)
+    }
+}
+
+machine read_whole_file(
+    path: @[u8],
+    dst: @mutable [u8]
+) -> ReadResult
+    ensures !result.ok || result.length <= dst.length
+    blocks?
+    terminates?
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    let valid: bool8 = |byte_observation|::no_nul(path);
+    transition valid {
+        false -> ReadResult { ok: false, length: 0u64 },
+        true -> blocks? open_and_read(path, dst)
+    }
+}
+
+machine open_and_read(
+    path: @[u8],
+    dst: @mutable [u8]
+) -> ReadResult
+    requires |byte_observation|::no_nul(path)
+    ensures !result.ok || result.length <= dst.length
+    blocks?
+    terminates?
+    reaches |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    let typed_path: @[u8] in |filesystem_host|::Path = path as + |filesystem_host|::Path;
+    let outcome: ReadResult = match blocks? |filesystem|::Filesystem::open(typed_path) {
+        |filesystem|::OpenResult::Error { kind as _ } -> ReadResult { ok: false, length: 0u64 },
+        |filesystem|::OpenResult::Ok { file } -> blocks? drain_into(file, dst, 0u64)
+    };
+    outcome
+}
+
+machine drain_into(
+    handle: |filesystem|::File,
+    dst: @mutable [u8],
+    offset: u64
+) -> ReadResult
+    requires offset <= dst.length
+    ensures !result.ok || result.length <= dst.length
+    blocks?
+    terminates?
+    reaches |filesystem_authority|::FilesystemContentRead
+{
+    transition offset == dst.length {
+        true -> blocks? confirm_eof(handle, offset),
+        false -> blocks? drain_chunk(handle, dst, offset)
+    }
+}
+
+machine confirm_eof(
+    handle: |filesystem|::File,
+    total: u64
+) -> ReadResult
+    ensures !result.ok || result.length == total
+    blocks?
+    terminates?
+    reaches |filesystem_authority|::FilesystemContentRead
+{
+    mutable probe: [u8; 1];
+    let outcome: ReadResult = match blocks? |filesystem|::Filesystem::read(handle, @mutable probe[..], 1u64) {
+        |filesystem|::IoResult::Error { kind } ->
+            match kind {
+                |filesystem|::ErrorKind::Interrupted -> blocks? confirm_eof(handle, total),
+                _ -> {
+                    _ = blocks? |filesystem|::Filesystem::close(handle);
+                    ReadResult { ok: false, length: 0u64 }
+                }
+            },
+        |filesystem|::IoResult::Ok { count } -> {
+            _ = blocks? |filesystem|::Filesystem::close(handle);
+            match count == 0u64 {
+                true -> ReadResult { ok: true, length: total },
+                false -> ReadResult { ok: false, length: 0u64 }
+            }
+        }
+    };
+    outcome
+}
+
+machine drain_chunk(
+    handle: |filesystem|::File,
+    dst: @mutable [u8],
+    offset: u64
+) -> ReadResult
+    requires offset < dst.length
+    ensures !result.ok || result.length <= dst.length
+    blocks?
+    terminates?
+    reaches |filesystem_authority|::FilesystemContentRead
+{
+    let avail: u64 = dst.length - offset;
+    let take: u64 = match avail <= 4096u64 {
+        true -> avail,
+        false -> 4096u64
+    };
+    let end_pos: u64 = offset + take;
+    let outcome: ReadResult = match blocks? |filesystem|::Filesystem::read(handle, @mutable dst[offset..end_pos], take) {
+        |filesystem|::IoResult::Error { kind } ->
+            match kind {
+                |filesystem|::ErrorKind::Interrupted -> blocks? drain_into(handle, dst, offset),
+                _ -> {
+                    _ = blocks? |filesystem|::Filesystem::close(handle);
+                    ReadResult { ok: false, length: 0u64 }
+                }
+            },
+        |filesystem|::IoResult::Ok { count } ->
+            match count == 0u64 {
+                true -> {
+                    _ = blocks? |filesystem|::Filesystem::close(handle);
+                    ReadResult { ok: true, length: offset }
+                },
+                false ->
+                    match count <= take {
+                        true -> blocks? drain_into(handle, dst, offset + count),
+                        false -> {
+                            _ = blocks? |filesystem|::Filesystem::close(handle);
+                            ReadResult { ok: false, length: 0u64 }
+                        }
+                    }
+            }
+    };
+    outcome
+}
+
+machine report_x86_missing(
+    label: @[u8]
+) -> X86SymbolResult
+    reaches |process|::StandardOutput
+{
+    |console|::Console::write("  FAIL: x86_64 symbol missing: ");
+    |console|::Console::write_line(label);
+    X86SymbolResult {
+        ok: false,
+        count: 0u64,
+        jcc: 0u64,
+        sib: 0u64,
+        memcpy_loops: 0u64
+    }
+}
+
+machine check_symbol_x86(
+    x_tsv: @[u8],
+    x_text: @[u8],
+    label: @[u8],
+    max_jcc: u64,
+    forbid_reg_mem: bool8,
+    occ: u64,
+    last_jcc: u64,
+    last_sib: u64,
+    last_mc: u64
+) -> X86SymbolResult
+    terminates?
+    reaches |process|::StandardOutput
+{
+    let span: |symbols|::SymbolSpan = |symbols|::find_symbol_nth(x_tsv, label, occ);
+    transition {
+        !span.found && occ == 0u64 -> report_x86_missing(label),
+        !span.found -> X86SymbolResult {
+                ok: true,
+                count: occ,
+                jcc: last_jcc,
+                sib: last_sib,
+                memcpy_loops: last_mc
+            },
+        _ -> check_symbol_x86_span(x_tsv, x_text, label, max_jcc, forbid_reg_mem, occ, span)
+    }
+}
+
+machine check_symbol_x86_span(
+    x_tsv: @[u8],
+    x_text: @[u8],
+    label: @[u8],
+    max_jcc: u64,
+    forbid_reg_mem: bool8,
+    occ: u64,
+    span: |symbols|::SymbolSpan
+) -> X86SymbolResult
+    terminates?
+    reaches |process|::StandardOutput
+{
+    let in_bounds: bool8 = span.text_offset <= 1048576u64 && span.byte_count <= 1048576u64 && span.text_offset + span.byte_count <= x_text.length;
+    transition !in_bounds {
+        true -> report_x86_oob(label),
+        false -> check_symbol_x86_audit(x_tsv, x_text, label, max_jcc, forbid_reg_mem, occ, span)
+    }
+}
+
+machine report_x86_oob(
+    label: @[u8]
+) -> X86SymbolResult
+    reaches |process|::StandardOutput
+{
+    |console|::Console::write("  FAIL: x86_64 symbol out of range: ");
+    |console|::Console::write_line(label);
+    X86SymbolResult {
+        ok: false,
+        count: 0u64,
+        jcc: 0u64,
+        sib: 0u64,
+        memcpy_loops: 0u64
+    }
+}
+
+machine check_symbol_x86_audit(
+    x_tsv: @[u8],
+    x_text: @[u8],
+    label: @[u8],
+    max_jcc: u64,
+    forbid_reg_mem: bool8,
+    occ: u64,
+    span: |symbols|::SymbolSpan
+) -> X86SymbolResult
+    requires span.text_offset <= 1048576u64 && span.byte_count <= 1048576u64 && span.text_offset + span.byte_count <= x_text.length
+    terminates?
+    reaches |process|::StandardOutput
+{
+    let end_pos: u64 = span.text_offset + span.byte_count;
+    let res: |x86_64|::X86Audit = |x86_64|::audit_bytes(@x_text[span.text_offset..end_pos]);
+    let passed: bool8 = res.ok && res.divs == 0u64 && res.jccs <= max_jcc && (!forbid_reg_mem || res.sib_mem == 0u64) && occ < 1000000u64;
+    transition passed {
+        false -> report_x86_fail(label, max_jcc, res),
+        true -> check_symbol_x86(x_tsv, x_text, label, max_jcc, forbid_reg_mem, occ + 1u64, res.jccs, res.sib_mem, res.memcpy_loops)
+    }
+}
+
+machine report_x86_fail(
+    label: @[u8],
+    max_jcc: u64,
+    res: |x86_64|::X86Audit
+) -> X86SymbolResult
+    reaches |process|::StandardOutput
+{
+    |console|::Console::write("  FAIL: x86_64 ");
+    |console|::Console::write(label);
+    |console|::Console::write(" ok=");
+    let ok_u64: u64 = match res.ok {
+        true -> 1u64,
+        false -> 0u64
+    };
+    write_u64(ok_u64);
+    |console|::Console::write(" div=");
+    write_u64(res.divs);
+    |console|::Console::write(" jcc=");
+    write_u64(res.jccs);
+    |console|::Console::write("/");
+    write_u64(max_jcc);
+    |console|::Console::write(" sib=");
+    write_u64(res.sib_mem);
+    |console|::Console::write(" bad_off=");
+    write_u64(res.bad_offset);
+    |console|::Console::write_line("");
+    X86SymbolResult {
+        ok: false,
+        count: 0u64,
+        jcc: res.jccs,
+        sib: res.sib_mem,
+        memcpy_loops: res.memcpy_loops
+    }
+}
+
+machine report_arm64_missing(
+    label: @[u8]
+) -> ArmSymbolResult
+    reaches |process|::StandardOutput
+{
+    |console|::Console::write("  FAIL: arm64 symbol missing: ");
+    |console|::Console::write_line(label);
+    ArmSymbolResult { ok: false, br: 0u64, reg_mem: 0u64 }
+}
+
+machine check_symbol_arm64(
+    a_tsv: @[u8],
+    a_text: @[u8],
+    label: @[u8],
+    max_br: u64,
+    forbid_reg_mem: bool8,
+    occ: u64,
+    last_br: u64,
+    last_rm: u64
+) -> ArmSymbolResult
+    terminates?
+    reaches |process|::StandardOutput
+{
+    let span: |symbols|::SymbolSpan = |symbols|::find_symbol_nth(a_tsv, label, occ);
+    transition {
+        !span.found && occ == 0u64 -> report_arm64_missing(label),
+        !span.found -> ArmSymbolResult { ok: true, br: last_br, reg_mem: last_rm },
+        _ -> check_symbol_arm64_span(a_tsv, a_text, label, max_br, forbid_reg_mem, occ, span)
+    }
+}
+
+machine report_arm64_oob(
+    label: @[u8]
+) -> ArmSymbolResult
+    reaches |process|::StandardOutput
+{
+    |console|::Console::write("  FAIL: arm64 symbol out of range: ");
+    |console|::Console::write_line(label);
+    ArmSymbolResult { ok: false, br: 0u64, reg_mem: 0u64 }
+}
+
+machine check_symbol_arm64_span(
+    a_tsv: @[u8],
+    a_text: @[u8],
+    label: @[u8],
+    max_br: u64,
+    forbid_reg_mem: bool8,
+    occ: u64,
+    span: |symbols|::SymbolSpan
+) -> ArmSymbolResult
+    terminates?
+    reaches |process|::StandardOutput
+{
+    let in_bounds: bool8 = span.text_offset <= 1048576u64 && span.byte_count <= 1048576u64 && span.text_offset + span.byte_count <= a_text.length;
+    transition !in_bounds {
+        true -> report_arm64_oob(label),
+        false -> check_symbol_arm64_audit(a_tsv, a_text, label, max_br, forbid_reg_mem, occ, span)
+    }
+}
+
+machine check_symbol_arm64_audit(
+    a_tsv: @[u8],
+    a_text: @[u8],
+    label: @[u8],
+    max_br: u64,
+    forbid_reg_mem: bool8,
+    occ: u64,
+    span: |symbols|::SymbolSpan
+) -> ArmSymbolResult
+    requires span.text_offset <= 1048576u64 && span.byte_count <= 1048576u64 && span.text_offset + span.byte_count <= a_text.length
+    terminates?
+    reaches |process|::StandardOutput
+{
+    let end_pos: u64 = span.text_offset + span.byte_count;
+    let res: |arm64|::Arm64Audit = |arm64|::audit_bytes(@a_text[span.text_offset..end_pos]);
+    let passed: bool8 = res.ok && res.divs == 0u64 && res.cond_branches <= max_br && (!forbid_reg_mem || res.reg_mem == 0u64) && occ < 1000000u64;
+    transition passed {
+        false -> report_arm64_fail(label, max_br, res),
+        true -> check_symbol_arm64(a_tsv, a_text, label, max_br, forbid_reg_mem, occ + 1u64, res.cond_branches, res.reg_mem)
+    }
+}
+
+machine report_arm64_fail(
+    label: @[u8],
+    max_br: u64,
+    res: |arm64|::Arm64Audit
+) -> ArmSymbolResult
+    reaches |process|::StandardOutput
+{
+    |console|::Console::write("  FAIL: arm64 ");
+    |console|::Console::write(label);
+    |console|::Console::write(" ok=");
+    let ok_u64: u64 = match res.ok {
+        true -> 1u64,
+        false -> 0u64
+    };
+    write_u64(ok_u64);
+    |console|::Console::write(" div=");
+    write_u64(res.divs);
+    |console|::Console::write(" br=");
+    write_u64(res.cond_branches);
+    |console|::Console::write("/");
+    write_u64(max_br);
+    |console|::Console::write(" regmem=");
+    write_u64(res.reg_mem);
+    |console|::Console::write_line("");
+    ArmSymbolResult { ok: false, br: res.cond_branches, reg_mem: res.reg_mem }
+}
+
+machine check_policy_entry(
+    x_tsv: @[u8],
+    x_text: @[u8],
+    a_tsv: @[u8],
+    a_text: @[u8],
+    label: @[u8],
+    max_x86_jcc: u64,
+    max_arm64_br: u64,
+    forbid_reg_mem: bool8,
+    acc: SuiteSummary
+) -> SuiteSummary
+    terminates?
+    reaches |process|::StandardOutput
+{
+    let xr: X86SymbolResult = check_symbol_x86(x_tsv, x_text, label, max_x86_jcc, forbid_reg_mem, 0u64, 0u64, 0u64, 0u64);
+    let ar: ArmSymbolResult = check_symbol_arm64(a_tsv, a_text, label, max_arm64_br, forbid_reg_mem, 0u64, 0u64, 0u64);
+    let ok: bool8 = xr.ok && ar.ok;
+    match ok {
+        true -> {
+            |console|::Console::write("  PASS ");
+            |console|::Console::write(label);
+            |console|::Console::write(" x86(div=0 jcc=");
+            write_u64(xr.jcc);
+            |console|::Console::write("/");
+            write_u64(max_x86_jcc);
+            |console|::Console::write(" sib=");
+            write_u64(xr.sib);
+            |console|::Console::write(" memcpy=");
+            write_u64(xr.memcpy_loops);
+            |console|::Console::write(") arm64(div=0 br=");
+            write_u64(ar.br);
+            |console|::Console::write("/");
+            write_u64(max_arm64_br);
+            |console|::Console::write(" regmem=");
+            write_u64(ar.reg_mem);
+            |console|::Console::write_line(")");
+        },
+        false -> {}
+    };
+    let next_count: u64 = match acc.checked_symbols <= 1000000u64 {
+        true -> acc.checked_symbols + 1u64,
+        false -> acc.checked_symbols
+    };
+    SuiteSummary { ok: acc.ok && ok, checked_symbols: next_count }
+}
+
+machine report_read_fail(
+    path: @[u8]
+) -> SuiteSummary
+    reaches |process|::StandardOutput
+{
+    |console|::Console::write("  FAIL: could not read ");
+    |console|::Console::write_line(path);
+    SuiteSummary { ok: false, checked_symbols: 0u64 }
+}
+
+machine audit_suite_files(
+    suite_id: u64,
+    x_tsv_path: @[u8],
+    x_bin_path: @[u8],
+    a_tsv_path: @[u8],
+    a_bin_path: @[u8],
+    x_tsv_buf: @mutable [u8],
+    x_bin_buf: @mutable [u8],
+    a_tsv_buf: @mutable [u8],
+    a_bin_buf: @mutable [u8]
+) -> SuiteSummary
+    blocks?
+    terminates?
+    reaches |process|::StandardOutput + |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    let r1: ReadResult = blocks? read_whole_file(x_tsv_path, x_tsv_buf);
+    let r2: ReadResult = match r1.ok {
+        true -> blocks? read_whole_file(x_bin_path, x_bin_buf),
+        false -> ReadResult { ok: false, length: 0u64 }
+    };
+    let r3: ReadResult = match r2.ok {
+        true -> blocks? read_whole_file(a_tsv_path, a_tsv_buf),
+        false -> ReadResult { ok: false, length: 0u64 }
+    };
+    let r4: ReadResult = match r3.ok {
+        true -> blocks? read_whole_file(a_bin_path, a_bin_buf),
+        false -> ReadResult { ok: false, length: 0u64 }
+    };
+    transition {
+        !r1.ok -> report_read_fail(x_tsv_path),
+        !r2.ok -> report_read_fail(x_bin_path),
+        !r3.ok -> report_read_fail(a_tsv_path),
+        !r4.ok -> report_read_fail(a_bin_path),
+        _ -> audit_loaded_suite(suite_id, @x_tsv_buf[0u64..r1.length], @x_bin_buf[0u64..r2.length], @a_tsv_buf[0u64..r3.length], @a_bin_buf[0u64..r4.length])
+    }
+}
+
+machine report_elf_fail(
+) -> SuiteSummary
+    reaches |process|::StandardOutput
+{
+    |console|::Console::write_line("  FAIL: ELF64 header or .text bounds validation failed");
+    SuiteSummary { ok: false, checked_symbols: 0u64 }
+}
+
+machine audit_loaded_suite(
+    suite_id: u64,
+    x_tsv: @[u8],
+    x_bin: @[u8],
+    a_tsv: @[u8],
+    a_bin: @[u8]
+) -> SuiteSummary
+    terminates?
+    reaches |process|::StandardOutput
+{
+    let x_ext: |symbols|::TextExtentResult = |symbols|::total_text_bytes(x_tsv);
+    let a_ext: |symbols|::TextExtentResult = |symbols|::total_text_bytes(a_tsv);
+    let x_elf: |elf64|::ElfTextInfo = match x_ext.ok {
+        true -> |elf64|::validate_text_region(x_bin, x_ext.max_end),
+        false -> |elf64|::ElfTextInfo { ok: false, machine_type: 0u16, text_end: 0u64 }
+    };
+    let a_elf: |elf64|::ElfTextInfo = match a_ext.ok {
+        true -> |elf64|::validate_text_region(a_bin, a_ext.max_end),
+        false -> |elf64|::ElfTextInfo { ok: false, machine_type: 0u16, text_end: 0u64 }
+    };
+    let elf_ok: bool8 = x_elf.ok && a_elf.ok && x_elf.machine_type == |elf64|::ELF_MACHINE_X86_64 && a_elf.machine_type == |elf64|::ELF_MACHINE_AARCH64
+        && x_elf.text_end >= |elf64|::OMEGA_TEXT_FILE_OFFSET && x_elf.text_end <= x_bin.length && a_elf.text_end >= |elf64|::OMEGA_TEXT_FILE_OFFSET
+        && a_elf.text_end <= a_bin.length;
+    transition !elf_ok {
+        true -> report_elf_fail(),
+        false ->
+            audit_whole_text(
+                suite_id,
+                x_tsv,
+                @x_bin[|elf64|::OMEGA_TEXT_FILE_OFFSET..x_elf.text_end],
+                a_tsv,
+                @a_bin[|elf64|::OMEGA_TEXT_FILE_OFFSET..a_elf.text_end]
+            )
+    }
+}
+
+machine report_whole_fail(
+    x_whole: |x86_64|::X86Audit,
+    a_whole: |arm64|::Arm64Audit
+) -> SuiteSummary
+    reaches |process|::StandardOutput
+{
+    |console|::Console::write("  FAIL: whole-binary gate failed: x86(ok=");
+    let xok: u64 = match x_whole.ok {
+        true -> 1u64,
+        false -> 0u64
+    };
+    write_u64(xok);
+    |console|::Console::write(" div=");
+    write_u64(x_whole.divs);
+    |console|::Console::write(" bad_off=");
+    write_u64(x_whole.bad_offset);
+    |console|::Console::write(") arm64(ok=");
+    let aok: u64 = match a_whole.ok {
+        true -> 1u64,
+        false -> 0u64
+    };
+    write_u64(aok);
+    |console|::Console::write(" div=");
+    write_u64(a_whole.divs);
+    |console|::Console::write_line(")");
+    SuiteSummary { ok: false, checked_symbols: 0u64 }
+}
+
+machine audit_whole_text(
+    suite_id: u64,
+    x_tsv: @[u8],
+    x_text: @[u8],
+    a_tsv: @[u8],
+    a_text: @[u8]
+) -> SuiteSummary
+    terminates?
+    reaches |process|::StandardOutput
+{
+    let x_whole: |x86_64|::X86Audit = |x86_64|::audit_bytes(x_text);
+    let a_whole: |arm64|::Arm64Audit = |arm64|::audit_bytes(a_text);
+    let whole_ok: bool8 = x_whole.ok && x_whole.divs == 0u64 && a_whole.ok && a_whole.divs == 0u64;
+    transition whole_ok {
+        false -> report_whole_fail(x_whole, a_whole),
+        true -> audit_suite_policies(suite_id, x_tsv, x_text, a_tsv, a_text)
+    }
+}
+
+machine audit_suite_policies(
+    suite_id: u64,
+    x_tsv: @[u8],
+    x_text: @[u8],
+    a_tsv: @[u8],
+    a_text: @[u8]
+) -> SuiteSummary
+    terminates?
+    reaches |process|::StandardOutput
+{
+    transition suite_id {
+        0u64 -> audit_comparison(x_tsv, x_text, a_tsv, a_text),
+        1u64 -> audit_native_aead(x_tsv, x_text, a_tsv, a_text),
+        2u64 -> audit_curve25519(x_tsv, x_text, a_tsv, a_text),
+        _ -> audit_pq(x_tsv, x_text, a_tsv, a_text)
+    }
+}
+
+machine audit_comparison(
+    x_tsv: @[u8],
+    x_text: @[u8],
+    a_tsv: @[u8],
+    a_text: @[u8]
+) -> SuiteSummary
+    terminates?
+    reaches |process|::StandardOutput
+{
+    let s0: SuiteSummary = SuiteSummary { ok: true, checked_symbols: 0u64 };
+    let s1: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "comparison.omg::equal32", 0u64, 0u64, false, s0);
+    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "comparison.omg::equal64", 0u64, 0u64, false, s1)
+}
+
+machine audit_native_aead(
+    x_tsv: @[u8],
+    x_text: @[u8],
+    a_tsv: @[u8],
+    a_text: @[u8]
+) -> SuiteSummary
+    terminates?
+    reaches |process|::StandardOutput
+{
+    let s0: SuiteSummary = SuiteSummary { ok: true, checked_symbols: 0u64 };
+    let s1: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20.omg::block", 0u64, 0u64, true, s0);
+    let s2: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20.omg::run_double_rounds", 1u64, 1u64, true, s1);
+    let s3: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20.omg::xor_bytes", 1u64, 2u64, false, s2);
+    let s4: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_simd.omg::block_simd", 0u64, 0u64, true, s3);
+    let s5: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/poly1305.omg::absorb_block", 0u64, 0u64, true, s4);
+    let s6: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/poly1305.omg::finalize", 0u64, 0u64, true, s5);
+    let s7: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/session.omg::erase_key", 1u64, 2u64, false, s6);
+    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_poly1305.omg::clear_array", 1u64, 2u64, false, s7)
+}
+
+machine audit_curve25519(
+    x_tsv: @[u8],
+    x_text: @[u8],
+    a_tsv: @[u8],
+    a_text: @[u8]
+) -> SuiteSummary
+    terminates?
+    reaches |process|::StandardOutput
+{
+    let s0: SuiteSummary = SuiteSummary { ok: true, checked_symbols: 0u64 };
+    let s1: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/field.omg::sub", 0u64, 0u64, true, s0);
+    let s2: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/field.omg::mul", 0u64, 0u64, true, s1);
+    let s3: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/field.omg::canonicalize_witnessed", 0u64, 0u64, true, s2);
+    let s4: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/field.omg::canonicalize", 0u64, 0u64, true, s3);
+    let s5: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/field.omg::to_bytes", 0u64, 0u64, true, s4);
+    let s6: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/scalar.omg::shift_add_bit_mod_l", 0u64, 0u64, true, s5);
+    let s7: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/scalar.omg::add_raw_mod_l", 0u64, 0u64, true, s6);
+    let s8: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/scalar.omg::reduce64_to_bytes", 1u64, 1u64, false, s7);
+    let s9: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/scalar.omg::muladd_bytes", 3u64, 3u64, false, s8);
+    let s10: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/x25519.omg::ladder_step", 0u64, 0u64, true, s9);
+    let s11: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/x25519.omg::erase_key", 1u64, 2u64, false, s10);
+    let s12: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::point_add", 0u64, 0u64, true, s11);
+    let s13: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::sha512_two", 0u64, 0u64, true, s12);
+    let s14: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::sha512_three", 0u64, 0u64, true, s13);
+    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::erase_seed", 1u64, 2u64, false, s14)
+}
+
+machine audit_pq(
+    x_tsv: @[u8],
+    x_text: @[u8],
+    a_tsv: @[u8],
+    a_text: @[u8]
+) -> SuiteSummary
+    terminates?
+    reaches |process|::StandardOutput
+{
+    let s0: SuiteSummary = SuiteSummary { ok: true, checked_symbols: 0u64 };
+    let s1: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_kem768.omg::poly_add", 1u64, 2u64, false, s0);
+    let s2: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_kem768.omg::cbd_loop", 1u64, 2u64, false, s1);
+    let s3: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_kem768.omg::encode_poly_12", 1u64, 2u64, false, s2);
+    let s4: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_kem768.omg::diff_loop", 1u64, 2u64, false, s3);
+    let s5: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_kem768.omg::clear_loop", 1u64, 2u64, false, s4);
+    let s6: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_kem768.omg::decapsulate_raw", 4u64, 4u64, false, s5);
+    let s7: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::loop_add", 1u64, 2u64, false, s6);
+    let s8: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::poly_norm_lt", 1u64, 2u64, false, s7);
+    let s9: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::check_lowbits_norm", 1u64, 2u64, false, s8);
+    let s10: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::pack_eta_poly", 1u64, 2u64, false, s9);
+    let s11: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::unpack_eta_poly", 1u64, 2u64, false, s10);
+    let s12: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::pack_gamma1_poly", 1u64, 2u64, false, s11);
+    let s13: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::unpack_gamma1_poly", 1u64, 2u64, false, s12);
+    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::clear_loop", 1u64, 2u64, false, s13)
+}
+
+machine fail_with(
+    message: @[u8]
+)
+    terminates?
+    reaches |process|::StandardOutput + |exit|::ProcessExit
+{
+    |console|::Console::write_line(message);
+    |exit|::ProcessExit::exit_process(1)
+}
+
+machine report_passed(
+    total: u64
+)
+    reaches |process|::StandardOutput
+{
+    |console|::Console::write("constant-time disassembly gate passed: ");
+    write_u64(total);
+    |console|::Console::write_line(" secret routines (x86-64 + ARM64, 0 div/idiv/udiv/sdiv across all 8 binaries)");
+}
+
+public machine main()
+    blocks?
+    terminates?
+    reaches |process|::StandardOutput + |exit|::ProcessExit + |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    let self_ok: bool8 = |x86_64|::self_test() && |arm64|::self_test();
+    transition !self_ok {
+        true -> fail_with("constant-time verifier self-test failed"),
+        false -> blocks? run_all_suites()
+    }
+}
+
+machine run_all_suites()
+    blocks?
+    terminates?
+    reaches |process|::StandardOutput + |exit|::ProcessExit + |filesystem_authority|::FilesystemContentRead + |filesystem_authority|::FilesystemContentWrite + |filesystem_authority|::FilesystemMetadataMutation + |filesystem_authority|::FilesystemNamespaceMutation
+{
+    |console|::Console::write_line("constant-time verifier self-test: passed");
+    mutable x_tsv_buf: [u8; 131072];
+    mutable x_bin_buf: [u8; 1048576];
+    mutable a_tsv_buf: [u8; 131072];
+    mutable a_bin_buf: [u8; 1048576];
+    let c0: SuiteSummary = blocks? audit_suite_files(
+        0u64,
+        "build/comparison/omega-symbols.tsv",
+        "build/comparison/comparison",
+        "build/arm64/comparison/omega-symbols.tsv",
+        "build/arm64/comparison/comparison",
+        @mutable x_tsv_buf[..],
+        @mutable x_bin_buf[..],
+        @mutable a_tsv_buf[..],
+        @mutable a_bin_buf[..]
+    );
+    let c1: SuiteSummary = blocks? audit_suite_files(
+        1u64,
+        "build/native_aead/omega-symbols.tsv",
+        "build/native_aead/native_aead",
+        "build/arm64/native_aead/omega-symbols.tsv",
+        "build/arm64/native_aead/native_aead",
+        @mutable x_tsv_buf[..],
+        @mutable x_bin_buf[..],
+        @mutable a_tsv_buf[..],
+        @mutable a_bin_buf[..]
+    );
+    let c2: SuiteSummary = blocks? audit_suite_files(
+        2u64,
+        "build/curve25519/omega-symbols.tsv",
+        "build/curve25519/curve25519",
+        "build/arm64/curve25519/omega-symbols.tsv",
+        "build/arm64/curve25519/curve25519",
+        @mutable x_tsv_buf[..],
+        @mutable x_bin_buf[..],
+        @mutable a_tsv_buf[..],
+        @mutable a_bin_buf[..]
+    );
+    let c3: SuiteSummary = blocks? audit_suite_files(
+        3u64,
+        "build/pq/omega-symbols.tsv",
+        "build/pq/pq",
+        "build/arm64/pq/omega-symbols.tsv",
+        "build/arm64/pq/pq",
+        @mutable x_tsv_buf[..],
+        @mutable x_bin_buf[..],
+        @mutable a_tsv_buf[..],
+        @mutable a_bin_buf[..]
+    );
+    let all_ok: bool8 = c0.ok && c1.ok && c2.ok && c3.ok;
+    let total: u64 = match c0.checked_symbols <= 1000u64 && c1.checked_symbols <= 1000u64 && c2.checked_symbols <= 1000u64 && c3.checked_symbols <= 1000u64 {
+        true -> c0.checked_symbols + c1.checked_symbols + c2.checked_symbols + c3.checked_symbols,
+        false -> 0u64
+    };
+    transition all_ok && total == 39u64 {
+        false -> fail_with("CONSTANT-TIME GATE FAILED"),
+        true -> report_passed(total)
+    }
+}

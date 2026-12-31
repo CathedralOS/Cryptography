@@ -1,0 +1,367 @@
+// Pure-Omega (`reaches none`) parser for `omega-symbols-v1` TSV manifests.
+// Computes the maximum `.text` end offset across all symbols and looks up
+// `(text_offset, byte_count)` ranges by `path(...)` label.
+
+use {omega}/language/core/collections/slice.omg;
+
+public data SymbolSpan [copy] {
+    found: bool8;
+    text_offset: u64;
+    byte_count: u64;
+}
+
+public data ParseU64Result [copy] {
+    ok: bool8;
+    value: u64;
+}
+
+public data TextExtentResult [copy] {
+    ok: bool8;
+    max_end: u64;
+}
+
+machine find_byte(
+    bytes: @[u8],
+    start: u64,
+    needle: u8
+) -> u64
+    requires start <= bytes.length
+    ensures result >= start && result <= bytes.length
+    terminates by bytes.length - start
+    reaches none
+{
+    transition start == bytes.length {
+        true -> bytes.length,
+        false -> find_byte_step(bytes, start, needle)
+    }
+}
+
+machine find_byte_step(
+    bytes: @[u8],
+    start: u64,
+    needle: u8
+) -> u64
+    requires start < bytes.length
+    ensures result >= start && result <= bytes.length
+    terminates by bytes.length - start
+    reaches none
+{
+    transition bytes[start] == needle {
+        true -> start,
+        false -> find_byte(bytes, start + 1u64, needle)
+    }
+}
+
+machine parse_u64_dec(
+    bytes: @[u8],
+    cursor: u64,
+    end: u64,
+    acc: u64
+) -> ParseU64Result
+    requires cursor <= end && end <= bytes.length
+    terminates by end - cursor
+    reaches none
+{
+    transition cursor == end {
+        true -> ParseU64Result { ok: true, value: acc },
+        false -> parse_u64_step(bytes, cursor, end, acc)
+    }
+}
+
+machine parse_u64_step(
+    bytes: @[u8],
+    cursor: u64,
+    end: u64,
+    acc: u64
+) -> ParseU64Result
+    requires cursor < end && end <= bytes.length
+    terminates by end - cursor
+    reaches none
+{
+    let byte: u8 = bytes[cursor];
+    let is_digit: bool8 = byte >= 48u8 && byte <= 57u8;
+    let digit: u64 = match is_digit {
+        true -> (byte - 48u8) as u64,
+        false -> 0u64
+    };
+    let fits: bool8 = is_digit && (acc < 1844674407370955161u64 || (acc == 1844674407370955161u64 && digit <= 5u64));
+    let next_acc: u64 = match fits {
+        true -> acc * 10u64 + digit,
+        false -> 0u64
+    };
+    transition fits {
+        false -> ParseU64Result { ok: false, value: 0u64 },
+        true -> parse_u64_dec(bytes, cursor + 1u64, end, next_acc)
+    }
+}
+
+machine parse_decimal_slice(
+    bytes: @[u8],
+    start: u64,
+    end: u64
+) -> ParseU64Result
+    requires start <= end && end <= bytes.length
+    reaches none
+{
+    transition start == end {
+        true -> ParseU64Result { ok: false, value: 0u64 },
+        false -> parse_u64_dec(bytes, start, end, 0u64)
+    }
+}
+
+machine check_header_and_skip(
+    tsv: @[u8]
+) -> u64
+    ensures result <= tsv.length
+    reaches none
+{
+    let line1_end: u64 = find_byte(tsv, 0u64, 10u8);
+    let header_ok: bool8 = |slice|::bytes_equal(@tsv[0u64..line1_end], "omega-symbols-v1");
+    let next_start: u64 = match header_ok && line1_end < tsv.length {
+        true -> {
+            let line2_start: u64 = line1_end + 1u64;
+            let line2_end: u64 = find_byte(tsv, line2_start, 10u8);
+            match line2_end < tsv.length {
+                true -> line2_end + 1u64,
+                false -> tsv.length
+            }
+        },
+        false -> tsv.length
+    };
+    next_start
+}
+
+// Parse one row's 3rd column (`text_offset`), 4th column (`byte_count`), and
+// check whether the 6th column (`declaration`) contains `path(<target>)`.
+data RowInfo [copy] {
+    valid: bool8;
+    text_offset: u64;
+    byte_count: u64;
+    decl_start: u64;
+    decl_end: u64;
+}
+
+machine parse_row(
+    tsv: @[u8],
+    line_start: u64,
+    line_end: u64
+) -> RowInfo
+    requires line_start <= line_end && line_end <= tsv.length
+    ensures result.decl_start <= result.decl_end && result.decl_end <= tsv.length
+    reaches none
+{
+    let row: @[u8] = @tsv[line_start..line_end];
+    let t1: u64 = find_byte(row, 0u64, 9u8);
+    let t2: u64 = match t1 < row.length {
+        true -> find_byte(row, t1 + 1u64, 9u8),
+        false -> row.length
+    };
+    let t3: u64 = match t2 < row.length {
+        true -> find_byte(row, t2 + 1u64, 9u8),
+        false -> row.length
+    };
+    let t4: u64 = match t3 < row.length {
+        true -> find_byte(row, t3 + 1u64, 9u8),
+        false -> row.length
+    };
+    let t5: u64 = match t4 < row.length {
+        true -> find_byte(row, t4 + 1u64, 9u8),
+        false -> row.length
+    };
+    let has_cols: bool8 = t1 < t2 && t2 < t3 && t3 < t4 && t4 < t5 && t5 < row.length;
+    let info: RowInfo = match has_cols {
+        false -> RowInfo {
+                valid: false,
+                text_offset: 0u64,
+                byte_count: 0u64,
+                decl_start: 0u64,
+                decl_end: 0u64
+            },
+        true -> {
+            let off_res: ParseU64Result = parse_decimal_slice(row, t2 + 1u64, t3);
+            let sz_res: ParseU64Result = parse_decimal_slice(row, t3 + 1u64, t4);
+            let decl_start: u64 = line_start + t5 + 1u64;
+            match off_res.ok && sz_res.ok && decl_start <= line_end {
+                true -> RowInfo {
+                        valid: true,
+                        text_offset: off_res.value,
+                        byte_count: sz_res.value,
+                        decl_start: decl_start,
+                        decl_end: line_end
+                    },
+                false -> RowInfo {
+                        valid: false,
+                        text_offset: 0u64,
+                        byte_count: 0u64,
+                        decl_start: 0u64,
+                        decl_end: 0u64
+                    }
+            }
+        }
+    };
+    info
+}
+
+machine scan_max_end(
+    tsv: @[u8],
+    cursor: u64,
+    max_end: u64,
+    saw_row: bool8
+) -> TextExtentResult
+    requires cursor <= tsv.length
+    terminates by tsv.length - cursor
+    reaches none
+{
+    transition cursor == tsv.length {
+        true -> TextExtentResult { ok: saw_row, max_end: max_end },
+        false -> scan_max_end_step(tsv, cursor, max_end, saw_row)
+    }
+}
+
+machine scan_max_end_step(
+    tsv: @[u8],
+    cursor: u64,
+    max_end: u64,
+    saw_row: bool8
+) -> TextExtentResult
+    requires cursor < tsv.length
+    terminates by tsv.length - cursor
+    reaches none
+{
+    let line_end: u64 = find_byte(tsv, cursor, 10u8);
+    let next_cursor: u64 = match line_end < tsv.length {
+        true -> line_end + 1u64,
+        false -> tsv.length
+    };
+    let row: RowInfo = parse_row(tsv, cursor, line_end);
+    let next_max: u64 = match row.valid && row.text_offset <= 1000000000u64 && row.byte_count <= 1000000000u64 {
+        true -> {
+            let end_pos: u64 = row.text_offset + row.byte_count;
+            match end_pos > max_end {
+                true -> end_pos,
+                false -> max_end
+            }
+        },
+        false -> max_end
+    };
+    let next_saw: bool8 = saw_row || row.valid;
+    scan_max_end(tsv, next_cursor, next_max, next_saw)
+}
+
+public machine total_text_bytes(
+    tsv: @[u8]
+) -> TextExtentResult
+    reaches none
+{
+    let start: u64 = check_header_and_skip(tsv);
+    transition start == tsv.length {
+        true -> TextExtentResult { ok: false, max_end: 0u64 },
+        false -> scan_max_end(tsv, start, 0u64, false)
+    }
+}
+
+// Check whether `decl` contains `path(<target>)`.
+machine decl_has_path(
+    decl: @[u8],
+    target: @[u8],
+    pos: u64
+) -> bool8
+    requires pos <= decl.length
+    terminates by decl.length - pos
+    reaches none
+{
+    let can_fit: bool8 = match target.length <= 1000000u64 {
+        true -> decl.length - pos >= target.length + 6u64,
+        false -> false
+    };
+    transition !can_fit {
+        true -> false,
+        false -> decl_has_path_step(decl, target, pos)
+    }
+}
+
+machine decl_has_path_step(
+    decl: @[u8],
+    target: @[u8],
+    pos: u64
+) -> bool8
+    requires pos < decl.length && target.length <= 1000000u64 && decl.length - pos >= target.length + 6u64
+    terminates by decl.length - pos
+    reaches none
+{
+    let prefix_ok: bool8 = decl[pos] == 112u8 && decl[pos + 1u64] == 97u8 && decl[pos + 2u64] == 116u8 && decl[pos + 3u64] == 104u8 && decl[pos + 4u64] == 40u8;
+    let body_start: u64 = pos + 5u64;
+    let body_end: u64 = body_start + target.length;
+    let matched: bool8 = match prefix_ok {
+        true -> |slice|::bytes_equal(@decl[body_start..body_end], target) && decl[body_end] == 41u8,
+        false -> false
+    };
+    transition matched {
+        true -> true,
+        false -> decl_has_path(decl, target, pos + 1u64)
+    }
+}
+
+machine find_nth_loop(
+    tsv: @[u8],
+    cursor: u64,
+    target: @[u8],
+    skip: u64
+) -> SymbolSpan
+    requires cursor <= tsv.length
+    terminates by tsv.length - cursor
+    reaches none
+{
+    transition cursor == tsv.length {
+        true -> SymbolSpan { found: false, text_offset: 0u64, byte_count: 0u64 },
+        false -> find_nth_step(tsv, cursor, target, skip)
+    }
+}
+
+machine find_nth_step(
+    tsv: @[u8],
+    cursor: u64,
+    target: @[u8],
+    skip: u64
+) -> SymbolSpan
+    requires cursor < tsv.length
+    terminates by tsv.length - cursor
+    reaches none
+{
+    let line_end: u64 = find_byte(tsv, cursor, 10u8);
+    let next_cursor: u64 = match line_end < tsv.length {
+        true -> line_end + 1u64,
+        false -> tsv.length
+    };
+    let row: RowInfo = parse_row(tsv, cursor, line_end);
+    let is_match: bool8 = match row.valid {
+        true -> decl_has_path(@tsv[row.decl_start..row.decl_end], target, 0u64),
+        false -> false
+    };
+    let next_skip: u64 = match is_match && skip > 0u64 {
+        true -> skip - 1u64,
+        false -> skip
+    };
+    transition is_match && skip == 0u64 {
+        true -> SymbolSpan {
+                found: true,
+                text_offset: row.text_offset,
+                byte_count: row.byte_count
+            },
+        false -> find_nth_loop(tsv, next_cursor, target, next_skip)
+    }
+}
+
+public machine find_symbol_nth(
+    tsv: @[u8],
+    target_path: @[u8],
+    occurrence: u64
+) -> SymbolSpan
+    reaches none
+{
+    let start: u64 = check_header_and_skip(tsv);
+    transition start == tsv.length {
+        true -> SymbolSpan { found: false, text_offset: 0u64, byte_count: 0u64 },
+        false -> find_nth_loop(tsv, start, target_path, occurrence)
+    }
+}

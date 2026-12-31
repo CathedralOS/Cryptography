@@ -105,7 +105,7 @@ together to compare results.
 | Public names, imports or authority | [Runnable consumers](../examples/) | `make verify-examples` |
 | Domain, lifetime or access policy | [Rejected consumers](../tests/compile_fail/) and a valid use in the matching suite | `make verify-rejections` |
 | Native implementation | [Published vectors](../tests/native/), [executable reference](../tests/reference/) and [provider comparisons](../tests/differential/) | `make verify-native verify-differential` |
-| Secret-touching machine code | [Constant-time disassembly gate](../tools/verify_constant_time.py) across x86-64 and ARM64 | `make verify-constant-time` |
+| Secret-touching machine code | [Pure-Omega constant-time disassembly gate](../tools/constant_time/) across x86-64 and ARM64 | `make verify-constant-time` |
 | Hosted wrapper or ABI | [Real records](../tests/aead/), [null provider](../tests/unavailable/) and [synthetic failures](../tests/faults/) | `make verify-openssl verify-faults` |
 
 Finish with `make qualify`. See the [verification record](verification.md)
