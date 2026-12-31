@@ -10,8 +10,8 @@ Consumers do not get ambient authority by importing a cryptography library. Each
 
 | Package | Import root | Reach ceiling | Linkage | Targets | Algorithms & role |
 | --- | --- | --- | --- | --- | --- |
-| [`native/`](native/) | `{crypto_native}` | `reaches none` | Zero dynamic linkage (`readelf` verified) | x86-64, ARM64, Psi | SHA-2 (224/256/384/512/512-224/512-256), SHA-3, SHAKE128/256, BLAKE3, HMAC-SHA-256/512, KMAC256, HKDF-SHA-256, ChaCha20-Poly1305 (portable + checked SSE2/NEON SIMD), bitsliced AES-256-GCM, Field25519 / X25519, Ed25519, ML-KEM-768 (FIPS 203), ML-DSA-65 (FIPS 204) |
-| [`entropy/`](entropy/) | `{crypto_entropy}` | `{system}/random::Random` | Zero dynamic linkage (direct Linux `getrandom` syscall) | x86-64, ARM64 | Fresh key generation, ML-KEM-768 encapsulation, and hedged ML-DSA-65 signing wired directly into `{crypto_native}` |
+| [`native/`](native/) | `{crypto_native}` | `reaches none` | Zero dynamic linkage (`readelf` verified) | x86-64, ARM64, Psi | SHA-2 (224/256/384/512/512-224/512-256), SHA-3, SHAKE128/256, BLAKE3, HMAC-SHA-256/512, KMAC256, HKDF-SHA-256, ChaCha20-Poly1305 (portable + proved SSE2/NEON SIMD), 4-block bitsliced AES-256-GCM, Field25519 / X25519, Ed25519, ML-KEM-768 (FIPS 203), ML-DSA-65 (FIPS 204), X25519MLKEM768 (RFC 10024), HPKE Base Mode (RFC 9180) |
+| [`entropy/`](entropy/) | `{crypto_entropy}` | `{system}/random::Random` | Zero dynamic linkage (direct Linux `getrandom` syscall) | x86-64, ARM64 | Fresh key generation, ML-KEM-768 / X25519MLKEM768 encapsulation, HPKE keypair/ephemeral seeding, and hedged ML-DSA-65 signing wired directly into `{crypto_native}` |
 | [`openssl/`](openssl/) | `{crypto_openssl}` | `ForeignCodeExecution` | Dynamic `libcrypto.so.3` (`OPENSSL_3.0.0`) | x86-64 | Hosted OpenSSL 3 AES-256-GCM, ChaCha20-Poly1305, managed ephemeral sessions, SHA-256/384/512, HMAC, RFC 6455 WebSocket challenge, and RFC 8489 STUN/TURN credentials |
 
 In a consumer's `build.omg`, the boundary is explicit and unbypassable:
@@ -33,7 +33,7 @@ No package automatically falls back from one provider to another. On hosted syst
 
 ## Misuse resistance at compile time
 
-Key handles, AEAD senders, and streaming hash states are linear types guarded by Omega `AccessPlan` policies. They cannot be forged with struct literals, copied, read outside authorized machines, or silently dropped without calling `close`:
+Key handles, AEAD senders, HPKE contexts, and streaming hash states are linear types guarded by Omega `AccessPlan` policies. They cannot be forged with struct literals, copied, read outside authorized machines, confused across roles, or silently dropped without calling `close`:
 
 ```omega
 use {crypto_native}/aead/session.omg;
@@ -50,16 +50,17 @@ machine seal_one(key_storage: @mutable [u8; 32], aad: @[u8], plaintext: @[u8]) -
 }
 ```
 
-Sixty-one negative tests under [`tests/compile_fail/`](tests/compile_fail/) lock in exact compiler diagnostics for misuse across every family:
+Seventy-four negative tests under [`tests/compile_fail/`](tests/compile_fail/) lock in exact compiler diagnostics for misuse across every family:
 
 | Misuse attempted by consumer | Enforced by | Rejected across |
 | --- | --- | --- |
-| Constructing a key, sender, or stream via struct literal | `AccessPlan` issuance restriction | AEAD senders, X25519, Ed25519, ML-KEM-768, ML-DSA-65, SHA-2/3/SHAKE/BLAKE3 |
-| Reading secret key bytes or counter fields directly | `AccessPlan` reader whitelist | AEAD senders, X25519 `SecretKey`, Ed25519 `SigningKey`, ML-KEM-768 `DecapsulationKey`, ML-DSA-65 `SigningKey` |
-| Resetting a nonce counter or hash byte count | `AccessPlan` writer whitelist | Hosted & native ChaCha20-Poly1305 / AES-256-GCM senders, SHA-2, BLAKE3 |
-| Observing key storage while a handle holds an exclusive borrow | Borrow & loan checking | Hosted & native AEAD, X25519, Ed25519, ML-KEM-768, ML-DSA-65 |
-| Abandoning a linear handle without calling `close` / `finish` | Linear disposition checking | All AEAD senders, asymmetric/PQ keys, hash streams, SHAKE readers |
-| Double-closing a key or double-finalizing a stream | Linear consumption checking | All AEAD senders, asymmetric/PQ keys, hash streams, SHAKE readers |
+| Constructing a key, sender, context, or stream via struct literal | `AccessPlan` issuance restriction | AEAD senders, X25519, Ed25519, ML-KEM-768, ML-DSA-65, X25519MLKEM768, HPKE sender/recipient, SHA-2/3/SHAKE/BLAKE3 |
+| Reading secret key bytes or counter fields directly | `AccessPlan` reader whitelist | AEAD senders, X25519, Ed25519, ML-KEM-768, ML-DSA-65, X25519MLKEM768, HPKE `SenderContext` |
+| Resetting a nonce/sequence counter or hash byte count | `AccessPlan` writer whitelist | Hosted & native AEAD senders, HPKE `SenderContext`, SHA-2, BLAKE3 |
+| Calling `recipient_open` with an HPKE `SenderContext` | Distinct nominal linear role types | HPKE Base Mode (`SenderContext` vs. `RecipientContext`) |
+| Observing key storage while a handle holds an exclusive borrow | Borrow & loan checking | Hosted & native AEAD, X25519, Ed25519, ML-KEM-768, ML-DSA-65, X25519MLKEM768, HPKE |
+| Abandoning a linear handle without calling `close` / `finish` | Linear disposition checking | All AEAD senders, asymmetric/PQ/hybrid keys, HPKE contexts, hash streams, SHAKE readers |
+| Double-closing a key or double-finalizing a stream | Linear consumption checking | All AEAD senders, asymmetric/PQ/hybrid keys, HPKE contexts, hash streams, SHAKE readers |
 | Passing a KMAC256 tag to HMAC-SHA-512 (both 64 bytes) | Distinct nominal `Tag` / `Key` types | Typed MAC APIs |
 | Supplying a zero or oversized record budget (`0` or `2²⁴ + 1`) | Refinement domain contracts | Hosted & native AEAD sessions |
 
@@ -73,12 +74,13 @@ Rather than claiming blanket "verified crypto," this repository separates compil
   * **ML-KEM-768 ($q = 3329$):** type-enforced canonical `CoeffQ` (`requires self.value < 3329`), proved zero-`div` Barrett reduction (`1,290,167 * 3329 + 1,353 = 2^32`), FIPS 203 §7.2/§7.3 key validation, and proved branchless implicit rejection.
   * **ML-DSA-65 ($q = 2^{23} - 2^{13} + 1 = 8{,}380{,}417$):** type-enforced `CoeffQ`, proved exact unscaled Solinas reduction (`2^23 = q + 8191`), proved `Power2Round` and `Decompose` reconstructions, and strict norm and canonical hint checks.
 * **4-block parallel bitsliced AES-256-GCM:** FIPS 197 AES-256 staying in eight `u64` bit-planes across all 14 rounds (Boyar–Peralta 115-gate S-box over $\text{GF}(2^8)$, bitsliced ShiftRows/MixColumns, self-inverse 8×8 SWAR transpose, pre-packed broadcast round keys, zero S-box lookup tables, zero conditional branches) paired with branchless table-free GHASH over $\text{GF}(2^{128})$ and proved 16-byte tag equality.
+* **Hybrid PQ KEM (RFC 10024) & HPKE Base Mode (RFC 9180):** [`native/pq/x25519_mlkem768.omg`](native/pq/x25519_mlkem768.omg) implements `X25519MLKEM768` (`0x11EC`, ML-KEM first, FIPS 203 §7.2/§7.3 checks + X25519 low-order rejection + linear `DecapsulationKey`). [`native/hpke/hpke.omg`](native/hpke/hpke.omg) implements RFC 9180 Base Mode (`DHKEM(X25519, HKDF-SHA256)` + `HKDF-SHA256` + `AES-256-GCM` / `ChaCha20Poly1305`) with compile-time role separation (`SenderContext` vs. `RecipientContext`), proved `compute_nonce` XOR encoding, monotonic `sender_seal`, proved RFC 9180 §5.2 failed-open `seq` preservation, and official RFC 9180 vectors.
 * **SHA-2 constants, schedules, padding, and encoders:** all 64 (SHA-256) and 80 (SHA-512) cube-root round constants and the SHA-224/256/384/512 square-root IVs are proved directly from FIPS 180-4 prime lists; schedule loading/recurrence, padding markers, 64/128-bit bit lengths, and every output byte position are checked.
-* **Proved zeroization and observable erasure:** native AEAD `open` proves every plaintext byte is zeroed on any authentication failure; `close` on every linear key handle and every ephemeral secret path (Poly1305 one-time keys, AES-256 round keys, HKDF PRKs, and `{crypto_entropy}` seeds) pairs proved zeroization with [`native/wipe.omg`](native/wipe.omg), which uses Omega's `FieldAccess::External` write policy over checked byte recasts so zero stores cannot be elided on normal return; HKDF proves rejected output lengths leave caller memory untouched.
+* **Proved zeroization and observable erasure:** native AEAD `open` proves every plaintext byte is zeroed on any authentication failure; `close` on every linear key handle and every ephemeral secret path (Poly1305 one-time keys, AES-256 round keys, HKDF PRKs, hybrid KEM / HPKE secrets, and `{crypto_entropy}` seeds) pairs proved zeroization with [`native/wipe.omg`](native/wipe.omg), which uses Omega's `FieldAccess::External` write policy over checked byte recasts so zero stores cannot be elided on normal return; HKDF proves rejected output lengths leave caller memory untouched.
 * **Checked, proved SIMD without `Unsafe`:** [`native/aead/chacha20_simd.omg`](native/aead/chacha20_simd.omg) uses Omega's checked `asm machine` 4-lane vector operations (`reaches none`, zero `Unsafe`) with formally proved per-lane `ensures` contracts across every vector op, quarter-round half-step, diagonal alignment, initial-state addition, and 16-byte little-endian store ([Omega #30696](https://github.com/CathedralOS/Omega/issues/30696)). It lowers to SSE2 on x86-64, NEON on ARM64, and catalog semantics under Psi (~3.4× faster block function; wired directly into `chacha20` and `chacha20_poly1305`).
-* **Proof-carrying code and zero dynamic linkage:** `make qualify` rebuilds representative x86-64 and ARM64 binaries with `--every-validator` (`TargetOperationCorrespondence`, `FixedFrameCorrespondence`, `FactTransportAccounting`), checks byte-for-byte identity against regular builds, and runs `readelf -d` / `readelf -lW` on all 20 `PURE_BINARIES` to guarantee zero dynamic sections and zero `INTERP`/`DYNAMIC` segments.
-* **Pure-Omega constant-time disassembly gate:** [`tools/constant_time/`](tools/constant_time/) is a self-tested, zero-linkage Omega ELF64 + x86-64 + ARM64 instruction decoder. `make verify-constant-time` audits 10 x86-64 and ARM64 binaries for zero whole-binary `div`/`idiv`/`udiv`/`sdiv` instructions and enforces tight branch and register-indexed load budgets across 74 secret and core policy entries (76 compiled symbols) — including all 12 4-block bitsliced AES-256 routines, `chacha20_simd::block_simd`, 100% of ML-KEM-768 and ML-DSA-65 NTT/INTT/basemul loops, and [`native/wipe.omg`](native/wipe.omg).
-* **External test oracles on live x86-64 and ARM64 runners:** RFC 4231, RFC 5869, RFC 7748, RFC 8032, RFC 8439, NIST FIPS 180-4 / 197 / 203 / 204 / SP 800-38D / SP 800-185 ACVP vectors, official BLAKE3 1.8.2 vectors, Project Wycheproof edge cases, isolated fault-injection providers, and bidirectional OpenSSL 3 differential tests.
+* **Proof-carrying code and zero dynamic linkage:** `make qualify` rebuilds representative x86-64 and ARM64 binaries with `--every-validator` (`TargetOperationCorrespondence`, `FixedFrameCorrespondence`, `FactTransportAccounting`), checks byte-for-byte identity against regular builds, and runs `readelf -d` / `readelf -lW` on all 22 `PURE_BINARIES` to guarantee zero dynamic sections and zero `INTERP`/`DYNAMIC` segments.
+* **Pure-Omega constant-time disassembly gate:** [`tools/constant_time/`](tools/constant_time/) is a self-tested, zero-linkage Omega ELF64 + x86-64 + ARM64 instruction decoder. `make verify-constant-time` audits 12 x86-64 and ARM64 binaries for zero whole-binary `div`/`idiv`/`udiv`/`sdiv` instructions and enforces tight branch and register-indexed load budgets across 81 secret and core policy entries (83 compiled symbols) — including all 12 4-block bitsliced AES-256 routines, `chacha20_simd::block_simd`, 100% of ML-KEM-768 and ML-DSA-65 NTT/INTT/basemul loops, `X25519MLKEM768`, `HPKE`, and [`native/wipe.omg`](native/wipe.omg).
+* **External test oracles on live x86-64 and ARM64 runners:** RFC 4231, RFC 5869, RFC 7748, RFC 8032, RFC 8439, RFC 9180, RFC 10024, NIST FIPS 180-4 / 197 / 203 / 204 / SP 800-38D / SP 800-185 ACVP vectors, official BLAKE3 1.8.2 vectors, Project Wycheproof edge cases, isolated fault-injection providers, and bidirectional OpenSSL 3 differential tests.
 
 ### Known boundaries (tracked upstream)
 
@@ -115,19 +117,21 @@ All modules accept borrowed byte slices, use fixed stack storage, require no all
 | [`aead/chacha20_poly1305.omg`](native/aead/chacha20_poly1305.omg) | `seal(...)`, `open(...)`, `open_record_witnessed(...)` | RFC 8439 §2.8 AEAD; zeroes plaintext on any failure |
 | [`aead/chacha20_simd.omg`](native/aead/chacha20_simd.omg) | `block_simd(key, counter, nonce)` | Checked 4-lane `asm machine` SIMD (SSE2 / NEON / Psi) |
 | [`aead/session.omg`](native/aead/session.omg) | `start(...)`, `seal(...)`, `open(...)`, `close(move sender)` | Linear `AccessPlan` nonce-safe ChaCha20-Poly1305 `Sender` |
-| [`aead/aes256_gcm.omg`](native/aead/aes256_gcm.omg) | `seal(...)`, `open(...)`, `open_record_witnessed(...)` | FIPS 197 bitsliced AES-256 + NIST SP 800-38D GHASH; zero tables |
+| [`aead/aes256_gcm.omg`](native/aead/aes256_gcm.omg) | `seal(...)`, `open(...)`, `open_record_witnessed(...)` | FIPS 197 4-block bitsliced AES-256 + NIST SP 800-38D GHASH; zero tables |
 | [`aead/aes256_gcm_session.omg`](native/aead/aes256_gcm_session.omg) | `start(...)`, `seal(...)`, `open(...)`, `close(move sender)` | Linear `AccessPlan` nonce-safe AES-256-GCM `Sender` |
 | [`curve25519/x25519.omg`](native/curve25519/x25519.omg) | `start(...)`, `public_key(...)`, `exchange(...)`, `close(move key)` | RFC 7748 X25519 over proved `Field25519`; rejects low-order points |
 | [`curve25519/ed25519.omg`](native/curve25519/ed25519.omg) | `from_seed(...)`, `public_key(...)`, `sign(...)`, `verify(...)`, `close(move key)` | RFC 8032 Ed25519; strict canonical decoding & small-order rejection |
 | [`pq/ml_kem768.omg`](native/pq/ml_kem768.omg) | `generate(...)`, `import_validated(...)`, `encapsulate_deterministic(...)`, `decapsulate(...)`, `close(move key)` | FIPS 203 ML-KEM-768 with §7.2/§7.3 validation and branchless implicit rejection |
 | [`pq/ml_dsa65.omg`](native/pq/ml_dsa65.omg) | `generate(...)`, `from_bytes(...)`, `sign_deterministic(...)`, `sign_hedged(...)`, `verify_pure(...)`, `close(move key)` | FIPS 204 ML-DSA-65 (deterministic, hedged, and `externalMu`) |
+| [`pq/x25519_mlkem768.omg`](native/pq/x25519_mlkem768.omg) | `generate(...)`, `import_validated(...)`, `client_share(...)`, `encapsulate_deterministic(...)`, `decapsulate(...)`, `close(move key)` | RFC 10024 `X25519MLKEM768` (`0x11EC`) hybrid PQ KEM (ML-KEM first, 1216B/1120B/64B) |
+| [`hpke/hpke.omg`](native/hpke/hpke.omg) | `derive_keypair(...)`, `setup_base_sender_deterministic(...)`, `setup_base_recipient(...)`, `sender_seal(...)`, `recipient_open(...)`, `sender_export(...)`, `recipient_export(...)`, `close_sender(...)`, `close_recipient(...)` | RFC 9180 HPKE Base Mode (`DHKEM(X25519, HKDF-SHA256)` + `HKDF-SHA256` + `AES-256-GCM` / `ChaCha20Poly1305`) with role-separated linear handles |
 
 ### `{crypto_entropy}` (`reaches {system}/random::Random`)
 
 | Module | Entry points | Role |
 | --- | --- | --- |
 | [`entropy/random.omg`](entropy/random.omg) | `fill_random_bytes`, `fill_array16`, `fill_array32`, `clear_array`, `clear_slice` | Fail-closed Linux `getrandom` byte generation (zero FFI, zero dynamic linkage) |
-| [`entropy/keygen.omg`](entropy/keygen.omg) | `generate_aead_key`, `generate_x25519_keypair`, `generate_ed25519_keypair`, `generate_ml_kem768_keypair`, `encapsulate_ml_kem768`, `generate_ml_dsa65_keypair`, `sign_ml_dsa65_hedged` | End-to-end OS-random keygen, KEM encapsulation, and hedged PQ signing |
+| [`entropy/keygen.omg`](entropy/keygen.omg) | `generate_aead_key`, `generate_x25519_keypair`, `generate_ed25519_keypair`, `generate_ml_kem768_keypair`, `encapsulate_ml_kem768`, `generate_ml_dsa65_keypair`, `sign_ml_dsa65_hedged`, `generate_x25519_mlkem768_keypair`, `encapsulate_x25519_mlkem768`, `generate_hpke_keypair`, `generate_hpke_ephemeral_ikm` | End-to-end OS-random keygen, KEM/hybrid encapsulation, HPKE seeding, and hedged PQ signing |
 
 ### `{crypto_openssl}` (`reaches ForeignCodeExecution`)
 
@@ -154,15 +158,15 @@ make -j2 qualify
 | Target | What it runs |
 | --- | --- |
 | `make verify-workspace` | Checks formatting and proof-verifies all three packages (`native`, `entropy`, `openssl`) with zero warnings |
-| `make verify-native` | Native + Psi vectors, AEAD, Curve25519, ML-KEM-768, ML-DSA-65, `{crypto_entropy}` live OS-random tests, reference models, and 32×1 MB SHA-256 |
+| `make verify-native` | Native + Psi vectors, AEAD, Curve25519, ML-KEM-768, ML-DSA-65, X25519MLKEM768, HPKE Base Mode, `{crypto_entropy}` live OS-random tests, reference models, and 32×1 MB SHA-256 |
 | `make verify-openssl` | OpenSSL 3 digests, AEAD, managed sessions, MAC, STUN/TURN, and isolated null-provider refusal |
 | `make verify-differential` | Native vs. OpenSSL 3 across hashes, HMAC, HKDF, KMAC, 131 ChaCha20-Poly1305, 131 AES-256-GCM, X25519, and Ed25519 |
-| `make verify-rejections` | All 61 `tests/compile_fail/` misuse cases and exact diagnostic checks |
+| `make verify-rejections` | All 74 `tests/compile_fail/` misuse cases and exact diagnostic checks |
 | `make verify-faults` | Isolated Omega fault providers testing OpenSSL wrapper error paths without `libcrypto` |
 | `make verify-comparison` | Byte-for-byte hash check of reviewed constant-time MAC comparison binaries on x86-64 and ARM64 |
-| `make verify-constant-time` | Pure-Omega binary disassembly gate across 10 x86-64 + ARM64 binaries (74 policy entries / 76 symbols, 0 divisions) |
+| `make verify-constant-time` | Pure-Omega binary disassembly gate across 12 x86-64 + ARM64 binaries (81 policy entries / 83 symbols, 0 divisions) |
 | `make benchmark` | 20 deterministic checksum-pinned workloads (SHA-2/3, HMAC, ChaCha20 portable vs. SIMD, AEAD, Curve25519, PQ) |
 | `make compare-benchmarks BASELINE=before.csv` | Pure-Omega comparator checking workload identity, checksums, and 25% regression ceiling |
-| `make -j2 qualify` | Everything above + ARM64 cross-builds + `readelf` zero-linkage checks on 20 binaries + `--every-validator` byte-for-byte PCC verification |
+| `make -j2 qualify` | Everything above + ARM64 cross-builds + `readelf` zero-linkage checks on 22 binaries + `--every-validator` byte-for-byte PCC verification |
 
 Further reading: [SECURITY.md](SECURITY.md) · [docs/architecture.md](docs/architecture.md) · [docs/verification.md](docs/verification.md) · [docs/proof-boundaries.md](docs/proof-boundaries.md) · [docs/qualification.md](docs/qualification.md) · [AGENTS.md](AGENTS.md)

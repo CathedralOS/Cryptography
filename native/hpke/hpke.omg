@@ -1,0 +1,922 @@
+// Pure-Omega (`reaches none`) RFC 9180 HPKE Base Mode:
+//   KEM:  DHKEM(X25519, HKDF-SHA256) (0x0020)
+//   KDF:  HKDF-SHA256                (0x0001)
+//   AEAD: AES-256-GCM                (0x0002)
+//         ChaCha20Poly1305           (0x0003)
+//
+// Role separation is enforced at compile time by two distinct linear AccessPlan
+// handles: `SenderContext<'storage>` (seal + export + close only) and
+// `RecipientContext<'storage>` (open + export + close only). Sequence numbers
+// advance monotonically on sender seal and only on authenticated recipient open
+// per RFC 9180 §5.2; all failed decryptions zeroize plaintext; closing either
+// handle observably and provably wipes key, base_nonce, and exporter_secret.
+use aead/aes256_gcm.omg as aes_gcm;
+use aead/chacha20_poly1305.omg as chacha_aead;
+use curve25519/x25519.omg;
+use kdf/hkdf_sha256.omg as hkdf;
+use mac/hmac_sha256.omg as hmac;
+use wipe.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+
+public const MODE_BASE: u8 = 0x00u8;
+public const KEM_ID_DHKEM_X25519_HKDF_SHA256: u16 = 0x0020u16;
+public const KDF_ID_HKDF_SHA256: u16 = 0x0001u16;
+public const AEAD_ID_AES_256_GCM: u16 = 0x0002u16;
+public const AEAD_ID_CHACHA20_POLY1305: u16 = 0x0003u16;
+
+public const ENC_LEN: u64 = 32u64;
+public const KEY_LEN: u64 = 32u64;
+public const NONCE_LEN: u64 = 12u64;
+public const TAG_LEN: u64 = 16u64;
+public const EXPORTER_SECRET_LEN: u64 = 32u64;
+public const CONTEXT_STORAGE_LEN: u64 = 76u64;
+public const MAX_SEQ: u64 = 4294967295u64;
+public const MAX_INFO_BYTES: u64 = 1048576u64;
+public const MAX_PLAINTEXT_BYTES: u64 = |aes_gcm|::MAX_PLAINTEXT_BYTES;
+public const MAX_AAD_BYTES: u64 = |aes_gcm|::MAX_AAD_BYTES;
+
+public domain u64::InfoLength requires self <= MAX_INFO_BYTES;
+public domain u64::MessageLength requires self <= MAX_PLAINTEXT_BYTES;
+public domain u64::AadLength requires self <= MAX_AAD_BYTES;
+
+public data AeadId [copy] {
+    case Aes256Gcm;
+    case ChaCha20Poly1305;
+}
+
+public data Status [copy] {
+    case Success;
+    case Rejected;
+    case InvalidInput;
+    case SequenceOverflow;
+    case LowOrderPeerKey;
+}
+
+public data EncapsulatedKey [copy] {
+    bytes: [u8; 32];
+}
+
+public data Tag [copy] {
+    bytes: [u8; 16];
+}
+
+// Linear HPKE Base Mode Sender context (seal + export + close only).
+// Backing storage layout (76 bytes): key[0..32] || base_nonce[32..44] || exporter_secret[44..76].
+public data SenderContext<'storage> [linear]
+    requires self.seq <= MAX_SEQ
+    access SenderContextAccess
+{
+    secret: @'storage mutable [u8; 76];
+    aead: AeadId;
+    seq: u64;
+}
+
+SenderContextAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(
+            @schema,
+            |layout|::Issuance::Only {
+                routes: [|reflect|::callable(setup_base_sender_deterministic)]
+            }
+        );
+        |access|::allow_readers(
+            @mutable plan,
+            schema,
+            [
+                |reflect|::callable(sender_seal),
+                |reflect|::callable(sender_seal_step),
+                |reflect|::callable(sender_export),
+                |reflect|::callable(close_sender)
+            ]
+        );
+        |access|::allow_writers(@mutable plan, schema, [|reflect|::callable(sender_seal), |reflect|::callable(sender_seal_step)]);
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(close_sender)]);
+        plan
+    }
+}
+
+public data SenderSetupOutcome<'storage> [linear] {
+    case Ready(context: SenderContext<'storage>);
+    case LowOrderPeerKey;
+}
+
+// Linear HPKE Base Mode Recipient context (open + export + close only).
+// Backing storage layout (76 bytes): key[0..32] || base_nonce[32..44] || exporter_secret[44..76].
+public data RecipientContext<'storage> [linear]
+    requires self.seq <= MAX_SEQ
+    access RecipientContextAccess
+{
+    secret: @'storage mutable [u8; 76];
+    aead: AeadId;
+    seq: u64;
+}
+
+RecipientContextAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(setup_base_recipient)] });
+        |access|::allow_readers(
+            @mutable plan,
+            schema,
+            [
+                |reflect|::callable(recipient_open),
+                |reflect|::callable(recipient_open_step),
+                |reflect|::callable(commit_open_seq),
+                |reflect|::callable(recipient_export),
+                |reflect|::callable(close_recipient)
+            ]
+        );
+        |access|::allow_writers(
+            @mutable plan,
+            schema,
+            [
+                |reflect|::callable(recipient_open),
+                |reflect|::callable(recipient_open_step),
+                |reflect|::callable(commit_open_seq)
+            ]
+        );
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(close_recipient)]);
+        plan
+    }
+}
+
+public data RecipientSetupOutcome<'storage> [linear] {
+    case Ready(context: RecipientContext<'storage>);
+    case LowOrderPeerKey;
+}
+
+// RFC 9180 §5.2 per-message nonce: base_nonce XOR I2OSP(seq, 12).
+public machine compute_nonce(
+    base_nonce: @[u8; 12],
+    seq: u64
+) -> [u8; 12]
+    ensures result[0] == base_nonce[0]
+    ensures result[1] == base_nonce[1]
+    ensures result[2] == base_nonce[2]
+    ensures result[3] == base_nonce[3]
+    ensures result[4] == (base_nonce[4] ^ (((seq >> 56u64) & 255u64) as u8))
+    ensures result[5] == (base_nonce[5] ^ (((seq >> 48u64) & 255u64) as u8))
+    ensures result[6] == (base_nonce[6] ^ (((seq >> 40u64) & 255u64) as u8))
+    ensures result[7] == (base_nonce[7] ^ (((seq >> 32u64) & 255u64) as u8))
+    ensures result[8] == (base_nonce[8] ^ (((seq >> 24u64) & 255u64) as u8))
+    ensures result[9] == (base_nonce[9] ^ (((seq >> 16u64) & 255u64) as u8))
+    ensures result[10] == (base_nonce[10] ^ (((seq >> 8u64) & 255u64) as u8))
+    ensures result[11] == (base_nonce[11] ^ ((seq & 255u64) as u8))
+    reaches none
+{
+    [
+        base_nonce[0],
+        base_nonce[1],
+        base_nonce[2],
+        base_nonce[3],
+        base_nonce[4] ^ (((seq >> 56u64) & 255u64) as u8),
+        base_nonce[5] ^ (((seq >> 48u64) & 255u64) as u8),
+        base_nonce[6] ^ (((seq >> 40u64) & 255u64) as u8),
+        base_nonce[7] ^ (((seq >> 32u64) & 255u64) as u8),
+        base_nonce[8] ^ (((seq >> 24u64) & 255u64) as u8),
+        base_nonce[9] ^ (((seq >> 16u64) & 255u64) as u8),
+        base_nonce[10] ^ (((seq >> 8u64) & 255u64) as u8),
+        base_nonce[11] ^ ((seq & 255u64) as u8)
+    ]
+}
+
+// RFC 9180 §7.1.3 DHKEM(X25519, HKDF-SHA256) DeriveKeyPair(ikm).
+public machine derive_keypair(
+    ikm: @[u8; 32],
+    secret_out: @mutable [u8; 32],
+    public_out: @mutable |x25519|::PublicKey
+)
+    reaches none
+{
+    let kem_suite: [u8; 5] = [0x4bu8, 0x45u8, 0x4du8, 0x00u8, 0x20u8];
+    let empty: [u8; 0] = [];
+    mutable dkp_prk: [u8; 32] = labeled_extract(@empty[..], @kem_suite[..], "dkp_prk", @ikm[..]);
+    _ = labeled_expand(@dkp_prk, @kem_suite[..], "sk", @empty[..], @mutable secret_out[..]);
+    |wipe|::wipe(@mutable dkp_prk[..]);
+    clear_array::<32>(@mutable dkp_prk, 0, 0);
+    let derived_public: [u8; 32] = |x25519|::scalarmult_base(@$secret_out);
+    $public_out = |x25519|::PublicKey { bytes: derived_public };
+}
+
+// Deterministic RFC 9180 Base Mode sender setup (also used by RFC 9180 test vectors
+// and wrapped with OS randomness in `{crypto_entropy}`).
+public machine setup_base_sender_deterministic<'s>(
+    aead: AeadId,
+    recipient_public: @|x25519|::PublicKey,
+    info: @[u8],
+    ephemeral_ikm: @[u8; 32],
+    enc_out: @mutable EncapsulatedKey,
+    storage: @'s mutable [u8; 76]
+) -> SenderSetupOutcome<'s>
+    requires info.length in InfoLength
+    reaches none
+{
+    $enc_out = EncapsulatedKey { .. };
+    mutable eph_sk: [u8; 32];
+    mutable eph_pk: |x25519|::PublicKey = |x25519|::PublicKey { .. };
+    derive_keypair(ephemeral_ikm, @mutable eph_sk, @mutable eph_pk);
+    mutable dh_shared: |x25519|::SharedSecret = |x25519|::SharedSecret { .. };
+    let dh_status: |x25519|::Status = |x25519|::diffie_hellman(@eph_sk, @recipient_public.bytes, @mutable dh_shared);
+    |wipe|::wipe(@mutable eph_sk[..]);
+    clear_array::<32>(@mutable eph_sk, 0, 0);
+    let dh_ok: bool8 = dh_status in |x25519|::Status::Success;
+    match dh_ok {
+        true -> {
+            mutable kem_shared: [u8; 32] = extract_and_expand_kem(@dh_shared.bytes, @eph_pk.bytes, @recipient_public.bytes);
+            key_schedule_base(aead, @kem_shared, info, storage);
+            |wipe|::wipe(@mutable kem_shared[..]);
+            clear_array::<32>(@mutable kem_shared, 0, 0);
+            $enc_out = EncapsulatedKey { bytes: eph_pk.bytes };
+        },
+        false -> {
+            |wipe|::wipe(@mutable storage[..]);
+            clear_array::<76>(storage, 0, 0);
+        }
+    };
+    |wipe|::wipe(@mutable dh_shared.bytes[..]);
+    clear_array::<32>(@mutable dh_shared.bytes, 0, 0);
+    transition dh_ok {
+        true -> SenderSetupOutcome::Ready {
+                context: SenderContext { secret: storage, aead: aead, seq: 0u64 }
+            },
+        false -> SenderSetupOutcome::LowOrderPeerKey
+    }
+}
+
+// RFC 9180 Base Mode recipient setup. Rejects low-order peer `enc` keys and
+// wipes `storage` on failure.
+public machine setup_base_recipient<'s>(
+    aead: AeadId,
+    enc: @EncapsulatedKey,
+    recipient_secret: @[u8; 32],
+    info: @[u8],
+    storage: @'s mutable [u8; 76]
+) -> RecipientSetupOutcome<'s>
+    requires info.length in InfoLength
+    reaches none
+{
+    mutable dh_shared: |x25519|::SharedSecret = |x25519|::SharedSecret { .. };
+    let dh_status: |x25519|::Status = |x25519|::diffie_hellman(recipient_secret, @enc.bytes, @mutable dh_shared);
+    let dh_ok: bool8 = dh_status in |x25519|::Status::Success;
+    match dh_ok {
+        true -> {
+            let recipient_pk: [u8; 32] = |x25519|::scalarmult_base(recipient_secret);
+            mutable kem_shared: [u8; 32] = extract_and_expand_kem(@dh_shared.bytes, @enc.bytes, @recipient_pk);
+            key_schedule_base(aead, @kem_shared, info, storage);
+            |wipe|::wipe(@mutable kem_shared[..]);
+            clear_array::<32>(@mutable kem_shared, 0, 0);
+        },
+        false -> {
+            |wipe|::wipe(@mutable storage[..]);
+            clear_array::<76>(storage, 0, 0);
+        }
+    };
+    |wipe|::wipe(@mutable dh_shared.bytes[..]);
+    clear_array::<32>(@mutable dh_shared.bytes, 0, 0);
+    transition dh_ok {
+        true -> RecipientSetupOutcome::Ready {
+                context: RecipientContext { secret: storage, aead: aead, seq: 0u64 }
+            },
+        false -> RecipientSetupOutcome::LowOrderPeerKey
+    }
+}
+
+// Seal one message with the SenderContext, strictly advancing `seq` by 1 so
+// no per-message nonce can ever repeat.
+public machine sender_seal<'s>(
+    context: @mutable SenderContext<'s>,
+    aad: @[u8],
+    plaintext: @[u8],
+    ciphertext: @mutable [u8],
+    tag: @mutable Tag
+) -> Status
+    requires aad.length in AadLength && plaintext.length in MessageLength
+    reaches none
+{
+    transition {
+        context.seq >= MAX_SEQ -> seal_overflow(ciphertext, tag),
+        ciphertext.length != plaintext.length -> seal_invalid_length(ciphertext, tag),
+        _ -> sender_seal_step(context, aad, plaintext, ciphertext, tag)
+    }
+
+    machine seal_overflow(
+        ciphertext: @mutable [u8],
+        tag: @mutable Tag
+    ) -> Status {
+        |aes_gcm|::clear_slice(ciphertext, 0);
+        $tag = Tag { .. };
+        Status::SequenceOverflow
+    }
+
+    machine seal_invalid_length(
+        ciphertext: @mutable [u8],
+        tag: @mutable Tag
+    ) -> Status {
+        |aes_gcm|::clear_slice(ciphertext, 0);
+        $tag = Tag { .. };
+        Status::InvalidInput
+    }
+}
+
+machine sender_seal_step<'s>(
+    context: @mutable SenderContext<'s>,
+    aad: @[u8],
+    plaintext: @[u8],
+    ciphertext: @mutable [u8],
+    tag: @mutable Tag
+) -> Status
+    requires context.seq < MAX_SEQ && aad.length in AadLength && plaintext.length in MessageLength
+    requires ciphertext.length == plaintext.length
+    ensures context.seq == old(context.seq) + 1u64 && context.seq <= MAX_SEQ
+    reaches none
+{
+    let current_seq: u64 = context.seq;
+    context.seq = current_seq + 1u64;
+    mutable key_bytes: [u8; 32];
+    mutable base_nonce_bytes: [u8; 12];
+    copy_from_76::<32>(@$context.secret, @mutable key_bytes, 0u64, 0u64);
+    copy_from_76::<12>(@$context.secret, @mutable base_nonce_bytes, 32u64, 0u64);
+    let nonce_bytes: [u8; 12] = compute_nonce(@base_nonce_bytes, current_seq);
+    let status: Status = seal_with_aead(context.aead, @key_bytes, @nonce_bytes, aad, plaintext, ciphertext, tag);
+    |wipe|::wipe(@mutable key_bytes[..]);
+    |wipe|::wipe(@mutable base_nonce_bytes[..]);
+    clear_array::<32>(@mutable key_bytes, 0, 0);
+    clear_array::<12>(@mutable base_nonce_bytes, 0, 0);
+    status
+}
+
+// Authenticate and decrypt one message with the RecipientContext. Per RFC 9180
+// §5.2, `seq` advances ONLY on authentication success; any failure wipes `plaintext`.
+public machine recipient_open<'s>(
+    context: @mutable RecipientContext<'s>,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [u8]
+) -> Status
+    requires aad.length in AadLength && ciphertext.length in MessageLength
+    reaches none
+{
+    transition {
+        context.seq >= MAX_SEQ -> open_overflow(plaintext),
+        plaintext.length != ciphertext.length -> open_invalid_length(plaintext),
+        _ -> recipient_open_step(context, aad, ciphertext, tag, plaintext)
+    }
+
+    machine open_overflow(
+        plaintext: @mutable [u8]
+    ) -> Status {
+        |wipe|::wipe(plaintext);
+        |aes_gcm|::clear_slice(plaintext, 0);
+        Status::SequenceOverflow
+    }
+
+    machine open_invalid_length(
+        plaintext: @mutable [u8]
+    ) -> Status {
+        |wipe|::wipe(plaintext);
+        |aes_gcm|::clear_slice(plaintext, 0);
+        Status::InvalidInput
+    }
+}
+
+machine recipient_open_step<'s>(
+    context: @mutable RecipientContext<'s>,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [u8]
+) -> Status
+    requires context.seq < MAX_SEQ && aad.length in AadLength && ciphertext.length in MessageLength
+    requires plaintext.length == ciphertext.length
+    ensures ((result in Status::Success) && context.seq == old(context.seq) + 1u64) || (!(result in Status::Success) && context.seq == old(context.seq))
+    reaches none
+{
+    let current_seq: u64 = context.seq;
+    mutable key_bytes: [u8; 32];
+    mutable base_nonce_bytes: [u8; 12];
+    copy_from_76::<32>(@$context.secret, @mutable key_bytes, 0u64, 0u64);
+    copy_from_76::<12>(@$context.secret, @mutable base_nonce_bytes, 32u64, 0u64);
+    let nonce_bytes: [u8; 12] = compute_nonce(@base_nonce_bytes, current_seq);
+    let status: Status = open_with_aead(context.aead, @key_bytes, @nonce_bytes, aad, ciphertext, tag, plaintext);
+    |wipe|::wipe(@mutable key_bytes[..]);
+    |wipe|::wipe(@mutable base_nonce_bytes[..]);
+    clear_array::<32>(@mutable key_bytes, 0, 0);
+    clear_array::<12>(@mutable base_nonce_bytes, 0, 0);
+    transition status {
+        Status::Success -> commit_open_seq(context, current_seq),
+        Status::Rejected -> Status::Rejected,
+        Status::InvalidInput -> Status::InvalidInput,
+        Status::SequenceOverflow -> Status::SequenceOverflow,
+        Status::LowOrderPeerKey -> Status::LowOrderPeerKey
+    }
+}
+
+machine commit_open_seq<'s>(
+    context: @mutable RecipientContext<'s>,
+    current_seq: u64
+) -> Status
+    requires context.seq == current_seq && current_seq < MAX_SEQ
+    ensures (result in Status::Success) && context.seq == old(context.seq) + 1u64
+    reaches none
+{
+    context.seq = current_seq + 1u64;
+    Status::Success
+}
+
+// RFC 9180 §5.3 secret export on SenderContext (1..=8160 bytes; leaves `output` untouched on rejection).
+public machine sender_export<'s>(
+    context: @SenderContext<'s>,
+    exporter_context: @[u8],
+    output: @mutable [u8]
+) -> Status
+    requires exporter_context.length in InfoLength
+    reaches none
+{
+    export_from_storage(context.aead, @$context.secret, exporter_context, output)
+}
+
+// RFC 9180 §5.3 secret export on RecipientContext (1..=8160 bytes; leaves `output` untouched on rejection).
+public machine recipient_export<'s>(
+    context: @RecipientContext<'s>,
+    exporter_context: @[u8],
+    output: @mutable [u8]
+) -> Status
+    requires exporter_context.length in InfoLength
+    reaches none
+{
+    export_from_storage(context.aead, @$context.secret, exporter_context, output)
+}
+
+// Consume SenderContext and observably + provably zeroize all 76 secret bytes.
+public machine close_sender<'s>(
+    context: SenderContext<'s>
+)
+    reaches none
+{
+    let SenderContext { secret, aead, seq } = move context;
+    erase_context_storage(secret, 0);
+}
+
+// Consume RecipientContext and observably + provably zeroize all 76 secret bytes.
+public machine close_recipient<'s>(
+    context: RecipientContext<'s>
+)
+    reaches none
+{
+    let RecipientContext { secret, aead, seq } = move context;
+    erase_context_storage(secret, 0);
+}
+
+machine erase_context_storage(
+    storage: @mutable [u8; 76],
+    target [erased]: u64
+)
+    requires target < 76
+    ensures storage[target] == 0
+    reaches none
+{
+    |wipe|::wipe(@mutable storage[..]);
+    clear_array::<76>(storage, 0, target);
+}
+
+machine export_from_storage(
+    aead: AeadId,
+    storage: @[u8; 76],
+    exporter_context: @[u8],
+    output: @mutable [u8]
+) -> Status
+    requires exporter_context.length in InfoLength
+    reaches none
+{
+    transition {
+        output.length in |hkdf|::OutputLength -> run_export(aead, storage, exporter_context, output),
+        _ -> Status::InvalidInput
+    }
+
+    machine run_export(
+        aead: AeadId,
+        storage: @[u8; 76],
+        exporter_context: @[u8],
+        output: @mutable [u8]
+    ) -> Status
+        requires exporter_context.length in InfoLength && output.length in |hkdf|::OutputLength
+        reaches none
+    {
+        mutable exp_secret: [u8; 32];
+        copy_from_76::<32>(storage, @mutable exp_secret, 44u64, 0u64);
+        let hpke_suite: [u8; 10] = hpke_suite_id(aead);
+        let ok: bool8 = labeled_expand(@exp_secret, @hpke_suite[..], "sec", exporter_context, output);
+        |wipe|::wipe(@mutable exp_secret[..]);
+        clear_array::<32>(@mutable exp_secret, 0, 0);
+        transition ok {
+            true -> Status::Success,
+            false -> Status::InvalidInput
+        }
+    }
+}
+
+machine hpke_suite_id(
+    aead: AeadId
+) -> [u8; 10]
+    reaches none
+{
+    let aead_lo: u8 = match aead {
+        AeadId::Aes256Gcm -> 0x02u8,
+        AeadId::ChaCha20Poly1305 -> 0x03u8
+    };
+    [
+        0x48u8,
+        0x50u8,
+        0x4bu8,
+        0x45u8,
+        0x00u8,
+        0x20u8,
+        0x00u8,
+        0x01u8,
+        0x00u8,
+        aead_lo
+    ]
+}
+
+// RFC 9180 §4.1 ExtractAndExpand for DHKEM(X25519, HKDF-SHA256).
+machine extract_and_expand_kem(
+    dh: @[u8; 32],
+    enc: @[u8; 32],
+    pk_r: @[u8; 32]
+) -> [u8; 32]
+    reaches none
+{
+    let kem_suite: [u8; 5] = [0x4bu8, 0x45u8, 0x4du8, 0x00u8, 0x20u8];
+    let empty: [u8; 0] = [];
+    mutable kem_context: [u8; 64];
+    copy_slice(@enc[..], @mutable kem_context[0..32], 0);
+    copy_slice(@pk_r[..], @mutable kem_context[32..64], 0);
+    mutable eae_prk: [u8; 32] = labeled_extract(@empty[..], @kem_suite[..], "eae_prk", @dh[..]);
+    mutable shared_secret: [u8; 32];
+    _ = labeled_expand(@eae_prk, @kem_suite[..], "shared_secret", @kem_context[..], @mutable shared_secret[..]);
+    |wipe|::wipe(@mutable eae_prk[..]);
+    clear_array::<32>(@mutable eae_prk, 0, 0);
+    shared_secret
+}
+
+// RFC 9180 §5.1 KeyScheduleBase -> storage = key[0..32] || base_nonce[32..44] || exporter_secret[44..76].
+machine key_schedule_base(
+    aead: AeadId,
+    shared_secret: @[u8; 32],
+    info: @[u8],
+    storage: @mutable [u8; 76]
+)
+    requires info.length in InfoLength
+    reaches none
+{
+    let hpke_suite: [u8; 10] = hpke_suite_id(aead);
+    let empty: [u8; 0] = [];
+    let psk_id_hash: [u8; 32] = labeled_extract(@empty[..], @hpke_suite[..], "psk_id_hash", @empty[..]);
+    let info_hash: [u8; 32] = labeled_extract(@empty[..], @hpke_suite[..], "info_hash", info);
+    mutable ks_context: [u8; 65];
+    ks_context[0] = MODE_BASE;
+    copy_slice(@psk_id_hash[..], @mutable ks_context[1..33], 0);
+    copy_slice(@info_hash[..], @mutable ks_context[33..65], 0);
+    mutable ks_secret: [u8; 32] = labeled_extract(@shared_secret[..], @hpke_suite[..], "secret", @empty[..]);
+    _ = labeled_expand(@ks_secret, @hpke_suite[..], "key", @ks_context[..], @mutable storage[0..32]);
+    _ = labeled_expand(@ks_secret, @hpke_suite[..], "base_nonce", @ks_context[..], @mutable storage[32..44]);
+    _ = labeled_expand(@ks_secret, @hpke_suite[..], "exp", @ks_context[..], @mutable storage[44..76]);
+    |wipe|::wipe(@mutable ks_secret[..]);
+    clear_array::<32>(@mutable ks_secret, 0, 0);
+}
+
+// RFC 9180 §4 LabeledExtract(salt, suite_id, label, ikm).
+machine labeled_extract(
+    salt: @[u8],
+    suite_id: @[u8],
+    label: @[u8],
+    ikm: @[u8]
+) -> [u8; 32]
+    requires salt.length <= 64u64 && suite_id.length <= 10u64 && label.length <= 13u64 && ikm.length <= MAX_INFO_BYTES
+    reaches none
+{
+    let version: [u8; 7] = [0x48u8, 0x50u8, 0x4bu8, 0x45u8, 0x2du8, 0x76u8, 0x31u8];
+    mutable prefix: [u8; 32];
+    copy_into_offset(@version[..], @mutable prefix[..], 0u64, 0u64);
+    copy_into_offset(suite_id, @mutable prefix[..], 7u64, 0u64);
+    let after_suite: u64 = 7u64 + suite_id.length;
+    copy_into_offset(label, @mutable prefix[..], after_suite, 0u64);
+    let prefix_len: u64 = after_suite + label.length;
+    let empty: [u8; 0] = [];
+    |hmac|::parts(salt, @prefix[..prefix_len], ikm, @empty[..])
+}
+
+// RFC 9180 §4 LabeledExpand(prk, suite_id, label, info, L).
+machine labeled_expand(
+    prk: @[u8; 32],
+    suite_id: @[u8],
+    label: @[u8],
+    info: @[u8],
+    output: @mutable [u8]
+) -> bool8
+    requires suite_id.length <= 10u64 && label.length <= 13u64 && info.length <= MAX_INFO_BYTES
+    requires output.length in |hkdf|::OutputLength
+    reaches none
+{
+    let version: [u8; 7] = [0x48u8, 0x50u8, 0x4bu8, 0x45u8, 0x2du8, 0x76u8, 0x31u8];
+    mutable prefix: [u8; 32];
+    prefix[0] = ((output.length >> 8u64) & 255u64) as u8;
+    prefix[1] = (output.length & 255u64) as u8;
+    copy_into_offset(@version[..], @mutable prefix[..], 2u64, 0u64);
+    copy_into_offset(suite_id, @mutable prefix[..], 9u64, 0u64);
+    let after_suite: u64 = 9u64 + suite_id.length;
+    copy_into_offset(label, @mutable prefix[..], after_suite, 0u64);
+    let prefix_len: u64 = after_suite + label.length;
+    mutable empty_prev: [u8; 32];
+    let written: u64 = expand_blocks(prk, @prefix[..prefix_len], info, output, 0u64, empty_prev);
+    written == output.length
+}
+
+machine expand_blocks(
+    prk: @[u8; 32],
+    prefix: @[u8],
+    info: @[u8],
+    output: @mutable [u8],
+    block_index: u64,
+    previous: [u8; 32]
+) -> u64
+    requires prefix.length <= 32u64 && info.length <= MAX_INFO_BYTES && output.length in |hkdf|::OutputLength
+    requires block_index < 255u64 && block_index * 32u64 < output.length
+    ensures result == output.length
+    terminates by 255u64 - block_index
+    reaches none
+{
+    let offset: u64 = block_index * 32u64;
+    let prev_len: u64 = match block_index == 0u64 {
+        true -> 0u64,
+        false -> 32u64
+    };
+    mutable head: [u8; 64];
+    copy_into_offset(@previous[..prev_len], @mutable head[..], 0u64, 0u64);
+    copy_into_offset(prefix, @mutable head[..], prev_len, 0u64);
+    let head_len: u64 = prev_len + prefix.length;
+    let counter: [u8; 1] = [(block_index + 1u64) as u8];
+    let block: [u8; 32] = |hmac|::parts(@prk[..], @head[..head_len], info, @counter[..]);
+    let block_end: u64 = match output.length - offset > 32u64 {
+        true -> offset + 32u64,
+        false -> output.length
+    };
+    let written: u64 = block_end - offset;
+    copy_into_offset(@block[..written], output, offset, 0u64);
+    transition {
+        block_index < 254u64 && (block_index + 1u64) * 32u64 < output.length -> expand_blocks(prk, prefix, info, output, block_index + 1u64, block),
+        _ -> offset + written
+    }
+}
+
+machine seal_with_aead(
+    aead: AeadId,
+    key_bytes: @[u8; 32],
+    nonce_bytes: @[u8; 12],
+    aad: @[u8],
+    plaintext: @[u8],
+    ciphertext: @mutable [u8],
+    tag: @mutable Tag
+) -> Status
+    requires aad.length in AadLength && plaintext.length in MessageLength && ciphertext.length == plaintext.length
+    reaches none
+{
+    transition aead {
+        AeadId::Aes256Gcm -> seal_aes_gcm(key_bytes, nonce_bytes, aad, plaintext, ciphertext, tag),
+        AeadId::ChaCha20Poly1305 -> seal_chacha(key_bytes, nonce_bytes, aad, plaintext, ciphertext, tag)
+    }
+
+    machine seal_aes_gcm(
+        key_bytes: @[u8; 32],
+        nonce_bytes: @[u8; 12],
+        aad: @[u8],
+        plaintext: @[u8],
+        ciphertext: @mutable [u8],
+        tag: @mutable Tag
+    ) -> Status
+        requires aad.length in AadLength && plaintext.length in MessageLength && ciphertext.length == plaintext.length
+    {
+        let key: |aes_gcm|::Key<'_> = |aes_gcm|::Key { bytes: key_bytes };
+        let nonce: |aes_gcm|::Nonce = |aes_gcm|::Nonce { bytes: $nonce_bytes };
+        mutable raw_tag: |aes_gcm|::Tag = |aes_gcm|::Tag { .. };
+        let status: |aes_gcm|::Status = |aes_gcm|::seal(@key, @nonce, aad, plaintext, ciphertext, @mutable raw_tag);
+        $tag = Tag { bytes: raw_tag.bytes };
+        transition status {
+            |aes_gcm|::Status::Success -> Status::Success,
+            |aes_gcm|::Status::Rejected -> Status::Rejected,
+            |aes_gcm|::Status::InvalidInput -> Status::InvalidInput,
+            |aes_gcm|::Status::Exhausted -> Status::SequenceOverflow
+        }
+    }
+
+    machine seal_chacha(
+        key_bytes: @[u8; 32],
+        nonce_bytes: @[u8; 12],
+        aad: @[u8],
+        plaintext: @[u8],
+        ciphertext: @mutable [u8],
+        tag: @mutable Tag
+    ) -> Status
+        requires plaintext.length in MessageLength && ciphertext.length == plaintext.length
+    {
+        let key: |chacha_aead|::Key<'_> = |chacha_aead|::Key { bytes: key_bytes };
+        let nonce: |chacha_aead|::Nonce = |chacha_aead|::Nonce { bytes: $nonce_bytes };
+        mutable raw_tag: |chacha_aead|::Tag = |chacha_aead|::Tag { .. };
+        let status: |chacha_aead|::Status = |chacha_aead|::seal(@key, @nonce, aad, plaintext, ciphertext, @mutable raw_tag);
+        $tag = Tag { bytes: raw_tag.bytes };
+        transition status {
+            |chacha_aead|::Status::Success -> Status::Success,
+            |chacha_aead|::Status::Rejected -> Status::Rejected,
+            |chacha_aead|::Status::InvalidInput -> Status::InvalidInput,
+            |chacha_aead|::Status::Exhausted -> Status::SequenceOverflow
+        }
+    }
+}
+
+machine open_with_aead(
+    aead: AeadId,
+    key_bytes: @[u8; 32],
+    nonce_bytes: @[u8; 12],
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [u8]
+) -> Status
+    requires aad.length in AadLength && ciphertext.length in MessageLength && plaintext.length == ciphertext.length
+    reaches none
+{
+    transition aead {
+        AeadId::Aes256Gcm -> open_aes_gcm(key_bytes, nonce_bytes, aad, ciphertext, tag, plaintext),
+        AeadId::ChaCha20Poly1305 -> open_chacha(key_bytes, nonce_bytes, aad, ciphertext, tag, plaintext)
+    }
+
+    machine open_aes_gcm(
+        key_bytes: @[u8; 32],
+        nonce_bytes: @[u8; 12],
+        aad: @[u8],
+        ciphertext: @[u8],
+        tag: @Tag,
+        plaintext: @mutable [u8]
+    ) -> Status
+        requires aad.length in AadLength && ciphertext.length in MessageLength && plaintext.length == ciphertext.length
+    {
+        let key: |aes_gcm|::Key<'_> = |aes_gcm|::Key { bytes: key_bytes };
+        let nonce: |aes_gcm|::Nonce = |aes_gcm|::Nonce { bytes: $nonce_bytes };
+        let raw_tag: |aes_gcm|::Tag = |aes_gcm|::Tag { bytes: tag.bytes };
+        let status: |aes_gcm|::Status = |aes_gcm|::open(@key, @nonce, aad, ciphertext, @raw_tag, plaintext);
+        transition status {
+            |aes_gcm|::Status::Success -> Status::Success,
+            |aes_gcm|::Status::Rejected -> Status::Rejected,
+            |aes_gcm|::Status::InvalidInput -> Status::InvalidInput,
+            |aes_gcm|::Status::Exhausted -> Status::SequenceOverflow
+        }
+    }
+
+    machine open_chacha(
+        key_bytes: @[u8; 32],
+        nonce_bytes: @[u8; 12],
+        aad: @[u8],
+        ciphertext: @[u8],
+        tag: @Tag,
+        plaintext: @mutable [u8]
+    ) -> Status
+        requires ciphertext.length in MessageLength && plaintext.length == ciphertext.length
+    {
+        let key: |chacha_aead|::Key<'_> = |chacha_aead|::Key { bytes: key_bytes };
+        let nonce: |chacha_aead|::Nonce = |chacha_aead|::Nonce { bytes: $nonce_bytes };
+        let raw_tag: |chacha_aead|::Tag = |chacha_aead|::Tag { bytes: tag.bytes };
+        let status: |chacha_aead|::Status = |chacha_aead|::open(@key, @nonce, aad, ciphertext, @raw_tag, plaintext);
+        transition status {
+            |chacha_aead|::Status::Success -> Status::Success,
+            |chacha_aead|::Status::Rejected -> Status::Rejected,
+            |chacha_aead|::Status::InvalidInput -> Status::InvalidInput,
+            |chacha_aead|::Status::Exhausted -> Status::SequenceOverflow
+        }
+    }
+}
+
+machine copy_slice(
+    source: @[u8],
+    destination: @mutable [u8],
+    offset: u64
+)
+    requires source.length == destination.length && offset <= source.length
+    terminates by source.length - offset
+    reaches none
+{
+    transition {
+        offset < source.length -> step(source, destination, offset),
+        _ -> {}
+    }
+
+    machine step(
+        source: @[u8],
+        destination: @mutable [u8],
+        offset: u64
+    )
+        requires source.length == destination.length && offset < source.length
+        terminates by source.length - offset
+    {
+        destination[offset] = source[offset];
+        copy_slice(source, destination, offset + 1)
+    }
+}
+
+machine copy_into_offset(
+    source: @[u8],
+    destination: @mutable [u8],
+    dst_offset: u64,
+    index: u64
+)
+    requires dst_offset <= destination.length && source.length <= destination.length - dst_offset && index <= source.length
+    terminates by source.length - index
+    reaches none
+{
+    transition {
+        index < source.length -> step(source, destination, dst_offset, index),
+        _ -> {}
+    }
+
+    machine step(
+        source: @[u8],
+        destination: @mutable [u8],
+        dst_offset: u64,
+        index: u64
+    )
+        requires dst_offset <= destination.length && source.length <= destination.length - dst_offset && index < source.length
+        terminates by source.length - index
+    {
+        destination[dst_offset + index] = source[index];
+        copy_into_offset(source, destination, dst_offset, index + 1)
+    }
+}
+
+machine copy_from_76<const DST: u64>(
+    source: @[u8; 76],
+    destination: @mutable [u8; DST],
+    src_offset: u64,
+    index: u64
+)
+    requires src_offset <= 76u64 && DST <= 76u64 - src_offset && index <= DST
+    terminates by DST - index
+    reaches none
+{
+    transition {
+        index < DST -> step::<DST>(source, destination, src_offset, index),
+        _ -> {}
+    }
+
+    machine step<const DST: u64>(
+        source: @[u8; 76],
+        destination: @mutable [u8; DST],
+        src_offset: u64,
+        index: u64
+    )
+        requires src_offset <= 76u64 && DST <= 76u64 - src_offset && index < DST
+        terminates by DST - index
+    {
+        destination[index] = source[src_offset + index];
+        copy_from_76::<DST>(source, destination, src_offset, index + 1)
+    }
+}
+
+machine clear_array<const N: u64>(
+    buffer: @mutable [u8; N],
+    index: u64,
+    target [erased]: u64
+)
+    requires N > 0 && index <= N && target < N
+    requires index <= target || buffer[target] == 0
+    ensures buffer[target] == 0
+    terminates by N - index
+    reaches none
+{
+    transition {
+        index < N -> step::<N>(buffer, index, target),
+        _ -> {}
+    }
+
+    machine step<const N: u64>(
+        buffer: @mutable [u8; N],
+        index: u64,
+        target [erased]: u64
+    )
+        requires N > 0 && index < N && target < N
+        requires index <= target || buffer[target] == 0
+        ensures buffer[target] == 0
+        terminates by N - index
+    {
+        buffer[index] = 0;
+        clear_array::<N>(buffer, index + 1, target)
+    }
+}

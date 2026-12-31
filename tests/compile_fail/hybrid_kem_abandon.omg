@@ -1,0 +1,17 @@
+use {crypto_native}/pq/x25519_mlkem768.omg as hybrid_kem;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 2432];
+    mutable share: |hybrid_kem|::ClientShare;
+    mutable seed_d: [u8; 32];
+    mutable seed_z: [u8; 32];
+    mutable x_sk: [u8; 32];
+    match true {
+        true -> {
+            let key: |hybrid_kem|::DecapsulationKey<'_> = |hybrid_kem|::generate(@seed_d, @seed_z, @x_sk, @mutable storage, @mutable share);
+        },
+        false -> {}
+    };
+}

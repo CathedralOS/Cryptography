@@ -1,0 +1,447 @@
+// Pure-Omega (`reaches none`) RFC 10024 X25519MLKEM768 hybrid post-quantum KEM
+// (IANA NamedGroup 0x11EC) combining FIPS 203 ML-KEM-768 and RFC 7748 X25519
+// with ML-KEM-768 first in client share, server share, and 64-byte shared secret.
+// Enforces FIPS 203 §7.2/§7.3 key validation, X25519 low-order rejection,
+// branchless ML-KEM implicit rejection, observable secret wiping, and a linear
+// AccessPlan-enforced DecapsulationKey handle.
+use curve25519/x25519.omg;
+use pq/ml_kem768.omg;
+use wipe.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+
+public const IANA_GROUP_ID: u16 = 0x11ECu16;
+public const CLIENT_SHARE_LEN: u64 = 1216u64;
+public const SERVER_SHARE_LEN: u64 = 1120u64;
+public const SHARED_SECRET_LEN: u64 = 64u64;
+public const SECRET_KEY_LEN: u64 = 2432u64;
+
+public data Status [copy] {
+    case Success;
+    case InvalidClientShare;
+    case InvalidSecretKey;
+    case LowOrderX25519Peer;
+}
+
+// Client share (encapsulation key): ML-KEM-768 ek (1184B) || X25519 pk (32B).
+public data ClientShare [copy] {
+    bytes: [u8; 1216];
+}
+
+// Server share (ciphertext): ML-KEM-768 ct (1088B) || X25519 ephemeral pk (32B).
+public data ServerShare [copy] {
+    bytes: [u8; 1120];
+}
+
+// Combined shared secret: ML-KEM-768 ss (32B) || X25519 ss (32B).
+public data SharedSecret [copy] {
+    bytes: [u8; 64];
+}
+
+public data EncapResult [copy] {
+    status: Status;
+    server_share: ServerShare;
+    shared_secret: SharedSecret;
+}
+
+// Linear, non-copyable X25519MLKEM768 decapsulation key enforced by AccessPlan.
+// Storage layout: ML-KEM-768 dk (2400B) || X25519 secret scalar (32B).
+public data DecapsulationKey<'storage> [linear]
+    access DecapsulationKeyAccess
+{
+    secret: @'storage mutable [u8; 2432];
+}
+
+DecapsulationKeyAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(
+            @schema,
+            |layout|::Issuance::Only {
+                routes: [
+                    |reflect|::callable(generate),
+                    |reflect|::callable(import_validated)
+                ]
+            }
+        );
+        |access|::allow_readers(@mutable plan, schema, [|reflect|::callable(client_share), |reflect|::callable(decapsulate), |reflect|::callable(close)]);
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
+        plan
+    }
+}
+
+public data ImportResult<'storage> [linear] {
+    case Ready(key: DecapsulationKey<'storage>);
+    case InvalidKey;
+}
+
+// Deterministic RFC 10024 key generation from ML-KEM-768 seeds (seed_d, seed_z)
+// and an X25519 32-byte secret scalar.
+public machine keygen_internal(
+    seed_d: @[u8; 32],
+    seed_z: @[u8; 32],
+    x25519_secret: @[u8; 32],
+    client_share_out: @mutable [u8; 1216],
+    secret_out: @mutable [u8; 2432]
+)
+    reaches none
+{
+    mutable mlkem_ek: [u8; 1184];
+    mutable mlkem_dk: [u8; 2400];
+    |ml_kem768|::keygen_internal(seed_d, seed_z, @mutable mlkem_ek, @mutable mlkem_dk);
+    let x25519_public: [u8; 32] = |x25519|::scalarmult_base(x25519_secret);
+    copy_into_slice(@mlkem_ek[..], @mutable client_share_out[0..1184], 0);
+    copy_into_slice(@x25519_public[..], @mutable client_share_out[1184..1216], 0);
+    copy_into_slice(@mlkem_dk[..], @mutable secret_out[0..2400], 0);
+    copy_into_slice(@x25519_secret[..], @mutable secret_out[2400..2432], 0);
+    |wipe|::wipe(@mutable mlkem_dk[..]);
+    clear_array::<2400>(@mutable mlkem_dk, 0, 0);
+}
+
+// Validate a serialized 2432-byte hybrid secret key (FIPS 203 §7.3 check on
+// the 2400-byte ML-KEM-768 decapsulation key prefix).
+public machine validate_secret_key(
+    secret_bytes: @[u8; 2432]
+) -> bool8
+    reaches none
+{
+    mutable mlkem_dk: [u8; 2400];
+    copy_from_slice(@secret_bytes[0..2400], @mutable mlkem_dk[..], 0);
+    let valid: bool8 = |ml_kem768|::validate_decapsulation_key(@mlkem_dk);
+    |wipe|::wipe(@mutable mlkem_dk[..]);
+    clear_array::<2400>(@mutable mlkem_dk, 0, 0);
+    valid
+}
+
+// Validate a 1216-byte client share (FIPS 203 §7.2 encapsulation key check on
+// the 1184-byte ML-KEM-768 prefix).
+public machine validate_client_share(
+    share: @ClientShare
+) -> bool8
+    reaches none
+{
+    mutable mlkem_ek: [u8; 1184];
+    copy_from_slice(@share.bytes[0..1184], @mutable mlkem_ek[..], 0);
+    |ml_kem768|::validate_encapsulation_key(@mlkem_ek)
+}
+
+// Generate a hybrid keypair directly into `storage` and return a linear handle.
+public machine generate<'s>(
+    seed_d: @[u8; 32],
+    seed_z: @[u8; 32],
+    x25519_secret: @[u8; 32],
+    storage: @'s mutable [u8; 2432],
+    client_share_out: @mutable ClientShare
+) -> DecapsulationKey<'s>
+    reaches none
+{
+    keygen_internal(seed_d, seed_z, x25519_secret, @mutable client_share_out.bytes, storage);
+    DecapsulationKey { secret: storage }
+}
+
+// Import an existing 2432-byte hybrid secret key after FIPS 203 §7.3 validation.
+public machine import_validated<'s>(
+    storage: @'s mutable [u8; 2432]
+) -> ImportResult<'s>
+    reaches none
+{
+    let valid: bool8 = validate_secret_key(@$storage);
+    transition valid {
+        true -> ImportResult::Ready { key: DecapsulationKey { secret: storage } },
+        false -> ImportResult::InvalidKey
+    }
+}
+
+// Derive the 1216-byte public client share from a linear DecapsulationKey.
+public machine client_share<'s>(
+    key: @DecapsulationKey<'s>
+) -> ClientShare
+    reaches none
+{
+    mutable share_bytes: [u8; 1216];
+    mutable mlkem_ek: [u8; 1184];
+    mutable x25519_sk: [u8; 32];
+    copy_from_2432::<1184>(@$key.secret, @mutable mlkem_ek, 1152u64, 0u64);
+    copy_from_2432::<32>(@$key.secret, @mutable x25519_sk, 2400u64, 0u64);
+    let x25519_pk: [u8; 32] = |x25519|::scalarmult_base(@x25519_sk);
+    copy_into_slice(@mlkem_ek[..], @mutable share_bytes[0..1184], 0);
+    copy_into_slice(@x25519_pk[..], @mutable share_bytes[1184..1216], 0);
+    |wipe|::wipe(@mutable x25519_sk[..]);
+    clear_array::<32>(@mutable x25519_sk, 0, 0);
+    ClientShare { bytes: share_bytes }
+}
+
+// Deterministic RFC 10024 encapsulation. Validates ML-KEM-768 ek per FIPS 203
+// §7.2 and rejects any low-order X25519 peer share (zeroing outputs on error).
+public machine encapsulate_deterministic(
+    share: @ClientShare,
+    mlkem_coins: @[u8; 32],
+    x25519_ephemeral_secret: @[u8; 32]
+) -> EncapResult
+    reaches none
+{
+    mutable mlkem_ek_bytes: [u8; 1184];
+    mutable x25519_peer: [u8; 32];
+    copy_from_slice(@share.bytes[0..1184], @mutable mlkem_ek_bytes[..], 0);
+    copy_from_slice(@share.bytes[1184..1216], @mutable x25519_peer[..], 0);
+    let mlkem_ek: |ml_kem768|::EncapsulationKey = |ml_kem768|::EncapsulationKey { bytes: mlkem_ek_bytes };
+    let mlkem_res: |ml_kem768|::EncapResult = |ml_kem768|::encapsulate_deterministic(@mlkem_ek, mlkem_coins);
+    let mlkem_ok: bool8 = mlkem_res.status in |ml_kem768|::Status::Success;
+    mutable mlkem_ss_buf: [u8; 32] = mlkem_res.shared_secret.bytes;
+    transition mlkem_ok {
+        false -> EncapResult {
+                status: Status::InvalidClientShare,
+                server_share: ServerShare { .. },
+                shared_secret: SharedSecret { .. }
+            },
+        true -> finish_encap(@mlkem_res.ciphertext.bytes, @mutable mlkem_ss_buf, @x25519_peer, x25519_ephemeral_secret)
+    }
+
+    machine finish_encap(
+        mlkem_ct: @[u8; 1088],
+        mlkem_ss: @mutable [u8; 32],
+        x25519_peer: @[u8; 32],
+        x25519_ephemeral_secret: @[u8; 32]
+    ) -> EncapResult
+        reaches none
+    {
+        mutable x25519_ss: |x25519|::SharedSecret = |x25519|::SharedSecret { .. };
+        let dh_status: |x25519|::Status = |x25519|::diffie_hellman(x25519_ephemeral_secret, x25519_peer, @mutable x25519_ss);
+        let dh_ok: bool8 = dh_status in |x25519|::Status::Success;
+        mutable server_share_bytes: [u8; 1120];
+        mutable combined_ss: [u8; 64];
+        match dh_ok {
+            true -> {
+                let x25519_eph_pk: [u8; 32] = |x25519|::scalarmult_base(x25519_ephemeral_secret);
+                copy_into_slice(@mlkem_ct[..], @mutable server_share_bytes[0..1088], 0);
+                copy_into_slice(@x25519_eph_pk[..], @mutable server_share_bytes[1088..1120], 0);
+                copy_into_slice(@mlkem_ss[..], @mutable combined_ss[0..32], 0);
+                copy_into_slice(@x25519_ss.bytes[..], @mutable combined_ss[32..64], 0);
+            },
+            false -> {}
+        };
+        |wipe|::wipe(@mutable mlkem_ss[..]);
+        |wipe|::wipe(@mutable x25519_ss.bytes[..]);
+        clear_array::<32>(mlkem_ss, 0, 0);
+        clear_array::<32>(@mutable x25519_ss.bytes, 0, 0);
+        transition dh_ok {
+            true ->
+                EncapResult {
+                    status: Status::Success,
+                    server_share: ServerShare { bytes: server_share_bytes },
+                    shared_secret: SharedSecret { bytes: combined_ss }
+                },
+            false -> EncapResult {
+                    status: Status::LowOrderX25519Peer,
+                    server_share: ServerShare { .. },
+                    shared_secret: SharedSecret { .. }
+                }
+        }
+    }
+}
+
+// Decapsulate a 1120-byte server share into a 64-byte combined shared secret
+// (`mlkem_ss || x25519_ss`). ML-KEM uses branchless implicit rejection; any
+// low-order X25519 peer share is rejected and zeroes `shared_secret_out`.
+public machine decapsulate<'s>(
+    key: @DecapsulationKey<'s>,
+    server_share: @ServerShare,
+    shared_secret_out: @mutable SharedSecret
+) -> Status
+    ensures (result in Status::Success) || shared_secret_out.bytes[0] == 0
+    reaches none
+{
+    mutable mlkem_dk: [u8; 2400];
+    mutable mlkem_ct: [u8; 1088];
+    mutable x25519_sk: [u8; 32];
+    mutable x25519_peer: [u8; 32];
+    copy_from_2432::<2400>(@$key.secret, @mutable mlkem_dk, 0u64, 0u64);
+    copy_from_slice(@server_share.bytes[0..1088], @mutable mlkem_ct[..], 0);
+    copy_from_2432::<32>(@$key.secret, @mutable x25519_sk, 2400u64, 0u64);
+    copy_from_slice(@server_share.bytes[1088..1120], @mutable x25519_peer[..], 0);
+    let mlkem_ct_wrapped: |ml_kem768|::Ciphertext = |ml_kem768|::Ciphertext { bytes: mlkem_ct };
+    mutable mlkem_ss: |ml_kem768|::SharedSecret = |ml_kem768|::decapsulate_raw(@mlkem_dk, @mlkem_ct_wrapped);
+    mutable x25519_ss: |x25519|::SharedSecret = |x25519|::SharedSecret { .. };
+    let dh_status: |x25519|::Status = |x25519|::diffie_hellman(@x25519_sk, @x25519_peer, @mutable x25519_ss);
+    let dh_ok: bool8 = dh_status in |x25519|::Status::Success;
+    |wipe|::wipe(@mutable mlkem_dk[..]);
+    |wipe|::wipe(@mutable x25519_sk[..]);
+    clear_array::<2400>(@mutable mlkem_dk, 0, 0);
+    clear_array::<32>(@mutable x25519_sk, 0, 0);
+    transition dh_ok {
+        true -> finish_ok(@mutable mlkem_ss.bytes, @mutable x25519_ss.bytes, shared_secret_out),
+        false -> finish_fail(@mutable mlkem_ss.bytes, @mutable x25519_ss.bytes, shared_secret_out)
+    }
+
+    machine finish_ok(
+        mlkem_ss: @mutable [u8; 32],
+        x25519_ss: @mutable [u8; 32],
+        shared_secret_out: @mutable SharedSecret
+    ) -> Status
+        ensures result in Status::Success
+    {
+        copy_into_slice(@mlkem_ss[..], @mutable shared_secret_out.bytes[0..32], 0);
+        copy_into_slice(@x25519_ss[..], @mutable shared_secret_out.bytes[32..64], 0);
+        |wipe|::wipe(@mutable mlkem_ss[..]);
+        |wipe|::wipe(@mutable x25519_ss[..]);
+        clear_array::<32>(mlkem_ss, 0, 0);
+        clear_array::<32>(x25519_ss, 0, 0);
+        Status::Success
+    }
+
+    machine finish_fail(
+        mlkem_ss: @mutable [u8; 32],
+        x25519_ss: @mutable [u8; 32],
+        shared_secret_out: @mutable SharedSecret
+    ) -> Status
+        ensures (result in Status::LowOrderX25519Peer) && shared_secret_out.bytes[0] == 0
+    {
+        |wipe|::wipe(@mutable mlkem_ss[..]);
+        |wipe|::wipe(@mutable x25519_ss[..]);
+        clear_array::<32>(mlkem_ss, 0, 0);
+        clear_array::<32>(x25519_ss, 0, 0);
+        |wipe|::wipe(@mutable shared_secret_out.bytes[..]);
+        clear_array::<64>(@mutable shared_secret_out.bytes, 0, 0);
+        Status::LowOrderX25519Peer
+    }
+}
+
+// Consume the linear DecapsulationKey and observably + provably zeroize all 2432 bytes.
+public machine close<'s>(
+    key: DecapsulationKey<'s>
+)
+    reaches none
+{
+    let DecapsulationKey { secret } = move key;
+    erase_secret(secret, 0);
+}
+
+machine erase_secret(
+    storage: @mutable [u8; 2432],
+    target [erased]: u64
+)
+    requires target < 2432
+    ensures storage[target] == 0
+    reaches none
+{
+    |wipe|::wipe(@mutable storage[..]);
+    clear_array::<2432>(storage, 0, target);
+}
+
+machine copy_into_slice(
+    source: @[u8],
+    destination: @mutable [u8],
+    offset: u64
+)
+    requires source.length == destination.length && offset <= source.length
+    terminates by source.length - offset
+    reaches none
+{
+    transition {
+        offset < source.length -> step(source, destination, offset),
+        _ -> {}
+    }
+
+    machine step(
+        source: @[u8],
+        destination: @mutable [u8],
+        offset: u64
+    )
+        requires source.length == destination.length && offset < source.length
+        terminates by source.length - offset
+    {
+        destination[offset] = source[offset];
+        copy_into_slice(source, destination, offset + 1)
+    }
+}
+
+machine copy_from_slice(
+    source: @[u8],
+    destination: @mutable [u8],
+    offset: u64
+)
+    requires source.length == destination.length && offset <= source.length
+    terminates by source.length - offset
+    reaches none
+{
+    transition {
+        offset < source.length -> step(source, destination, offset),
+        _ -> {}
+    }
+
+    machine step(
+        source: @[u8],
+        destination: @mutable [u8],
+        offset: u64
+    )
+        requires source.length == destination.length && offset < source.length
+        terminates by source.length - offset
+    {
+        destination[offset] = source[offset];
+        copy_from_slice(source, destination, offset + 1)
+    }
+}
+
+machine copy_from_2432<const DST: u64>(
+    source: @[u8; 2432],
+    destination: @mutable [u8; DST],
+    src_offset: u64,
+    index: u64
+)
+    requires src_offset <= 2432u64 && DST <= 2432u64 - src_offset && index <= DST
+    terminates by DST - index
+    reaches none
+{
+    transition {
+        index < DST -> step::<DST>(source, destination, src_offset, index),
+        _ -> {}
+    }
+
+    machine step<const DST: u64>(
+        source: @[u8; 2432],
+        destination: @mutable [u8; DST],
+        src_offset: u64,
+        index: u64
+    )
+        requires src_offset <= 2432u64 && DST <= 2432u64 - src_offset && index < DST
+        terminates by DST - index
+    {
+        destination[index] = source[src_offset + index];
+        copy_from_2432::<DST>(source, destination, src_offset, index + 1)
+    }
+}
+
+machine clear_array<const N: u64>(
+    buffer: @mutable [u8; N],
+    index: u64,
+    target [erased]: u64
+)
+    requires N > 0 && index <= N && target < N
+    requires index <= target || buffer[target] == 0
+    ensures buffer[target] == 0
+    terminates by N - index
+    reaches none
+{
+    transition {
+        index < N -> step::<N>(buffer, index, target),
+        _ -> {}
+    }
+
+    machine step<const N: u64>(
+        buffer: @mutable [u8; N],
+        index: u64,
+        target [erased]: u64
+    )
+        requires N > 0 && index < N && target < N
+        requires index <= target || buffer[target] == 0
+        ensures buffer[target] == 0
+        terminates by N - index
+    {
+        buffer[index] = 0;
+        clear_array::<N>(buffer, index + 1, target)
+    }
+}
