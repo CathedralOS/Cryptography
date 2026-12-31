@@ -165,7 +165,7 @@ build-constant-time: format-check
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/arm64/constant_time tools/constant_time/build.omg </dev/null
 	sha256sum build/constant_time/constant_time build/arm64/constant_time/constant_time >build/constant-time-sha256.txt
 
-verify-constant-time: build-constant-time verify-comparison native_aead curve25519 pq build-arm64
+verify-constant-time: build-constant-time verify-comparison native native_aead curve25519 pq build-arm64
 	timeout 20 build/constant_time/constant_time </dev/null >build/constant-time-audit.txt
 	cat build/constant-time-audit.txt
 

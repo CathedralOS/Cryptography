@@ -18,7 +18,7 @@ machine main()
 machine rows(
     completed: u64
 )
-    requires completed <= 13
+    requires completed <= 21
     blocks?
     terminates?
 {
@@ -26,13 +26,13 @@ machine rows(
     let read: |console|::LineReadResult = blocks? |console|::Console::read_line(@mutable line[..]);
     let accepted: bool8 = match read {
         |console|::LineReadResult::LineComplete { count } -> validate(@line, count, completed),
-        |console|::LineReadResult::EndOfInput { count } -> count == 0 && completed == 13,
+        |console|::LineReadResult::EndOfInput { count } -> count == 0 && completed == 21,
         _ -> false
     };
     transition {
         !accepted -> fail("benchmark changed, malformed, or over 25 percent slower"),
-        completed < 13 -> blocks? rows(completed + 1),
-        _ -> |console|::Console::write_line("12 workloads within 25 percent of baseline")
+        completed < 21 -> blocks? rows(completed + 1),
+        _ -> |console|::Console::write_line("20 workloads within 25 percent of baseline")
     }
 }
 
@@ -42,7 +42,7 @@ machine validate(
     completed: u64
 ) -> bool8 {
     let accepted: bool8 = match {
-        length == 0 || length > 512 || completed >= 13 -> false,
+        length == 0 || length > 512 || completed >= 21 -> false,
         completed == 0 ->
             |slice|::bytes_equal(
                 @line[..length - 1],
@@ -99,6 +99,14 @@ machine known(
         10 -> |slice|::bytes_equal(prefix, "hmac_sha256,32,50000"),
         11 -> |slice|::bytes_equal(prefix, "hmac_sha256,1024,4096"),
         12 -> |slice|::bytes_equal(prefix, "hmac_sha256,65536,128"),
+        13 -> |slice|::bytes_equal(prefix, "chacha20_block,64,50000"),
+        14 -> |slice|::bytes_equal(prefix, "chacha20_simd_block,64,50000"),
+        15 -> |slice|::bytes_equal(prefix, "chacha20_poly1305,1024,2048"),
+        16 -> |slice|::bytes_equal(prefix, "aes256_gcm,1024,256"),
+        17 -> |slice|::bytes_equal(prefix, "x25519,32,32"),
+        18 -> |slice|::bytes_equal(prefix, "ed25519_sign,64,32"),
+        19 -> |slice|::bytes_equal(prefix, "ml_kem768_encap,32,32"),
+        20 -> |slice|::bytes_equal(prefix, "ml_dsa65_verify,64,32"),
         _ -> false
     }
 }

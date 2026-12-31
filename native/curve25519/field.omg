@@ -17,11 +17,9 @@ const BASE26: u64 = 67108864;
 const BASE25: u64 = 33554432;
 const MASK26: u64 = 67108863;
 const MASK25: u64 = 33554431;
-const P0: u64 = 67108845;
 const TWO_P0: u64 = 134217690;
 const TWO_P_EVEN: u64 = 134217726;
 const TWO_P_ODD: u64 = 67108862;
-const PAIR_BASE: u64 = 2251799813685248;
 
 public data FieldElement [copy] {
     l0: u64;
