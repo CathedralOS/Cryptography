@@ -1,0 +1,179 @@
+// OS-seeded key generation, encapsulation, and hedged signing over `{crypto_native}`.
+// Reaches ONLY `|random|::Random` (zero FFI, zero dynamic linkage, zero
+// filesystem, network, or clock access). Every temporary seed buffer is
+// zeroized before returning; every entropy failure fails closed and wipes
+// caller-supplied secret storage.
+use random.omg as csprng;
+use {crypto_native}/curve25519/ed25519.omg;
+use {crypto_native}/curve25519/x25519.omg;
+use {crypto_native}/pq/ml_dsa65.omg;
+use {crypto_native}/pq/ml_kem768.omg;
+use {system}/random/random.omg;
+
+public data MlKem768EncapOutcome [copy] {
+    case Ready(result: |ml_kem768|::EncapResult);
+    case EntropyUnavailable;
+}
+
+public data MlDsa65SignOutcome [copy] {
+    case Ready(result: |ml_dsa65|::SignResult);
+    case EntropyUnavailable;
+}
+
+// Draw a fresh 32-byte OS-random AEAD key (for `session::start` or
+// `aes256_gcm_session::start`). Fails closed with full zeroization on error.
+public machine generate_aead_key(
+    key_storage: @mutable [u8; 32]
+) -> bool8
+    blocks?
+    reaches |random|::Random
+{
+    blocks? |csprng|::fill_secret::<32>(key_storage)
+}
+
+// Draw a fresh 32-byte OS-random X25519 secret scalar and compute its public key.
+// Pass `secret_storage` to `|x25519|::start` to bind a linear `SecretKey`.
+public machine generate_x25519_keypair(
+    secret_storage: @mutable [u8; 32],
+    public_out: @mutable |x25519|::PublicKey
+) -> bool8
+    blocks?
+    reaches |random|::Random
+{
+    $public_out = |x25519|::PublicKey { .. };
+    let ok: bool8 = blocks? |csprng|::fill_secret::<32>(secret_storage);
+    transition ok {
+        true -> derive_x25519_pub(secret_storage, public_out),
+        false -> false
+    }
+
+    machine derive_x25519_pub(
+        secret_storage: @mutable [u8; 32],
+        public_out: @mutable |x25519|::PublicKey
+    ) -> bool8
+        reaches none
+    {
+        $public_out = |x25519|::PublicKey { bytes: |x25519|::scalarmult_base(@$secret_storage) };
+        true
+    }
+}
+
+// Draw a fresh 32-byte OS-random Ed25519 seed and compute its public key.
+// Pass `seed_storage` to `|ed25519|::from_seed` to bind a linear `SigningKey`.
+public machine generate_ed25519_keypair(
+    seed_storage: @mutable [u8; 32],
+    public_out: @mutable |ed25519|::PublicKey
+) -> bool8
+    blocks?
+    reaches |random|::Random
+{
+    $public_out = |ed25519|::PublicKey { .. };
+    let ok: bool8 = blocks? |csprng|::fill_secret::<32>(seed_storage);
+    transition ok {
+        true -> derive_ed25519_pub(seed_storage, public_out),
+        false -> false
+    }
+
+    machine derive_ed25519_pub(
+        seed_storage: @mutable [u8; 32],
+        public_out: @mutable |ed25519|::PublicKey
+    ) -> bool8
+        reaches none
+    {
+        $public_out = |ed25519|::PublicKey { bytes: |ed25519|::public_key_from_seed(@$seed_storage) };
+        true
+    }
+}
+
+// Draw fresh 32-byte (d, z) seeds, run FIPS 203 ML-KEM-768 keygen into
+// `dk_storage` and `ek_out`, and wipe both temporary seeds. Pass `dk_storage`
+// to `|ml_kem768|::import_validated` to bind a linear `DecapsulationKey`.
+public machine generate_ml_kem768_keypair(
+    dk_storage: @mutable [u8; 2400],
+    ek_out: @mutable |ml_kem768|::EncapsulationKey
+) -> bool8
+    blocks?
+    reaches |random|::Random
+{
+    $ek_out = |ml_kem768|::EncapsulationKey { .. };
+    mutable seed_d: [u8; 32];
+    mutable seed_z: [u8; 32];
+    let ok_d: bool8 = blocks? |csprng|::fill_secret::<32>(@mutable seed_d);
+    let ok_z: bool8 = match ok_d {
+        true -> blocks? |csprng|::fill_secret::<32>(@mutable seed_z),
+        false -> false
+    };
+    let ok: bool8 = ok_d && ok_z;
+    match ok {
+        true -> {
+            |ml_kem768|::keygen_internal(@seed_d, @seed_z, @mutable ek_out.bytes, dk_storage);
+        },
+        false -> {
+            |csprng|::clear_array::<2400>(dk_storage, 0, 0);
+        }
+    };
+    |csprng|::clear_array::<32>(@mutable seed_d, 0, 0);
+    |csprng|::clear_array::<32>(@mutable seed_z, 0, 0);
+    ok
+}
+
+// Draw a fresh 32-byte message seed `m`, encapsulate to `ek`, and wipe `m`.
+public machine encapsulate_ml_kem768(
+    ek: @|ml_kem768|::EncapsulationKey
+) -> MlKem768EncapOutcome
+    blocks?
+    reaches |random|::Random
+{
+    mutable seed_m: [u8; 32];
+    let ok: bool8 = blocks? |csprng|::fill_secret::<32>(@mutable seed_m);
+    let outcome: MlKem768EncapOutcome = match ok {
+        true -> MlKem768EncapOutcome::Ready { result: |ml_kem768|::encapsulate_deterministic(ek, @seed_m) },
+        false -> MlKem768EncapOutcome::EntropyUnavailable
+    };
+    |csprng|::clear_array::<32>(@mutable seed_m, 0, 0);
+    outcome
+}
+
+// Draw a fresh 32-byte seed, run FIPS 204 ML-DSA-65 keygen into `sk_storage`
+// and `pk_out`, and wipe the temporary seed. Pass `sk_storage` to
+// `|ml_dsa65|::from_bytes` to bind a linear `SigningKey`.
+public machine generate_ml_dsa65_keypair(
+    sk_storage: @mutable [u8; 4032],
+    pk_out: @mutable |ml_dsa65|::PublicKey
+) -> bool8
+    blocks?
+    reaches |random|::Random
+{
+    $pk_out = |ml_dsa65|::PublicKey { .. };
+    mutable seed: [u8; 32];
+    let ok: bool8 = blocks? |csprng|::fill_secret::<32>(@mutable seed);
+    match ok {
+        true -> {
+            |ml_dsa65|::keygen_internal(@seed, @mutable pk_out.bytes, sk_storage);
+        },
+        false -> {
+            |csprng|::clear_array::<4032>(sk_storage, 0, 0);
+        }
+    };
+    |csprng|::clear_array::<32>(@mutable seed, 0, 0);
+    ok
+}
+
+// Draw a fresh 32-byte hedging randomness `rnd`, sign with ML-DSA-65, and wipe `rnd`.
+public machine sign_ml_dsa65_hedged<'s>(
+    key: @|ml_dsa65|::SigningKey<'s>,
+    message: @[u8],
+    context: @[u8]
+) -> MlDsa65SignOutcome
+    blocks?
+    reaches |random|::Random
+{
+    mutable rnd: [u8; 32];
+    let ok: bool8 = blocks? |csprng|::fill_secret::<32>(@mutable rnd);
+    let outcome: MlDsa65SignOutcome = match ok {
+        true -> MlDsa65SignOutcome::Ready { result: |ml_dsa65|::sign_hedged(key, message, context, @rnd) },
+        false -> MlDsa65SignOutcome::EntropyUnavailable
+    };
+    |csprng|::clear_array::<32>(@mutable rnd, 0, 0);
+    outcome
+}

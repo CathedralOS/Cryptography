@@ -1,0 +1,14 @@
+use {omega}/build/dependency.omg;
+use {system}/random/random.omg;
+
+machine build(
+    plan: @mutable BuildPlan
+) {
+    plan.product = BuildProduct::Package { name: "crypto_entropy" };
+    let random_services: [BoundaryServiceReference; 1] = [Build::service::<|random|::Random>(plan)];
+    let system: DependencyDescription = |dependency|::from_source(Source::Bundled { name: "system" });
+    _ = |dependency|::add(plan, system, @random_services[..]);
+    let native_pkg: DependencyDescription = |dependency|::from_source(Source::Path { location: "../native" });
+    let none_services: [BoundaryServiceReference; 0] = [];
+    _ = |dependency|::add(plan, native_pkg, @none_services[..]);
+}

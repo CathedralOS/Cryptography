@@ -1,0 +1,332 @@
+// End-to-end verification of `{crypto_entropy}` (`reaches |random|::Random`
+// only, zero FFI, zero dynamic linkage) across ChaCha20-Poly1305, AES-256-GCM,
+// X25519, Ed25519, ML-KEM-768, and ML-DSA-65.
+use {crypto_entropy}/keygen.omg;
+use {crypto_entropy}/random.omg as csprng;
+use {crypto_native}/aead/aes256_gcm.omg as gcm;
+use {crypto_native}/aead/aes256_gcm_session.omg as gcm_session;
+use {crypto_native}/aead/chacha20_poly1305.omg as chacha;
+use {crypto_native}/aead/session.omg as chacha_session;
+use {crypto_native}/curve25519/ed25519.omg;
+use {crypto_native}/curve25519/x25519.omg;
+use {crypto_native}/pq/ml_dsa65.omg;
+use {crypto_native}/pq/ml_kem768.omg;
+use {system}/random/random.omg;
+
+public machine main()
+    blocks?
+    crashes? Trap
+    reaches |random|::Random
+{
+    blocks? check_raw_entropy();
+    blocks? check_chacha20_session();
+    blocks? check_aes256_gcm_session();
+    blocks? check_x25519_exchange();
+    blocks? check_ed25519_sign_verify();
+    blocks? check_ml_kem768_roundtrip();
+    blocks? check_ml_dsa65_hedged();
+}
+
+machine require_true(
+    condition: bool8
+)
+    crashes? Trap
+    reaches none
+{
+    transition condition {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    }
+}
+
+machine slices_equal(
+    left: @[u8],
+    right: @[u8],
+    index: u64
+) -> bool8
+    requires left.length == right.length && index <= left.length
+    terminates by left.length - index
+    reaches none
+{
+    transition {
+        index == left.length -> true,
+        left[index] != right[index] -> false,
+        _ -> slices_equal(left, right, index + 1)
+    }
+}
+
+machine all_zero(
+    slice: @[u8],
+    index: u64
+) -> bool8
+    requires index <= slice.length
+    terminates by slice.length - index
+    reaches none
+{
+    transition {
+        index == slice.length -> true,
+        slice[index] != 0 -> false,
+        _ -> all_zero(slice, index + 1)
+    }
+}
+
+machine check_raw_entropy()
+    blocks?
+    crashes? Trap
+    reaches |random|::Random
+{
+    mutable a: [u8; 32];
+    mutable b: [u8; 32];
+    require_true(blocks? |csprng|::fill_secret::<32>(@mutable a));
+    require_true(blocks? |csprng|::fill_secret::<32>(@mutable b));
+    require_true(!all_zero(@a[..], 0));
+    require_true(!all_zero(@b[..], 0));
+    require_true(!slices_equal(@a[..], @b[..], 0));
+
+    mutable raw: [u8; 48];
+    require_true(blocks? |csprng|::fill_bytes(@mutable raw[..]));
+    require_true(!all_zero(@raw[..], 0));
+}
+
+machine check_chacha20_session()
+    blocks?
+    crashes? Trap
+    reaches |random|::Random
+{
+    mutable key_storage: [u8; 32];
+    require_true(blocks? |keygen|::generate_aead_key(@mutable key_storage));
+    exercise_chacha(@mutable key_storage);
+    require_true(all_zero(@key_storage[..], 0));
+}
+
+machine exercise_chacha(
+    key_storage: @mutable [u8; 32]
+)
+    crashes? Trap
+    reaches none
+{
+    mutable sender: |chacha_session|::Sender<'_> = |chacha_session|::start(key_storage, 4);
+    let aad: [u8; 4] = [1, 2, 3, 4];
+    let msg: [u8; 11] = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+    mutable ct: [u8; 4096];
+    mutable nonce: |chacha|::Nonce;
+    mutable tag: |chacha|::Tag;
+    require_true(|chacha_session|::seal(@mutable sender, @aad[..], @msg[..], @mutable ct, @mutable nonce, @mutable tag) in |chacha|::Status::Success);
+    mutable plain: [u8; 4096];
+    require_true(|chacha_session|::open(@sender, @nonce, @aad[..], @ct[..11], @tag, @mutable plain) in |chacha|::Status::Success);
+    require_true(slices_equal(@plain[..11], @msg[..], 0));
+    |chacha_session|::close(move sender);
+}
+
+machine check_aes256_gcm_session()
+    blocks?
+    crashes? Trap
+    reaches |random|::Random
+{
+    mutable key_storage: [u8; 32];
+    require_true(blocks? |keygen|::generate_aead_key(@mutable key_storage));
+    exercise_gcm(@mutable key_storage);
+    require_true(all_zero(@key_storage[..], 0));
+}
+
+machine exercise_gcm(
+    key_storage: @mutable [u8; 32]
+)
+    crashes? Trap
+    reaches none
+{
+    mutable sender: |gcm_session|::Sender<'_> = |gcm_session|::start(key_storage, 4);
+    let aad: [u8; 5] = [5, 6, 7, 8, 9];
+    let msg: [u8; 13] = [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25];
+    mutable ct: [u8; 4096];
+    mutable nonce: |gcm|::Nonce;
+    mutable tag: |gcm|::Tag;
+    require_true(|gcm_session|::seal(@mutable sender, @aad[..], @msg[..], @mutable ct, @mutable nonce, @mutable tag) in |gcm|::Status::Success);
+    mutable plain: [u8; 4096];
+    require_true(|gcm_session|::open(@sender, @nonce, @aad[..], @ct[..13], @tag, @mutable plain) in |gcm|::Status::Success);
+    require_true(slices_equal(@plain[..13], @msg[..], 0));
+    |gcm_session|::close(move sender);
+}
+
+machine check_x25519_exchange()
+    blocks?
+    crashes? Trap
+    reaches |random|::Random
+{
+    mutable alice_buf: [u8; 32];
+    mutable bob_buf: [u8; 32];
+    mutable alice_pk: |x25519|::PublicKey;
+    mutable bob_pk: |x25519|::PublicKey;
+    require_true(blocks? |keygen|::generate_x25519_keypair(@mutable alice_buf, @mutable alice_pk));
+    require_true(blocks? |keygen|::generate_x25519_keypair(@mutable bob_buf, @mutable bob_pk));
+    require_true(!slices_equal(@alice_pk.bytes[..], @bob_pk.bytes[..], 0));
+    exercise_x25519(@mutable alice_buf, @alice_pk, @mutable bob_buf, @bob_pk);
+    require_true(all_zero(@alice_buf[..], 0));
+    require_true(all_zero(@bob_buf[..], 0));
+}
+
+machine exercise_x25519(
+    alice_buf: @mutable [u8; 32],
+    alice_pk: @|x25519|::PublicKey,
+    bob_buf: @mutable [u8; 32],
+    bob_pk: @|x25519|::PublicKey
+)
+    crashes? Trap
+    reaches none
+{
+    let alice_sk: |x25519|::SecretKey<'_> = |x25519|::start(alice_buf);
+    let bob_sk: |x25519|::SecretKey<'_> = |x25519|::start(bob_buf);
+    mutable ss_a: |x25519|::SharedSecret;
+    mutable ss_b: |x25519|::SharedSecret;
+    require_true(|x25519|::exchange(@alice_sk, bob_pk, @mutable ss_a) in |x25519|::Status::Success);
+    require_true(|x25519|::exchange(@bob_sk, alice_pk, @mutable ss_b) in |x25519|::Status::Success);
+    require_true(!all_zero(@ss_a.bytes[..], 0));
+    require_true(slices_equal(@ss_a.bytes[..], @ss_b.bytes[..], 0));
+    |x25519|::close(move alice_sk);
+    |x25519|::close(move bob_sk);
+}
+
+machine check_ed25519_sign_verify()
+    blocks?
+    crashes? Trap
+    reaches |random|::Random
+{
+    mutable seed_buf: [u8; 32];
+    mutable pk: |ed25519|::PublicKey;
+    require_true(blocks? |keygen|::generate_ed25519_keypair(@mutable seed_buf, @mutable pk));
+    exercise_ed25519(@mutable seed_buf, @pk);
+    require_true(all_zero(@seed_buf[..], 0));
+}
+
+machine exercise_ed25519(
+    seed_buf: @mutable [u8; 32],
+    pk: @|ed25519|::PublicKey
+)
+    crashes? Trap
+    reaches none
+{
+    let key: |ed25519|::SigningKey<'_> = |ed25519|::from_seed(seed_buf);
+    let msg: [u8; 16] = [
+        0x43, 0x61, 0x74, 0x68, 0x65, 0x64, 0x72, 0x61, 0x6C, 0x4F, 0x53, 0x20, 0x45, 0x64, 0x32, 0x35
+    ];
+    let sig: |ed25519|::Signature = |ed25519|::sign(@key, @msg[..]);
+    require_true(|ed25519|::verify(pk, @msg[..], @sig));
+    |ed25519|::close(move key);
+}
+
+machine check_ml_kem768_roundtrip()
+    blocks?
+    crashes? Trap
+    reaches |random|::Random
+{
+    mutable dk_buf: [u8; 2400];
+    mutable ek: |ml_kem768|::EncapsulationKey;
+    require_true(blocks? |keygen|::generate_ml_kem768_keypair(@mutable dk_buf, @mutable ek));
+    let enc_out: |keygen|::MlKem768EncapOutcome = blocks? |keygen|::encapsulate_ml_kem768(@ek);
+    transition enc_out {
+        |keygen|::MlKem768EncapOutcome::EntropyUnavailable -> {
+            crash Trap;
+        },
+        |keygen|::MlKem768EncapOutcome::Ready { result as enc } -> finish_ml_kem768(@mutable dk_buf, @enc)
+    }
+}
+
+machine finish_ml_kem768(
+    dk_buf: @mutable [u8; 2400],
+    enc: @|ml_kem768|::EncapResult
+)
+    crashes? Trap
+    reaches none
+{
+    require_true(enc.status in |ml_kem768|::Status::Success);
+    verify_ml_kem768_decap(dk_buf, enc);
+    require_true(all_zero(@dk_buf[..], 0));
+}
+
+machine verify_ml_kem768_decap(
+    dk_buf: @mutable [u8; 2400],
+    enc: @|ml_kem768|::EncapResult
+)
+    crashes? Trap
+    reaches none
+{
+    let imported: |ml_kem768|::ImportResult<'_> = |ml_kem768|::import_validated(dk_buf);
+    transition move imported {
+        |ml_kem768|::ImportResult::Invalid -> {
+            crash Trap;
+        },
+        |ml_kem768|::ImportResult::Valid { key } -> decap_and_close(move key, enc)
+    }
+
+    machine decap_and_close<'s>(
+        key: |ml_kem768|::DecapsulationKey<'s>,
+        enc: @|ml_kem768|::EncapResult
+    )
+        crashes? Trap
+        reaches none
+    {
+        let dec_ss: |ml_kem768|::SharedSecret = |ml_kem768|::decapsulate(@key, @enc.ciphertext);
+        require_true(!all_zero(@dec_ss.bytes[..], 0));
+        require_true(slices_equal(@dec_ss.bytes[..], @enc.shared_secret.bytes[..], 0));
+        |ml_kem768|::close(move key);
+    }
+}
+
+machine check_ml_dsa65_hedged()
+    blocks?
+    crashes? Trap
+    reaches |random|::Random
+{
+    mutable sk_buf: [u8; 4032];
+    mutable pk: |ml_dsa65|::PublicKey;
+    require_true(blocks? |keygen|::generate_ml_dsa65_keypair(@mutable sk_buf, @mutable pk));
+    blocks? exercise_ml_dsa65(@mutable sk_buf, @pk);
+    require_true(all_zero(@sk_buf[..], 0));
+}
+
+machine exercise_ml_dsa65(
+    sk_buf: @mutable [u8; 4032],
+    pk: @|ml_dsa65|::PublicKey
+)
+    blocks?
+    crashes? Trap
+    reaches |random|::Random
+{
+    let key: |ml_dsa65|::SigningKey<'_> = |ml_dsa65|::from_bytes(sk_buf);
+    let msg: [u8; 12] = [
+        0x4D, 0x4C, 0x2D, 0x44, 0x53, 0x41, 0x2D, 0x36, 0x35, 0x2D, 0x4F, 0x4B
+    ];
+    let ctx: [u8; 4] = [0x74, 0x65, 0x73, 0x74];
+    let sig_out: |keygen|::MlDsa65SignOutcome = blocks? |keygen|::sign_ml_dsa65_hedged(@key, @msg[..], @ctx[..]);
+    transition sig_out {
+        |keygen|::MlDsa65SignOutcome::EntropyUnavailable -> abort_ml_dsa65(move key),
+        |keygen|::MlDsa65SignOutcome::Ready { result as sr } -> finish_ml_dsa65(move key, pk, @msg[..], @ctx[..], @sr)
+    }
+
+    machine abort_ml_dsa65<'s>(
+        key: |ml_dsa65|::SigningKey<'s>
+    )
+        crashes Trap
+        reaches none
+    {
+        |ml_dsa65|::close(move key);
+        crash Trap;
+    }
+
+    machine finish_ml_dsa65<'s>(
+        key: |ml_dsa65|::SigningKey<'s>,
+        pk: @|ml_dsa65|::PublicKey,
+        msg: @[u8],
+        ctx: @[u8],
+        sr: @|ml_dsa65|::SignResult
+    )
+        crashes? Trap
+        reaches none
+    {
+        require_true(sr.status in |ml_dsa65|::Status::Success);
+        require_true(|ml_dsa65|::verify_pure(pk, msg, ctx, @sr.signature));
+        |ml_dsa65|::close(move key);
+    }
+}

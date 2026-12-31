@@ -1,6 +1,6 @@
 OMEGA ?= omega
-SOURCES := build.omg openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg native/hash/sha2/*.omg examples/*/*.omg tests/*/*.omg benchmarks/*.omg benchmarks/compare/*.omg tools/constant_time/*.omg
-SUITES := digests authentication aead unavailable native native_aead curve25519 pq long reference differential
+SOURCES := build.omg openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg native/hash/sha2/*.omg entropy/*.omg examples/*/*.omg tests/*/*.omg benchmarks/*.omg benchmarks/compare/*.omg tools/constant_time/*.omg
+SUITES := digests authentication aead unavailable native native_aead curve25519 pq entropy long reference differential
 EXAMPLES := native_mac hosted_records
 
 .PHONY: verify format-check verify-native verify-openssl verify-differential verify-faults interpreted $(SUITES)
@@ -80,11 +80,12 @@ interpreted: format-check
 	timeout 120 $(OMEGA) run tests/native/build.omg </dev/null
 	timeout 120 $(OMEGA) run tests/native_aead/build.omg </dev/null
 
-verify-native: native native_aead curve25519 pq long reference interpreted
+verify-native: native native_aead curve25519 pq entropy long reference interpreted
 	timeout 20 build/native/native_vectors </dev/null
 	timeout 20 build/native_aead/native_aead </dev/null
 	timeout 20 build/curve25519/curve25519 </dev/null
 	timeout 20 build/pq/pq </dev/null
+	timeout 20 build/entropy/entropy </dev/null
 	timeout 20 build/reference/reference </dev/null
 	timeout 20 build/long/million </dev/null
 
@@ -115,6 +116,8 @@ build-arm64: format-check
 	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/curve25519 tests/curve25519/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/pq/build.omg </dev/null
 	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/pq tests/pq/build.omg </dev/null
+	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/entropy/build.omg </dev/null
+	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/entropy tests/entropy/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/reference/build.omg </dev/null
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/arm64/reference tests/reference/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/long/build.omg </dev/null
@@ -166,8 +169,8 @@ verify-constant-time: build-constant-time verify-comparison native_aead curve255
 	timeout 20 build/constant_time/constant_time </dev/null >build/constant-time-audit.txt
 	cat build/constant-time-audit.txt
 
-PURE_BINARIES := build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/pq/pq build/reference/reference build/long/million build/examples/native_mac/native_mac build/faults/faults build/comparison/comparison build/constant_time/constant_time \
-                 build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/pq/pq build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison build/arm64/constant_time/constant_time
+PURE_BINARIES := build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/pq/pq build/entropy/entropy build/reference/reference build/long/million build/examples/native_mac/native_mac build/faults/faults build/comparison/comparison build/constant_time/constant_time \
+                 build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/pq/pq build/arm64/entropy/entropy build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison build/arm64/constant_time/constant_time
 
 # Compile representative consumers again with all stage validators enabled.
 # Compare the resulting files to the ordinary binaries under test.
@@ -185,6 +188,8 @@ qualify: verify build-arm64 verify-comparison build-comparator verify-constant-t
 	cmp build/curve25519/curve25519 build/validated/curve25519/curve25519
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/pq tests/pq/build.omg </dev/null
 	cmp build/pq/pq build/validated/pq/pq
+	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/entropy tests/entropy/build.omg </dev/null
+	cmp build/entropy/entropy build/validated/entropy/entropy
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/reference tests/reference/build.omg </dev/null
 	cmp build/reference/reference build/validated/reference/reference
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/aead tests/aead/build.omg </dev/null
@@ -199,6 +204,8 @@ qualify: verify build-arm64 verify-comparison build-comparator verify-constant-t
 	cmp build/arm64/curve25519/curve25519 build/validated/arm64_curve25519/curve25519
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/validated/arm64_pq tests/pq/build.omg </dev/null
 	cmp build/arm64/pq/pq build/validated/arm64_pq/pq
+	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/validated/arm64_entropy tests/entropy/build.omg </dev/null
+	cmp build/arm64/entropy/entropy build/validated/arm64_entropy/entropy
 	# Keep timed batches separate from parallel compilation and tests.
 	$(MAKE) benchmark
 	# Exercise the comparator on a real report. Its self-tests include
@@ -206,5 +213,5 @@ qualify: verify build-arm64 verify-comparison build-comparator verify-constant-t
 	paste -d'|' build/benchmarks/results.csv build/benchmarks/results.csv >build/compare/control.txt
 	timeout 10 build/compare/compare <build/compare/control.txt
 	sha256sum build/benchmarks/measure build/arm64/benchmarks/measure build/compare/compare build/arm64/compare/compare >build/benchmark-sha256.txt
-	sha256sum build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/pq/pq build/reference/reference build/aead/records build/differential/differential build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/pq/pq build/arm64/reference/reference build/arm64/long/million >build/consumer-sha256.txt
+	sha256sum build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/pq/pq build/entropy/entropy build/reference/reference build/aead/records build/differential/differential build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/pq/pq build/arm64/entropy/entropy build/arm64/reference/reference build/arm64/long/million >build/consumer-sha256.txt
 	cat build/consumer-sha256.txt

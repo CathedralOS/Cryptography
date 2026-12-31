@@ -1,0 +1,19 @@
+use {omega}/build/dependency.omg;
+use {system}/random/random.omg;
+use main.omg as app;
+
+machine build(
+    plan: @mutable BuildPlan
+) {
+    plan.product = BuildProduct::Application { name: "entropy" };
+    let random_services: [BoundaryServiceReference; 1] = [Build::service::<|random|::Random>(plan)];
+    let system: DependencyDescription = |dependency|::from_source(Source::Bundled { name: "system" });
+    _ = |dependency|::add(plan, system, @random_services[..]);
+    let native_pkg: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../native" });
+    let none_services: [BoundaryServiceReference; 0] = [];
+    _ = |dependency|::add(plan, native_pkg, @none_services[..]);
+    let entropy_pkg: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../entropy" });
+    _ = |dependency|::add(plan, entropy_pkg, @random_services[..]);
+    Build::bind(plan, linux_x86_64::ProgramEntry, |app|::main);
+    Build::bind(plan, linux_arm64::ProgramEntry, |app|::main);
+}
