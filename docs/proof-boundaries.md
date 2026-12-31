@@ -279,8 +279,19 @@ encoding is statically proved canonical without runtime range branches or
   `linux_x86_64` and `linux_arm64` binaries for `tests/pq` contain zero
   `div`/`idiv`/`udiv`/`sdiv` instructions and zero dynamic linkage.
 
-## Checked SIMD `asm machine`, constant-time audit, and upstream Omega tracking
+## Bitsliced AES-256-GCM, checked SIMD, constant-time audit, and upstream tracking
 
+- **Bitsliced constant-time AES-256-GCM ([`native/aead/aes256.omg`](../native/aead/aes256.omg), [`ghash.omg`](../native/aead/ghash.omg), [`aes256_gcm.omg`](../native/aead/aes256_gcm.omg), [`aes256_gcm_session.omg`](../native/aead/aes256_gcm_session.omg)):**
+  Implements the FIPS 197 AES-256 S-box via Boyar–Peralta tower-field arithmetic
+  over $\text{GF}(2^8)$ across 8 bit-planes (zero S-box lookup tables) and
+  branchless table-free GHASH multiplication over $\text{GF}(2^{128})$,
+  proving GCTR counter-overflow impossibility (`MAX_GCTR_BYTES = 2^36 - 32`),
+  16-byte constant-time tag comparison, linear `AccessPlan` nonce-safe
+  `Sender<'storage>` lifecycle, and total plaintext/key zeroization. Every
+  AES-256 and GHASH core routine compiles with zero conditional branches and
+  zero divisions on both `linux_x86_64` and `linux_arm64`. Algebraic S-box and
+  GCM equivalence against FIPS 197 / NIST SP 800-38D is checked by test vectors
+  and 131 bidirectional OpenSSL 3 differential tests.
 - **Checked SIMD ChaCha20 ([`native/aead/chacha20_simd.omg`](../native/aead/chacha20_simd.omg)):**
   Uses Omega's checked `asm machine` 4-lane vector operations (`vpaddd`,
   `vpxor_u32x4`, `vpor_u32x4`, `vpslld`, `vpsrld`, `vpshufd`, `vstore_le_u32x4`)
@@ -289,24 +300,30 @@ encoding is statically proved canonical without runtime range branches or
   conditional branches, zero divisions, and zero register-indexed memory
   accesses on both targets. Because checked vector `asm machine` ops do not
   yet supply per-lane scalar postconditions, agreement with portable
-  `chacha20::block` and RFC 8439 §2.3.2 is verified in `tests/native_aead`.
+  `chacha20::block` and RFC 8439 §2.3.2 is verified in `tests/native_aead` and
+  pinned by the shared benchmark checksum `6419318`.
 - **Automated disassembly gate ([`tools/constant_time/`](../tools/constant_time/)):**
   `make verify-constant-time` (run inside `make qualify` and CI) builds the
   pure-Omega ELF64/x86-64/ARM64 decoder with `--every-validator` on both
   targets (zero Python, zero `objdump`, zero dynamic linkage) and audits all
-  eight native crypto executables across `linux_x86_64` and `linux_arm64` for
-  zero whole-binary `div`/`idiv`/`udiv`/`sdiv` and enforces per-symbol branch
-  and register-indexed memory budgets across 39 secret-touching routines.
+  10 native crypto executables (`comparison`, `native_aead`, `curve25519`,
+  `pq`, and `native_vectors` on both `linux_x86_64` and `linux_arm64`) for
+  zero whole-binary `div`/`idiv`/`udiv`/`sdiv` while enforcing tight per-symbol
+  branch and register-indexed memory budgets across 65 secret and core routines.
+  Three remaining nested/multi-diamond NTT/basemul loops (`ml_kem768::block_loop`,
+  `ml_kem768::pair_loop`, and `ml_dsa65::block_loop`) currently emit
+  compiler-generated branches on `(x >= q) as u32` and are tracked upstream
+  in [Omega #30689](https://github.com/CathedralOS/Omega/issues/30689) rather
+  than weakening any constant-time budget.
 - **Upstream compiler fix landed:**
   [Omega PR #30635](https://github.com/CathedralOS/Omega/pull/30635) (merged
   at `194d93dc1b9`, now pinned in CI) fixed `FactTransportAccounting` false
   `SilentSubstitution` rejections on widened integer constants (such as
   `(3303u16 as u32)`) and inlined exact-operation machine namespaces.
-- **Upstream Omega specification gaps filed:**
+- **Upstream Omega specification & prover gaps filed:**
   1. [Omega #30622](https://github.com/CathedralOS/Omega/issues/30622) — First-class constant-time secret tainting and non-interference.
   2. [Omega #30623](https://github.com/CathedralOS/Omega/issues/30623) — Guaranteed non-elided zeroization on `AccessPlan` retirement and explicit volatile wipe.
   3. [Omega #30624](https://github.com/CathedralOS/Omega/issues/30624) — Recursive pure specification functions in executable contracts (closed-form SHA-2 rounds and whole-message streaming chunk invariance).
   4. [Omega #30625](https://github.com/CathedralOS/Omega/issues/30625) — Indexed scalar store readback on dynamic `@mutable [u8]` slices (HKDF output bytes).
   5. [Omega #30626](https://github.com/CathedralOS/Omega/issues/30626) — Per-lane SIMD contract observations and checked `asm machine` cryptographic ISA catalog.
-
-
+  6. [Omega #30689](https://github.com/CathedralOS/Omega/issues/30689) — Branchless modular reduction blocked by integer `0 <= x <= 1` disjunction discharge and nested-loop `if_convert` skipping `(x >= q) as u32` diamonds.

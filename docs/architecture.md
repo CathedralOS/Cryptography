@@ -67,6 +67,12 @@ together to compare results.
   wrap this in a linear `Sender<'storage>` enforced by `AccessPlan` with
   strictly monotonic nonce reservation, proved key wipe on `close`, and
   proved plaintext buffer zeroization on any authentication failure.
+* [Native AES-256-GCM](../native/aead/aes256_gcm.omg) combines bitsliced
+  constant-time [AES-256](../native/aead/aes256.omg) (Boyar–Peralta tower-field
+  S-box, zero lookup tables, zero branches) with branchless table-free
+  [GHASH](../native/aead/ghash.omg) over $\text{GF}(2^{128})$ and a linear
+  `AccessPlan`-enforced [session](../native/aead/aes256_gcm_session.omg) with
+  strictly monotonic nonce reservation and proved key/plaintext zeroization.
 * [Field25519](../native/curve25519/field.omg), [X25519](../native/curve25519/x25519.omg),
   [scalars mod L](../native/curve25519/scalar.omg), and
   [Ed25519](../native/curve25519/ed25519.omg) implement pure-Omega elliptic
@@ -83,6 +89,15 @@ together to compare results.
   rejection, proved `Power2Round`/`Decompose`, strict norm and canonical hint
   decoding, and linear `AccessPlan`-enforced `DecapsulationKey` and
   `SigningKey` handles that prove backing key zeroization on `close`.
+
+## Trace an OS-entropy operation
+
+* [`{crypto_entropy}`](../entropy/build.omg) delegates only `{system}/random::Random`
+  (direct Linux `getrandom` syscalls, zero FFI, zero dynamic linkage).
+  [random.omg](../entropy/random.omg) fills caller-owned buffers fail-closed
+  and zeroes partial output on error; [keygen.omg](../entropy/keygen.omg)
+  provisions fresh keys, ML-KEM-768 encapsulations, and hedged ML-DSA-65
+  signatures directly over `{crypto_native}`.
 
 ## Trace a hosted operation
 

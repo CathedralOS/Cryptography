@@ -1,298 +1,168 @@
-# Cryptography
+# CathedralOS Cryptography
 
-Omega packages for CathedralOS applications. Choose a package explicitly in
-the consumer's build plan. Both target Linux x86-64. The native package
-also targets Linux ARM64.
+Cryptographic packages written in [Omega](https://github.com/CathedralOS/Omega) for Linux x86-64 and Linux ARM64.
 
-| Package path | Import root | Authority | Operations |
-| --- | --- | --- | --- |
-| [openssl](openssl/) | `{crypto_openssl}` | `ForeignCodeExecution` | OpenSSL 3 AES-256-GCM, ChaCha20-Poly1305, ephemeral keys, SHA-256, SHA-384, SHA-512, WebSocket challenge, HMAC and STUN/TURN credentials |
-| [native](native/) | `{crypto_native}` | `reaches none` | SHA-2, SHA-3, SHAKE, BLAKE3, HMAC-SHA-256, HMAC-SHA-512, HKDF-SHA-256, KMAC256, ChaCha20-Poly1305, X25519, Ed25519, ML-KEM-768 and ML-DSA-65 |
+Every line of code in this repository — the cryptographic primitives, OS entropy wrapper, OpenSSL 3 bindings, test suites, reference models, benchmark harness, and the ELF64/x86-64/ARM64 constant-time binary verifier — is written in Omega (`.omg`).
 
-Use a maintained provider on hosted systems. A provider error must end the
-operation. No package automatically switches implementations. The new native
-code has local proofs and interoperability tests. It has not undergone an
-independent cryptographic audit. Read [security and assurance](SECURITY.md)
-before using it with secrets.
+## Capability boundaries, enforced by the compiler
 
-**Release status** — Independent cryptographic review is pending.
-The [qualification checklist](docs/qualification.md) identifies the evidence
-needed to designate a production release and the scope of the automated tests.
+Consumers do not get ambient authority by importing a cryptography library. Each package declares the exact authority it can reach, and the consumer's `build.omg` must delegate that authority explicitly. Selecting a package never silently enables FFI, syscalls, or dynamic linkage.
 
-## Select a provider by name
+| Package | Import root | Reach ceiling | Linkage | Targets | Algorithms & role |
+| --- | --- | --- | --- | --- | --- |
+| [`native/`](native/) | `{crypto_native}` | `reaches none` | Zero dynamic linkage (`readelf` verified) | x86-64, ARM64, Psi | SHA-2 (224/256/384/512/512-224/512-256), SHA-3, SHAKE128/256, BLAKE3, HMAC-SHA-256/512, KMAC256, HKDF-SHA-256, ChaCha20-Poly1305 (portable + checked SSE2/NEON SIMD), bitsliced AES-256-GCM, Field25519 / X25519, Ed25519, ML-KEM-768 (FIPS 203), ML-DSA-65 (FIPS 204) |
+| [`entropy/`](entropy/) | `{crypto_entropy}` | `{system}/random::Random` | Zero dynamic linkage (direct Linux `getrandom` syscall) | x86-64, ARM64 | Fresh key generation, ML-KEM-768 encapsulation, and hedged ML-DSA-65 signing wired directly into `{crypto_native}` |
+| [`openssl/`](openssl/) | `{crypto_openssl}` | `ForeignCodeExecution` | Dynamic `libcrypto.so.3` (`OPENSSL_3.0.0`) | x86-64 | Hosted OpenSSL 3 AES-256-GCM, ChaCha20-Poly1305, managed ephemeral sessions, SHA-256/384/512, HMAC, RFC 6455 WebSocket challenge, and RFC 8489 STUN/TURN credentials |
 
-The root [Omega workspace](build.omg) lists `crypto_native` and
-`crypto_openssl`. Run `make verify-workspace` with the compiler and
-library from [verification](#verification) to check both package roots.
-When using a Git source, pin a full commit containing this catalog and
-select the package explicitly with
-`PackageSelection::Named { package: "crypto_openssl" }` or
-`PackageSelection::Named { package: "crypto_native" }`.
-Keep the same reach ceiling as in the corresponding example. Selecting
-a provider does not enable foreign code execution.
-
-## Start with a working consumer
-
-| Task | Example | Build plan | Run from the repository root |
-| --- | --- | --- | --- |
-| Sign a message and reject an altered one | [Native HMAC](examples/native_mac/main.omg) | [No delegated services](examples/native_mac/build.omg) | `make native_mac` |
-| Encrypt and authenticate one in-memory record | [Managed AES-GCM](examples/hosted_records/main.omg) | [OpenSSL 3](examples/hosted_records/build.omg) | `make hosted_records` |
-
-Follow the [toolchain setup](#verification) first. Both examples exit
-silently on success and trap on a failed check. When copying a build
-plan, adjust its dependency path relative to the new consumer directory.
-The HMAC example uses public fixture bytes. Provision a secret key for
-real messages.
-
-See the [source guide](docs/architecture.md) to trace an operation, find
-the corresponding tests or change a provider binding.
-
-## Native Omega
-
-Register the [native package with no delegated services](examples/native_mac/build.omg).
-The APIs take borrowed byte slices and use fixed local storage. They require
-no foreign libraries, entropy source, allocator or process configuration.
-The caller must establish the input bounds in each machine's `requires` clause.
-Use the exported length domains in caller contracts to keep them in sync
-with the implementation. For example, `message.length in |hmac|::MessageLength`
-reserves space for the HMAC inner pad. Existing numeric bounds still work.
-
-| Module under `{crypto_native}` | Calls | Result |
-| --- | --- | --- |
-| [hash/sha224.omg](native/hash/sha224.omg) | `hash(input)` | Typed 28-byte digest |
-| [hash/sha256.omg](native/hash/sha256.omg) | `hash(input)`, `digest(input)` | Typed digest or 32 raw bytes |
-| [hash/sha512.omg](native/hash/sha512.omg) | `hash(variant, input)` | SHA-384, SHA-512, SHA-512/224 or SHA-512/256 |
-| [hash/sha3.omg](native/hash/sha3.omg) | `hash(variant, input)` | SHA3-224, SHA3-256, SHA3-384 or SHA3-512 |
-| [hash/shake.omg](native/hash/shake.omg) | `expand(variant, input, output)` | SHAKE128 or SHAKE256, filling the caller's slice |
-| [hash/blake3.omg](native/hash/blake3.omg) | `hash(input)` | Unkeyed BLAKE3 with the default 32-byte output |
-| [mac/hmac_sha256.omg](native/mac/hmac_sha256.omg) | `sign(key, message)`, `accept(key, message, tag)` | Typed 32-byte tag or a Boolean |
-| [mac/hmac_sha512.omg](native/mac/hmac_sha512.omg) | `sign(key, message)`, `accept(key, message, tag)` | Typed 64-byte tag or a Boolean |
-| [mac/kmac256.omg](native/mac/kmac256.omg) | `sign(key, message, customization)`, `accept(key, message, customization, tag)` | Typed 64-byte tag or a Boolean |
-| [kdf/hkdf_sha256.omg](native/kdf/hkdf_sha256.omg) | `derive(salt, input_key_material, info, output)` | Fills a mutable slice of 1–8160 bytes. Other lengths return false and leave the destination untouched. |
-| [aead/chacha20_poly1305.omg](native/aead/chacha20_poly1305.omg) | `seal(...)`, `open(...)` | RFC 8439 ChaCha20-Poly1305 AEAD; clears plaintext on any failure or tag mismatch |
-| [aead/chacha20_simd.omg](native/aead/chacha20_simd.omg) | `block_simd(key, counter, nonce)` | Checked 4-lane SIMD `asm machine` ChaCha20 block (SSE2 on x86-64, NEON on ARM64, catalog semantics in Psi) |
-| [aead/session.omg](native/aead/session.omg) | `start(...)`, `seal(...)`, `open(...)`, `close(move sender)` | Linear `AccessPlan` nonce-safe AEAD sender with proved key and rejected-plaintext zeroization |
-| [curve25519/x25519.omg](native/curve25519/x25519.omg) | `start(...)`, `public_key(...)`, `exchange(...)`, `close(move key)` | RFC 7748 X25519 over proved `Field25519` with low-order rejection and linear `SecretKey` zeroization |
-| [curve25519/ed25519.omg](native/curve25519/ed25519.omg) | `from_seed(...)`, `public_key(...)`, `sign(...)`, `verify(...)`, `close(move key)` | RFC 8032 Ed25519 with strict canonical decoding, small-order rejection, and linear `SigningKey` zeroization |
-| [pq/ml_kem768.omg](native/pq/ml_kem768.omg) | `generate(...)`, `import_validated(...)`, `encapsulate_deterministic(...)`, `decapsulate(...)`, `close(move key)` | FIPS 203 ML-KEM-768 with proved mod-3329 Barrett arithmetic, `CoeffQ` bounds, §7.2/§7.3 validation, branchless implicit rejection, and linear `DecapsulationKey` zeroization |
-| [pq/ml_dsa65.omg](native/pq/ml_dsa65.omg) | `generate(...)`, `from_bytes(...)`, `sign_deterministic(...)`, `sign_hedged(...)`, `verify_pure(...)`, `close(move key)` | FIPS 204 ML-DSA-65 with proved mod-8380417 Solinas arithmetic, `CoeffQ` bounds, proved `Power2Round`/`Decompose`, strict norm/hint checks, and linear `SigningKey` zeroization |
-
-For new protocols prefer the fixed-width typed API. Each MAC module has
-its own `Key<'storage>` and `Tag`. A key borrows a 64-byte array for HMAC-SHA-512
-or a 32-byte array for HMAC-SHA-256 and KMAC256. The key cannot be copied
-as a value. `sign` returns a tag and `accept`
-verifies it. KMAC takes the customization before the tag. Use
-`sha256.hash` (Omega spelling `|sha256|::hash`) for a distinct `Digest`.
-The raw byte APIs `authenticate` and `verify` remain available for protocol compatibility.
+In a consumer's `build.omg`, the boundary is explicit and unbypassable:
 
 ```omega
-use {crypto_native}/mac/hmac_sha256.omg as hmac;
+// Pure native math: empty service slice — cannot touch OS randomness, files, network, or FFI.
+let native_dep: DependencyDescription = |dependency|::from_source(Source::Path { location: "../native" });
+_ = |dependency|::add(plan, native_dep, @services[..0]);
 
-machine authentic(secret: @[u8; 32], message: @[u8], tag: @|hmac|::Tag) -> bool8
-    requires message.length in |hmac|::MessageLength
+// OS entropy: delegates only `Random` (direct Linux getrandom), still zero FFI and zero libc.
+let random_only: [BoundaryServiceReference; 1] = [Build::service::<|random|::Random>(plan)];
+let entropy_dep: DependencyDescription = |dependency|::from_source(Source::Path { location: "../entropy" });
+_ = |dependency|::add(plan, entropy_dep, @random_only[..]);
+```
+
+No package automatically falls back from one provider to another. On hosted systems where policy requires an established provider, select `{crypto_openssl}` explicitly and terminate the operation on any provider error.
+
+**Release status** — Independent cryptographic review is pending. Native primitives carry local formal proofs, external test vectors, differential tests against OpenSSL 3, and automated binary constant-time checks, but have not undergone a paid third-party audit. Read [SECURITY.md](SECURITY.md) and [docs/qualification.md](docs/qualification.md) before using `{crypto_native}` with production secrets.
+
+## Misuse resistance at compile time
+
+Key handles, AEAD senders, and streaming hash states are linear types guarded by Omega `AccessPlan` policies. They cannot be forged with struct literals, copied, read outside authorized machines, or silently dropped without calling `close`:
+
+```omega
+use {crypto_native}/aead/session.omg;
+
+machine seal_one(key_storage: @mutable [u8; 32], aad: @[u8], plaintext: @[u8]) -> |session|::Status
+    requires aad.length <= 4096 && plaintext.length <= 4096
     reaches none
 {
-    let key: |hmac|::Key<'_> = |hmac|::Key { bytes: secret };
-    |hmac|::accept(@key, message, tag)
+    let opened: |session|::StartOutcome<'_> = |session|::start(key_storage, 1024);
+    transition opened {
+        |session|::StartOutcome::Ready { sender } -> seal_and_close(move sender, aad, plaintext),
+        |session|::StartOutcome::InvalidBudget -> |session|::Status::InvalidInput
+    }
 }
 ```
 
-* SHA-256 accepts at most `MAX_BYTES` (2⁶¹ − 1 bytes). HMAC-SHA-256 accepts keys up to
-  that limit and messages up to `MAX_MESSAGE` (64 fewer bytes).
-* HMAC-SHA-512 accepts any key slice and reserves 128 bytes of the SHA-512
-  byte count for the inner pad. Its `MAX_MESSAGE` is 2⁶⁴ − 129 bytes.
-  For both HMACs use random keys and reject truncated or extended tags during parsing.
-* HKDF always extracts before expanding. Its salt and input key material
-  have the HMAC-SHA-256 key and message limits. The `MAX_INFO` bound reserves room
-  for the previous block and counter. Empty salt implements the RFC 5869
-  default. Use distinct, unambiguously encoded `info` values for distinct
-  purposes, roles and output lengths. Derive only from high-entropy input.
-* KMAC256 uses the fixed-output construction in SP 800-185 with L = 512 bits.
-  Both parties must agree on the exact customization bytes. Empty customization
-  is supported. `MAX_CUSTOMIZATION` is 2⁶¹ − 1 bytes. Use a separate key for
-  each algorithm. Reject any verification returning false.
+Sixty-one negative tests under [`tests/compile_fail/`](tests/compile_fail/) lock in exact compiler diagnostics for misuse across every family:
 
-### Streaming SHA-224 and SHA-256
+| Misuse attempted by consumer | Enforced by | Rejected across |
+| --- | --- | --- |
+| Constructing a key, sender, or stream via struct literal | `AccessPlan` issuance restriction | AEAD senders, X25519, Ed25519, ML-KEM-768, ML-DSA-65, SHA-2/3/SHAKE/BLAKE3 |
+| Reading secret key bytes or counter fields directly | `AccessPlan` reader whitelist | AEAD senders, X25519 `SecretKey`, Ed25519 `SigningKey`, ML-KEM-768 `DecapsulationKey`, ML-DSA-65 `SigningKey` |
+| Resetting a nonce counter or hash byte count | `AccessPlan` writer whitelist | Hosted & native ChaCha20-Poly1305 / AES-256-GCM senders, SHA-2, BLAKE3 |
+| Observing key storage while a handle holds an exclusive borrow | Borrow & loan checking | Hosted & native AEAD, X25519, Ed25519, ML-KEM-768, ML-DSA-65 |
+| Abandoning a linear handle without calling `close` / `finish` | Linear disposition checking | All AEAD senders, asymmetric/PQ keys, hash streams, SHAKE readers |
+| Double-closing a key or double-finalizing a stream | Linear consumption checking | All AEAD senders, asymmetric/PQ keys, hash streams, SHAKE readers |
+| Passing a KMAC256 tag to HMAC-SHA-512 (both 64 bytes) | Distinct nominal `Tag` / `Key` types | Typed MAC APIs |
+| Supplying a zero or oversized record budget (`0` or `2²⁴ + 1`) | Refinement domain contracts | Hosted & native AEAD sessions |
 
-Create a linear `Stream` with `start()`. Append slices with `update` and
-consume the stream exactly once using `finish` or `discard`. Empty updates
-are valid. The sum of all slice lengths must be at most 2⁶¹ − 1 bytes.
-The `sha256` module's `can_append(prior_bytes, additional_bytes)` proof
-predicate expresses this limit for either algorithm. It can appear in
-contracts that forward a slice to an existing stream.
-Use the state as issued. SHA-2, SHA-3 and SHAKE permit inspection but
-reserve construction, field writes and consumption for their API operations.
-Code that used struct literals or changed fields directly must switch to
-the streaming calls. Discard consumes the handle without promising memory erasure.
-See [the streaming consumer](tests/native/stream.omg).
+## What is proved and verified
 
-### Wider digests and extendable output
+Rather than claiming blanket "verified crypto," this repository separates compiler-checked proofs from external test oracles and binary inspection (full details in [docs/verification.md](docs/verification.md) and [docs/proof-boundaries.md](docs/proof-boundaries.md)):
 
-`sha512` and `sha3` take a module-specific `Variant` at `start` and support
-the same update, finish and discard sequence. The exposed digest is
-`bytes[..length]` with a zero tail. SHA-512/224 and SHA-512/256 use distinct
-initial values, so taking a prefix of SHA-512 gives a different result.
-The wide SHA-2 stream counts up to 2⁶⁴ − 1 bytes and writes a 128-bit bit count.
-Its `sha512` module has a separate `can_append` predicate for that limit.
+* **Exact finite-field and lattice arithmetic (zero `u128`, zero `div`):**
+  * **Poly1305 ($2^{130}-5$):** 5×26-bit limb bounds, exact schoolbook convolution, and branchless canonical reduction proved via a two-half (52-bit / 78-bit) exact integer telescope (`0 <= eval < 2^130 - 5`).
+  * **Field25519 ($2^{255}-19$):** 10-limb alternating 26/25-bit `u64` arithmetic proved overflow-free and congruent mod $2^{255}-19$ via a 5-pair exact integer telescope, plus canonical 32-byte encoding (`bytes[31] < 128`).
+  * **ML-KEM-768 ($q = 3329$):** type-enforced canonical `CoeffQ` (`requires self.value < 3329`), proved zero-`div` Barrett reduction (`1,290,167 * 3329 + 1,353 = 2^32`), FIPS 203 §7.2/§7.3 key validation, and proved branchless implicit rejection.
+  * **ML-DSA-65 ($q = 2^{23} - 2^{13} + 1 = 8{,}380{,}417$):** type-enforced `CoeffQ`, proved exact unscaled Solinas reduction (`2^23 = q + 8191`), proved `Power2Round` and `Decompose` reconstructions, and strict norm and canonical hint checks.
+* **Bitsliced constant-time AES-256-GCM:** FIPS 197 AES-256 S-box via Boyar–Peralta tower-field arithmetic over $\text{GF}(2^8)$ (zero S-box lookup tables, zero conditional branches) paired with branchless table-free GHASH over $\text{GF}(2^{128})$ and proved 16-byte tag equality.
+* **SHA-2 constants, schedules, padding, and encoders:** all 64 (SHA-256) and 80 (SHA-512) cube-root round constants and the SHA-224/256/384/512 square-root IVs are proved directly from FIPS 180-4 prime lists; schedule loading/recurrence, padding markers, 64/128-bit bit lengths, and every output byte position are checked.
+* **Proved zeroization and fail-closed contracts:** native AEAD `open` proves every plaintext byte is zeroed on any authentication failure; `close` on every linear key handle proves every byte of backing key/seed storage is zeroed; HKDF proves rejected output lengths leave caller memory untouched.
+* **Checked SIMD without `Unsafe`:** [`native/aead/chacha20_simd.omg`](native/aead/chacha20_simd.omg) uses Omega's checked `asm machine` 4-lane vector operations (`reaches none`, zero `Unsafe`), lowering to SSE2 on x86-64, NEON on ARM64, and catalog semantics under the Psi interpreter (~3.4× faster than portable ChaCha20 with bit-for-bit identical output).
+* **Proof-carrying code and zero dynamic linkage:** `make qualify` rebuilds representative x86-64 and ARM64 binaries with `--every-validator` (`TargetOperationCorrespondence`, `FixedFrameCorrespondence`, `FactTransportAccounting`), checks byte-for-byte identity against regular builds, and runs `readelf -d` / `readelf -lW` on all 20 `PURE_BINARIES` to guarantee zero dynamic sections and zero `INTERP`/`DYNAMIC` segments.
+* **Pure-Omega constant-time disassembly gate:** [`tools/constant_time/`](tools/constant_time/) is a self-tested, zero-linkage Omega ELF64 + x86-64 + ARM64 instruction decoder. `make verify-constant-time` audits 10 x86-64 and ARM64 binaries for zero whole-binary `div`/`idiv`/`udiv`/`sdiv` instructions and enforces tight branch and register-indexed load budgets across 65 secret and core routines. When this gate caught real compiler-emitted branches on `(x >= q) as u32` in three nested ML-KEM-768 / ML-DSA-65 loops, we kept the gate strict and filed [CathedralOS/Omega#30689](https://github.com/CathedralOS/Omega/issues/30689) rather than loosening budgets.
+* **External test oracles on live x86-64 and ARM64 runners:** RFC 4231, RFC 5869, RFC 7748, RFC 8032, RFC 8439, NIST FIPS 180-4 / 197 / 203 / 204 / SP 800-38D / SP 800-185 ACVP vectors, official BLAKE3 1.8.2 vectors, Project Wycheproof edge cases, isolated fault-injection providers, and bidirectional OpenSSL 3 differential tests.
 
-For SHAKE use `start` and `update` on an `Absorber`. Consume it with
-`finish` to obtain a `Reader`. Repeated `read` calls continue the output
-stream. Consume the reader with `close`. Longer outputs share the shorter
-output as a prefix. Agree on an output length and purpose in the protocol.
+### Known boundaries (tracked upstream)
 
-### Streaming BLAKE3
+Omega's specification does not yet include first-class constant-time secret tainting ([Omega #30622](https://github.com/CathedralOS/Omega/issues/30622)), compiler-guaranteed non-elided stack/register erasure ([Omega #30623](https://github.com/CathedralOS/Omega/issues/30623)), recursive specification functions in executable contracts ([Omega #30624](https://github.com/CathedralOS/Omega/issues/30624)), dynamic byte-slice store readback ([Omega #30625](https://github.com/CathedralOS/Omega/issues/30625)), per-lane SIMD contract observations ([Omega #30626](https://github.com/CathedralOS/Omega/issues/30626)), or nested-loop branchless reduction lowering ([Omega #30689](https://github.com/CathedralOS/Omega/issues/30689)). Every open gap is documented in [docs/proof-boundaries.md](docs/proof-boundaries.md).
 
-Use `start`, `update` and either `finish` or `discard`. Consumers can read
-`stream.total` and establish `can_append(stream.total, input.length)` before
-each update. The limit for both one-shot and streamed input is 4 TiB minus
-1 KiB. The [portable core](docs/architecture.md#trace-a-native-operation)
-has a fixed-size tree stack and a bounded chunk counter. Only unkeyed
-hashing is exposed. Use a MAC for message authentication.
+## Start with a working consumer
 
-## Hosted digests
+| Task | Source | Build plan | Command |
+| --- | --- | --- | --- |
+| Authenticate a message (`reaches none`) | [`examples/native_mac/main.omg`](examples/native_mac/main.omg) | [`examples/native_mac/build.omg`](examples/native_mac/build.omg) | `make native_mac` |
+| Encrypt & authenticate a record (OpenSSL 3) | [`examples/hosted_records/main.omg`](examples/hosted_records/main.omg) | [`examples/hosted_records/build.omg`](examples/hosted_records/build.omg) | `make hosted_records` |
+| Generate OS-random keys across all native algorithms (`reaches Random`) | [`tests/entropy/main.omg`](tests/entropy/main.omg) | [`tests/entropy/build.omg`](tests/entropy/build.omg) | `make entropy && build/entropy/entropy` |
 
-Import [`{crypto_openssl}/digest.omg`](openssl/digest.omg). Follow the
-[consumer build plan](tests/digests/build.omg) to admit and explicitly
-delegate `ForeignCodeExecution`. Linux x86-64 requires `libcrypto.so.3` with
-versioned `OPENSSL_3.0.0` symbols.
+The root workspace [`build.omg`](build.omg) registers `crypto_native`, `crypto_entropy`, and `crypto_openssl`. When consuming this repository from a Git source, pin a full commit and select the package explicitly with `PackageSelection::Named { package: "crypto_native" }` (or `"crypto_entropy"` / `"crypto_openssl"`).
 
-* Check `Digest.length` **before** reading the corresponding prefix of
-  `Digest.bytes`. `sha256`, `sha384` and `sha512` return 32, 48 and 64 bytes
-  respectively on success. On API failure the length and all 64 bytes are
-  zero. SHA-256 also rejects inputs longer than 2⁶¹ − 1 bytes.
-* `websocket_challenge` accepts exactly 60 bytes, the ASCII base64 nonce
-  followed by the ASCII GUID. Base64 encode the successful 20-byte SHA-1
-  result at the protocol layer. Use this only for the RFC 6455 handshake.
-  It supplies no peer authentication.
+## Package catalog
 
-## Hosted authenticated encryption
+### `{crypto_native}` (`reaches none`)
 
-For temporary records within a single process use [session](openssl/session.omg).
-See the [working consumer](examples/hosted_records/main.omg) for the full
-sequence and the [record tests](tests/aead/main.omg) for error handling.
+All modules accept borrowed byte slices, use fixed stack storage, require no allocator or OS services, and export length domains (e.g., `message.length in |hmac|::MessageLength`) for caller contracts.
 
-1. Provide exclusive 32-byte storage, an algorithm and a record budget
-   between 1 and 2²⁴ to `start`. It generates a fresh key using
-   `RAND_priv_bytes`. Handle `Unavailable` by ending the operation.
-2. For a `Ready` sender, call `seal` with associated data and plaintext.
-   A successful call produces the same number of ciphertext bytes as
-   plaintext plus a separate 12-byte nonce and a 16-byte tag.
-   Save all three and preserve the original length. Every attempt uses
-   one slot, even on failure. Rotate to a new sender when exhausted.
-3. Call `open` with the same sender, nonce, associated data, exact
-   ciphertext slice and tag. Use only the original length of the output
-   and only on `Success`. The sender can still open records after
-   exhausting its encryption budget.
-4. Consume the sender with `close` to cleanse the borrowed key. The sender
-   can no longer open records. Protect any other copies of key material.
-   Never fork, clone or roll back an active sender.
+| Module | Primary entry points | Notes |
+| --- | --- | --- |
+| [`hash/sha224.omg`](native/hash/sha224.omg) | `hash(input)`, `start()`, `update(...)`, `finish(...)` | Typed 28-byte digest; max 2⁶¹ − 1 bytes |
+| [`hash/sha256.omg`](native/hash/sha256.omg) | `hash(input)`, `digest(input)`, `start()`, `update(...)`, `finish(...)` | Typed 32-byte digest or raw `[u8; 32]`; exports `can_append` |
+| [`hash/sha512.omg`](native/hash/sha512.omg) | `hash(variant, input)`, `start(variant)`, `update(...)`, `finish(...)` | SHA-384, SHA-512, SHA-512/224, SHA-512/256; 128-bit bit length |
+| [`hash/sha3.omg`](native/hash/sha3.omg) | `hash(variant, input)`, `start(variant)`, `update(...)`, `finish(...)` | SHA3-224, SHA3-256, SHA3-384, SHA3-512 |
+| [`hash/shake.omg`](native/hash/shake.omg) | `expand(variant, input, output)`, `start`, `update`, `finish`, `read`, `close` | SHAKE128 / SHAKE256 linear `Absorber` -> `Reader` |
+| [`hash/blake3.omg`](native/hash/blake3.omg) | `hash(input)`, `start()`, `update(...)`, `finish(...)` | Unkeyed BLAKE3 (32-byte output); max 4 TiB − 1 KiB |
+| [`mac/hmac_sha256.omg`](native/mac/hmac_sha256.omg) | `sign(key, msg)`, `accept(key, msg, tag)`, `authenticate`, `verify` | Distinct 32-byte `Key<'s>` / `Tag` + raw byte API |
+| [`mac/hmac_sha512.omg`](native/mac/hmac_sha512.omg) | `sign(key, msg)`, `accept(key, msg, tag)`, `authenticate`, `verify` | Distinct 64-byte `Key<'s>` / `Tag` + raw byte API |
+| [`mac/kmac256.omg`](native/mac/kmac256.omg) | `sign(key, msg, custom)`, `accept(key, msg, custom, tag)` | NIST SP 800-185 KMAC256 (L = 512 bits) |
+| [`kdf/hkdf_sha256.omg`](native/kdf/hkdf_sha256.omg) | `derive(salt, ikm, info, output)` | RFC 5869 Extract + Expand (1–8160 bytes; leaves `output` untouched on rejection) |
+| [`aead/chacha20_poly1305.omg`](native/aead/chacha20_poly1305.omg) | `seal(...)`, `open(...)`, `open_record_witnessed(...)` | RFC 8439 §2.8 AEAD; zeroes plaintext on any failure |
+| [`aead/chacha20_simd.omg`](native/aead/chacha20_simd.omg) | `block_simd(key, counter, nonce)` | Checked 4-lane `asm machine` SIMD (SSE2 / NEON / Psi) |
+| [`aead/session.omg`](native/aead/session.omg) | `start(...)`, `seal(...)`, `open(...)`, `close(move sender)` | Linear `AccessPlan` nonce-safe ChaCha20-Poly1305 `Sender` |
+| [`aead/aes256_gcm.omg`](native/aead/aes256_gcm.omg) | `seal(...)`, `open(...)`, `open_record_witnessed(...)` | FIPS 197 bitsliced AES-256 + NIST SP 800-38D GHASH; zero tables |
+| [`aead/aes256_gcm_session.omg`](native/aead/aes256_gcm_session.omg) | `start(...)`, `seal(...)`, `open(...)`, `close(move sender)` | Linear `AccessPlan` nonce-safe AES-256-GCM `Sender` |
+| [`curve25519/x25519.omg`](native/curve25519/x25519.omg) | `start(...)`, `public_key(...)`, `exchange(...)`, `close(move key)` | RFC 7748 X25519 over proved `Field25519`; rejects low-order points |
+| [`curve25519/ed25519.omg`](native/curve25519/ed25519.omg) | `from_seed(...)`, `public_key(...)`, `sign(...)`, `verify(...)`, `close(move key)` | RFC 8032 Ed25519; strict canonical decoding & small-order rejection |
+| [`pq/ml_kem768.omg`](native/pq/ml_kem768.omg) | `generate(...)`, `import_validated(...)`, `encapsulate_deterministic(...)`, `decapsulate(...)`, `close(move key)` | FIPS 203 ML-KEM-768 with §7.2/§7.3 validation and branchless implicit rejection |
+| [`pq/ml_dsa65.omg`](native/pq/ml_dsa65.omg) | `generate(...)`, `from_bytes(...)`, `sign_deterministic(...)`, `sign_hedged(...)`, `verify_pure(...)`, `close(move key)` | FIPS 204 ML-DSA-65 (deterministic, hedged, and `externalMu`) |
 
-For externally provisioned protocol keys, [aead](openssl/aead.omg) exposes
-`Key`, `Nonce`, `Tag`, `seal_with_nonce` and `open`. Only use the explicit
-nonce API if the protocol guarantees a unique nonce for every encryption
-under that key, including across processes and restarts. Call
-`session.erase` on the key storage when finished.
+### `{crypto_entropy}` (`reaches {system}/random::Random`)
 
-Both APIs support AES-256-GCM and ChaCha20-Poly1305. Each record accepts
-up to 4096 bytes of associated data and 4096 bytes of payload, including
-empty inputs. Output buffers are 4096 bytes. Unused output bytes are
-zero. On failure, `open` clears the plaintext and sealing clears the
-ciphertext and tag. Managed sealing also clears the output nonce.
-Reject every status other than `Success` and
-avoid returning detailed error distinctions to an untrusted peer.
-Read [key and record handling](SECURITY.md#authenticated-records) before use.
+| Module | Entry points | Role |
+| --- | --- | --- |
+| [`entropy/random.omg`](entropy/random.omg) | `fill_random_bytes`, `fill_array16`, `fill_array32`, `clear_array`, `clear_slice` | Fail-closed Linux `getrandom` byte generation (zero FFI, zero dynamic linkage) |
+| [`entropy/keygen.omg`](entropy/keygen.omg) | `generate_aead_key`, `generate_x25519_keypair`, `generate_ed25519_keypair`, `generate_ml_kem768_keypair`, `encapsulate_ml_kem768`, `generate_ml_dsa65_keypair`, `sign_ml_dsa65_hedged` | End-to-end OS-random keygen, KEM encapsulation, and hedged PQ signing |
 
-## Protocol authentication
+### `{crypto_openssl}` (`reaches ForeignCodeExecution`)
 
-For fixed 32-byte keys, `sign_sha256` borrows a `Sha256Key` and returns a
-`SignResult`. Match `Signed` to obtain a `Sha256Tag`. Reject both
-`MessageTooLong` and `ProviderFailure`. Pass a full typed tag to
-`accept_sha256`. See the [typed consumer](tests/authentication/main.omg).
+Requires Linux x86-64 and `libcrypto.so.3` with versioned `OPENSSL_3.0.0` symbols.
 
-Use `{crypto_openssl}/mac.omg` for short messages. The same provider
-and execution requirements apply. The package calls OpenSSL 3 HMAC
-with an explicit output buffer. It accepts binary keys of 1 to 512 bytes
-and messages up to 4096 bytes, including empty messages. Require a
-suitable high-entropy key for the chosen protocol. Key distribution,
-protocol framing and replay checks belong to the caller.
+| Module | Entry points | Role |
+| --- | --- | --- |
+| [`openssl/digest.omg`](openssl/digest.omg) | `sha256`, `sha384`, `sha512`, `websocket_challenge` | Hosted OpenSSL 3 digests (check `Digest.length` before reading `Digest.bytes`) |
+| [`openssl/session.omg`](openssl/session.omg) | `start`, `seal`, `open`, `close`, `erase` | Managed ephemeral AEAD sender (`RAND_priv_bytes`, budget `1..2²⁴`, `OPENSSL_cleanse`) |
+| [`openssl/aead.omg`](openssl/aead.omg) | `seal_with_nonce`, `open` | Explicit-nonce OpenSSL 3 AES-256-GCM and ChaCha20-Poly1305 interoperability API |
+| [`openssl/mac.omg`](openssl/mac.omg) | `sign_sha256`, `accept_sha256`, `sha256`, `verify_sha256`, `stun_integrity`, `verify_stun_integrity` | Hosted HMAC-SHA-256 and STUN RFC 8489 `MESSAGE-INTEGRITY` |
+| [`openssl/stun.omg`](openssl/stun.omg) | `derive_sha256`, `derive_legacy`, `clear` | RFC 8489 STUN/TURN long-term credential key derivation |
 
-- `sha256` returns a full 32-byte tag. `verify_sha256` checks it.
-- `stun_integrity` and `verify_stun_integrity` are for the interoperable
-  20-byte HMAC-SHA1 MESSAGE-INTEGRITY attribute in STUN. Select the
-  required algorithm from trusted transaction state. Never retry a
-  failed SHA-256 check with this operation.
-- A zero-length result or false verification always means refusal.
-  Verify only full tags. The comparison uses OpenSSL CRYPTO_memcmp
-  for equal public lengths. There is no timing guarantee for the rest
-  of the protocol or the caller. The temporary key buffer is cleared
-  with OPENSSL_cleanse. The package cannot erase caller-owned keys,
-  compiler-created copies or provider storage.
+## Verification and benchmarks
 
-`make verify` includes RFC 4231 and RFC 2202 cases 1 and 2, full and
-truncated comparisons, wrong tags, buffer boundaries and null-provider
-refusal. The suites use published fixtures, synthetic inputs and disposable
-session keys.
-
-## STUN and TURN long-term credentials
-
-[stun.omg](openssl/stun.omg) implements the RFC 8489 long-term
-credential key calculation with OpenSSL 3 EVP. It accepts a nonempty
-visible ASCII username, realm and password. Colons are permitted only
-in the password. The combined username, colon, realm, colon and password
-must fit 512 bytes. Internationalized credentials and normalization are
-outside this profile.
-
-- `derive_sha256` writes 32 key bytes. Use the algorithm negotiated by
-  the protocol and the independently provisioned identity and realm.
-- `derive_legacy` writes 16 bytes using MD5 for explicit interoperability
-  with classic STUN or TURN. Never retry with this algorithm on failure.
-  Neither calculation is suitable for password storage. Use high-entropy,
-  short-lived credentials and protect the channel and process.
-- Both functions return the exact key length or zero. The caller supplies
-  a mutable 512-byte output. Failure clears it. Supply only the returned
-  prefix to the appropriate MAC operation. Call `clear` when done.
-
-OPENSSL_cleanse clears the local concatenation buffer and output on
-failure. The caller owns original input storage. Compiler, provider and
-register copies may remain. No key memory locking is provided.
-
-The [authentication tests](tests/authentication/main.omg) use synthetic
-credentials. The classic result agrees with coturn's turnadmin key for
-the same three inputs. The SHA-256 result agrees with the OpenSSL CLI.
-The unavailable-provider test checks both calls with the null provider.
-
-## Verification
-
-Use [Omega 194d93dc1b9](https://github.com/CathedralOS/Omega/tree/194d93dc1b9b081a86451f043929d1c2e3c999fc)
-with its matching core library, GNU Make 4.2 or newer and GNU `timeout`. Omega 0.1.0
-lacks the required slice helpers. For sibling source checkouts, build
-`cargo build --locked --release -p omega` from Omega, then run the following
-from Cryptography.
+Toolchain: [Omega `194d93dc1b9`](https://github.com/CathedralOS/Omega/tree/194d93dc1b9b081a86451f043929d1c2e3c999fc) with its matching core library, GNU Make 4.2+, and GNU `timeout`. From a sibling Omega checkout built with `cargo build --locked --release -p omega`:
 
 ```console
 export OMEGA_LIBRARY_ROOT="$PWD/../Omega/source/library"
 export OMEGA="$PWD/../Omega/target/release/omega"
-make verify
+make -j2 qualify
 ```
 
-With the matching compiler and library already configured, use `make verify`.
-The [workflow](.github/workflows/verify.yml) pins the compiler revision.
-Each target checks formatting, verifies contracts and rebuilds its programs.
-
-| Target | Coverage |
+| Target | What it runs |
 | --- | --- |
-| `make verify-examples` | Check, build and run both consumer examples |
-| `make verify-native` | Native and interpreted vectors, tag rejection, [SHA-256, HMAC and HKDF reference checks](tests/reference/) and a million-byte workload |
-| `make verify-openssl` | Digest, WebSocket, HMAC, credentials, authenticated encryption, key lifecycle, staging boundaries and a separate null-provider process |
-| `make verify-differential` | Native results against OpenSSL for 257 short cases, 4097 seeded cases and large staging boundaries |
-| `make verify-rejections` | Expected compiler errors for invalid hash states and widths, forged senders, key reads, counter resets, invalid budgets and ownership violations |
-| `make verify-faults` | Isolated Omega providers simulate initialization, update, finalization, return-value and size errors |
-| `make build-arm64` | Cross-compile the native vectors, reference suite, million-byte test and benchmark for the ARM64 CI runner |
-| `make verify-comparison` | Check the [reviewed MAC comparison executables](docs/verification.md#generated-comparisons) for both architectures |
-| `make benchmark` | Run the [Omega benchmark](benchmarks/main.omg) and report the median of five batches per workload as CSV |
-| `make compare-benchmarks BASELINE=before.csv` | Check the latest benchmark against a saved report from the same machine. Optionally set `CANDIDATE=after.csv` |
-| `make qualify` | Run all checks, repeat builds with compiler stage validators, compare binaries and emit SHA-256 checksums |
+| `make verify-workspace` | Checks formatting and proof-verifies all three packages (`native`, `entropy`, `openssl`) with zero warnings |
+| `make verify-native` | Native + Psi vectors, AEAD, Curve25519, ML-KEM-768, ML-DSA-65, `{crypto_entropy}` live OS-random tests, reference models, and 32×1 MB SHA-256 |
+| `make verify-openssl` | OpenSSL 3 digests, AEAD, managed sessions, MAC, STUN/TURN, and isolated null-provider refusal |
+| `make verify-differential` | Native vs. OpenSSL 3 across hashes, HMAC, HKDF, KMAC, 131 ChaCha20-Poly1305, 131 AES-256-GCM, X25519, and Ed25519 |
+| `make verify-rejections` | All 61 `tests/compile_fail/` misuse cases and exact diagnostic checks |
+| `make verify-faults` | Isolated Omega fault providers testing OpenSSL wrapper error paths without `libcrypto` |
+| `make verify-comparison` | Byte-for-byte hash check of reviewed constant-time MAC comparison binaries on x86-64 and ARM64 |
+| `make verify-constant-time` | Pure-Omega binary disassembly gate across 10 x86-64 + ARM64 binaries (65 routines, 0 divisions) |
+| `make benchmark` | 20 deterministic checksum-pinned workloads (SHA-2/3, HMAC, ChaCha20 portable vs. SIMD, AEAD, Curve25519, PQ) |
+| `make compare-benchmarks BASELINE=before.csv` | Pure-Omega comparator checking workload identity, checksums, and 25% regression ceiling |
+| `make -j2 qualify` | Everything above + ARM64 cross-builds + `readelf` zero-linkage checks on 20 binaries + `--every-validator` byte-for-byte PCC verification |
 
-See [the verification notes](docs/verification.md) for the evidence
-and performance measurements. The [proof boundaries](docs/proof-boundaries.md)
-show how to reproduce the remaining gaps in SHA-2 verification.
+Further reading: [SECURITY.md](SECURITY.md) · [docs/architecture.md](docs/architecture.md) · [docs/verification.md](docs/verification.md) · [docs/proof-boundaries.md](docs/proof-boundaries.md) · [docs/qualification.md](docs/qualification.md) · [AGENTS.md](AGENTS.md)
