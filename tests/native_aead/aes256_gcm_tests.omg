@@ -1,0 +1,341 @@
+// Pure-Omega (`reaches none`) FIPS 197, NIST SP 800-38D, Wycheproof edge-case,
+// and linear session tests for native bitsliced AES-256-GCM.
+use {crypto_native}/aead/aes256.omg;
+use {crypto_native}/aead/aes256_gcm.omg as gcm;
+use {crypto_native}/aead/aes256_gcm_session.omg as gcm_session;
+
+public machine run_all()
+    crashes? Trap
+    reaches none
+{
+    check_fips197_sbox_and_aes256();
+    check_nist_gcm_case13();
+    check_nist_gcm_case14();
+    check_nist_gcm_case15_and_16();
+    check_gcm_rejection_and_zeroization();
+    check_gcm_linear_session();
+}
+
+machine require_true(
+    condition: bool8
+)
+    crashes? Trap
+    reaches none
+{
+    transition condition {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    }
+}
+
+machine slices_equal(
+    left: @[u8],
+    right: @[u8],
+    index: u64
+) -> bool8
+    requires left.length == right.length && index <= left.length
+    terminates by left.length - index
+    reaches none
+{
+    transition {
+        index == left.length -> true,
+        left[index] != right[index] -> false,
+        _ -> slices_equal(left, right, index + 1)
+    }
+}
+
+machine all_zero(
+    slice: @[u8],
+    index: u64
+) -> bool8
+    requires index <= slice.length
+    terminates by slice.length - index
+    reaches none
+{
+    transition {
+        index == slice.length -> true,
+        slice[index] != 0 -> false,
+        _ -> all_zero(slice, index + 1)
+    }
+}
+
+machine fill_nonzero(
+    slice: @mutable [u8],
+    index: u64
+)
+    requires index <= slice.length
+    terminates by slice.length - index
+    reaches none
+{
+    transition {
+        index < slice.length -> step(slice, index),
+        _ -> {}
+    }
+
+    machine step(
+        slice: @mutable [u8],
+        index: u64
+    )
+        requires index < slice.length
+        terminates by slice.length - index
+        reaches none
+    {
+        slice[index] = 0xA5;
+        fill_nonzero(slice, index + 1);
+    }
+}
+
+// FIPS 197 Table 4 S-box spot checks + Appendix C.3 AES-256 test vector.
+machine check_fips197_sbox_and_aes256()
+    crashes? Trap
+    reaches none
+{
+    require_true(|aes256|::sbox_byte(0x00) == 0x63);
+    require_true(|aes256|::sbox_byte(0x01) == 0x7C);
+    require_true(|aes256|::sbox_byte(0x53) == 0xED);
+    require_true(|aes256|::sbox_byte(0x80) == 0xCD);
+    require_true(|aes256|::sbox_byte(0xFF) == 0x16);
+
+    let key: [u8; 32] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+        0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F
+    ];
+    let pt: [u8; 16] = [
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF
+    ];
+    let expected: [u8; 16] = [
+        0x8E, 0xA2, 0xB7, 0xCA, 0x51, 0x67, 0x45, 0xBF, 0xEA, 0xFC, 0x49, 0x90, 0x4B, 0x49, 0x60, 0x89
+    ];
+    let ct: [u8; 16] = |aes256|::encrypt_block_raw(@key, @pt);
+    require_true(slices_equal(@ct[..], @expected[..], 0));
+}
+
+// NIST SP 800-38D Test Case 13: zero key, zero IV, empty PT, empty AAD.
+machine check_nist_gcm_case13()
+    crashes? Trap
+    reaches none
+{
+    let key_bytes: [u8; 32] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    let key: |gcm|::Key<'_> = |gcm|::Key { bytes: @key_bytes };
+    let nonce: |gcm|::Nonce = |gcm|::Nonce { bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+    let empty: [u8; 1] = [0];
+    mutable ct: [u8; 1];
+    mutable tag: |gcm|::Tag;
+    let st: |gcm|::Status = |gcm|::seal(@key, @nonce, @empty[..0], @empty[..0], @mutable ct[..0], @mutable tag);
+    require_true(st in |gcm|::Status::Success);
+    let expected_tag: [u8; 16] = [
+        0x53, 0x0F, 0x8A, 0xFB, 0xC7, 0x45, 0x36, 0xB9, 0xA9, 0x63, 0xB4, 0xF1, 0xC4, 0xCB, 0x73, 0x8B
+    ];
+    require_true(slices_equal(@tag.bytes[..], @expected_tag[..], 0));
+
+    mutable plain: [u8; 1];
+    let open_st: |gcm|::Status = |gcm|::open(@key, @nonce, @empty[..0], @ct[..0], @tag, @mutable plain[..0]);
+    require_true(open_st in |gcm|::Status::Success);
+}
+
+// NIST SP 800-38D Test Case 14: zero key, zero IV, 16-byte zero PT, empty AAD.
+machine check_nist_gcm_case14()
+    crashes? Trap
+    reaches none
+{
+    let key_bytes: [u8; 32] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    let key: |gcm|::Key<'_> = |gcm|::Key { bytes: @key_bytes };
+    let nonce: |gcm|::Nonce = |gcm|::Nonce { bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+    let pt: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    mutable ct: [u8; 16];
+    mutable tag: |gcm|::Tag;
+    let st: |gcm|::Status = |gcm|::seal(@key, @nonce, @pt[..0], @pt[..], @mutable ct[..], @mutable tag);
+    require_true(st in |gcm|::Status::Success);
+    let expected_ct: [u8; 16] = [
+        0xCE, 0xA7, 0x40, 0x3D, 0x4D, 0x60, 0x6B, 0x6E, 0x07, 0x4E, 0xC5, 0xD3, 0xBA, 0xF3, 0x9D, 0x18
+    ];
+    let expected_tag: [u8; 16] = [
+        0xD0, 0xD1, 0xC8, 0xA7, 0x99, 0x99, 0x6B, 0xF0, 0x26, 0x5B, 0x98, 0xB5, 0xD4, 0x8A, 0xB9, 0x19
+    ];
+    require_true(slices_equal(@ct[..], @expected_ct[..], 0));
+    require_true(slices_equal(@tag.bytes[..], @expected_tag[..], 0));
+
+    mutable plain: [u8; 16];
+    fill_nonzero(@mutable plain[..], 0);
+    let open_st: |gcm|::Status = |gcm|::open(@key, @nonce, @pt[..0], @ct[..], @tag, @mutable plain[..]);
+    require_true(open_st in |gcm|::Status::Success);
+    require_true(slices_equal(@plain[..], @pt[..], 0));
+}
+
+// NIST SP 800-38D Test Cases 15 (64B PT, empty AAD) and 16 (60B PT, 20B AAD).
+machine check_nist_gcm_case15_and_16()
+    crashes? Trap
+    reaches none
+{
+    let key_bytes: [u8; 32] = [
+        0xFE, 0xFF, 0xE9, 0x92, 0x86, 0x65, 0x73, 0x1C, 0x6D, 0x6A, 0x8F, 0x94, 0x67, 0x30, 0x83, 0x08, 0xFE, 0xFF, 0xE9, 0x92, 0x86, 0x65, 0x73, 0x1C, 0x6D,
+        0x6A, 0x8F, 0x94, 0x67, 0x30, 0x83, 0x08
+    ];
+    let key: |gcm|::Key<'_> = |gcm|::Key { bytes: @key_bytes };
+    let nonce: |gcm|::Nonce = |gcm|::Nonce {
+        bytes: [
+            0xCA, 0xFE, 0xBA, 0xBE, 0xFA, 0xCE, 0xDB, 0xAD, 0xDE, 0xCA, 0xF8, 0x88
+        ]
+    };
+    let pt64: [u8; 64] = [
+        0xD9, 0x31, 0x32, 0x25, 0xF8, 0x84, 0x06, 0xE5, 0xA5, 0x59, 0x09, 0xC5, 0xAF, 0xF5, 0x26, 0x9A, 0x86, 0xA7, 0xA9, 0x53, 0x15, 0x34, 0xF7, 0xDA, 0x2E,
+        0x4C, 0x30, 0x3D, 0x8A, 0x31, 0x8A, 0x72, 0x1C, 0x3C, 0x0C, 0x95, 0x95, 0x68, 0x09, 0x53, 0x2F, 0xCF, 0x0E, 0x24, 0x49, 0xA6, 0xB5, 0x25, 0xB1, 0x6A,
+        0xED, 0xF5, 0xAA, 0x0D, 0xE6, 0x57, 0xBA, 0x63, 0x7B, 0x39, 0x1A, 0xAF, 0xD2, 0x55
+    ];
+    let exp_ct64: [u8; 64] = [
+        0x52, 0x2D, 0xC1, 0xF0, 0x99, 0x56, 0x7D, 0x07, 0xF4, 0x7F, 0x37, 0xA3, 0x2A, 0x84, 0x42, 0x7D, 0x64, 0x3A, 0x8C, 0xDC, 0xBF, 0xE5, 0xC0, 0xC9, 0x75,
+        0x98, 0xA2, 0xBD, 0x25, 0x55, 0xD1, 0xAA, 0x8C, 0xB0, 0x8E, 0x48, 0x59, 0x0D, 0xBB, 0x3D, 0xA7, 0xB0, 0x8B, 0x10, 0x56, 0x82, 0x88, 0x38, 0xC5, 0xF6,
+        0x1E, 0x63, 0x93, 0xBA, 0x7A, 0x0A, 0xBC, 0xC9, 0xF6, 0x62, 0x89, 0x80, 0x15, 0xAD
+    ];
+    let exp_tag15: [u8; 16] = [
+        0xB0, 0x94, 0xDA, 0xC5, 0xD9, 0x34, 0x71, 0xBD, 0xEC, 0x1A, 0x50, 0x22, 0x70, 0xE3, 0xCC, 0x6C
+    ];
+
+    mutable ct64: [u8; 64];
+    mutable tag15: |gcm|::Tag;
+    let st15: |gcm|::Status = |gcm|::seal(@key, @nonce, @pt64[..0], @pt64[..], @mutable ct64[..], @mutable tag15);
+    require_true(st15 in |gcm|::Status::Success);
+    require_true(slices_equal(@ct64[..], @exp_ct64[..], 0));
+    require_true(slices_equal(@tag15.bytes[..], @exp_tag15[..], 0));
+
+    let aad20: [u8; 20] = [
+        0xFE, 0xED, 0xFA, 0xCE, 0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0xED, 0xFA, 0xCE, 0xDE, 0xAD, 0xBE, 0xEF, 0xAB, 0xAD, 0xDA, 0xD2
+    ];
+    let exp_tag16: [u8; 16] = [
+        0x76, 0xFC, 0x6E, 0xCE, 0x0F, 0x4E, 0x17, 0x68, 0xCD, 0xDF, 0x88, 0x53, 0xBB, 0x2D, 0x55, 0x1B
+    ];
+    mutable ct60: [u8; 60];
+    mutable tag16: |gcm|::Tag;
+    let st16: |gcm|::Status = |gcm|::seal(@key, @nonce, @aad20[..], @pt64[..60], @mutable ct60[..], @mutable tag16);
+    require_true(st16 in |gcm|::Status::Success);
+    require_true(slices_equal(@ct60[..], @exp_ct64[..60], 0));
+    require_true(slices_equal(@tag16.bytes[..], @exp_tag16[..], 0));
+
+    mutable plain60: [u8; 60];
+    let open16: |gcm|::Status = |gcm|::open(@key, @nonce, @aad20[..], @ct60[..], @tag16, @mutable plain60[..]);
+    require_true(open16 in |gcm|::Status::Success);
+    require_true(slices_equal(@plain60[..], @pt64[..60], 0));
+}
+
+// Verify tag/ciphertext/AAD/nonce tampering all return Rejected and zero plaintext.
+machine check_gcm_rejection_and_zeroization()
+    crashes? Trap
+    reaches none
+{
+    let key_bytes: [u8; 32] = [
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A,
+        0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11
+    ];
+    let key: |gcm|::Key<'_> = |gcm|::Key { bytes: @key_bytes };
+    let nonce: |gcm|::Nonce = |gcm|::Nonce { bytes: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] };
+    let aad: [u8; 9] = [0x41, 0x45, 0x53, 0x2D, 0x47, 0x43, 0x4D, 0x21, 0x00];
+    let pt: [u8; 23] = [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23
+    ];
+
+    mutable ct: [u8; 23];
+    mutable tag: |gcm|::Tag;
+    require_true(|gcm|::seal(@key, @nonce, @aad[..], @pt[..], @mutable ct[..], @mutable tag) in |gcm|::Status::Success);
+
+    // 1. Flipped tag bit
+    mutable bad_tag: |gcm|::Tag = tag;
+    bad_tag.bytes[15] = bad_tag.bytes[15] ^ 1;
+    mutable plain: [u8; 23];
+    fill_nonzero(@mutable plain[..], 0);
+    require_true(|gcm|::open(@key, @nonce, @aad[..], @ct[..], @bad_tag, @mutable plain[..]) in |gcm|::Status::Rejected);
+    require_true(all_zero(@plain[..], 0));
+
+    // 2. Flipped ciphertext bit
+    mutable bad_ct: [u8; 23] = ct;
+    bad_ct[7] = bad_ct[7] ^ 0x80;
+    fill_nonzero(@mutable plain[..], 0);
+    require_true(|gcm|::open(@key, @nonce, @aad[..], @bad_ct[..], @tag, @mutable plain[..]) in |gcm|::Status::Rejected);
+    require_true(all_zero(@plain[..], 0));
+
+    // 3. Flipped AAD bit
+    mutable bad_aad: [u8; 9] = aad;
+    bad_aad[0] = bad_aad[0] ^ 1;
+    fill_nonzero(@mutable plain[..], 0);
+    require_true(|gcm|::open(@key, @nonce, @bad_aad[..], @ct[..], @tag, @mutable plain[..]) in |gcm|::Status::Rejected);
+    require_true(all_zero(@plain[..], 0));
+
+    // 4. Wrong nonce
+    mutable bad_nonce: |gcm|::Nonce = nonce;
+    bad_nonce.bytes[11] = bad_nonce.bytes[11] ^ 1;
+    fill_nonzero(@mutable plain[..], 0);
+    require_true(|gcm|::open(@key, @bad_nonce, @aad[..], @ct[..], @tag, @mutable plain[..]) in |gcm|::Status::Rejected);
+    require_true(all_zero(@plain[..], 0));
+
+    // 5. Length mismatch
+    fill_nonzero(@mutable plain[..], 0);
+    require_true(|gcm|::open(@key, @nonce, @aad[..], @ct[..22], @tag, @mutable plain[..]) in |gcm|::Status::InvalidInput);
+    require_true(all_zero(@plain[..], 0));
+}
+
+// Verify linear AES-256-GCM session monotonic nonces, exhaustion, rejection wipe, and key erase.
+machine check_gcm_linear_session()
+    crashes? Trap
+    reaches none
+{
+    mutable key_storage: [u8; 32] = [
+        0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
+        0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40
+    ];
+    exercise_gcm_sender(@mutable key_storage);
+    require_true(all_zero(@key_storage[..], 0));
+}
+
+machine exercise_gcm_sender(
+    key_storage: @mutable [u8; 32]
+)
+    crashes? Trap
+    reaches none
+{
+    mutable sender: |gcm_session|::Sender<'_> = |gcm_session|::start(key_storage, 3);
+    let aad: [u8; 4] = [0x01, 0x02, 0x03, 0x04];
+    let msg1: [u8; 5] = [10, 20, 30, 40, 50];
+    let msg2: [u8; 5] = [11, 21, 31, 41, 51];
+    mutable ct1: [u8; 4096];
+    mutable n1: |gcm|::Nonce;
+    mutable t1: |gcm|::Tag;
+    require_true(|gcm_session|::seal(@mutable sender, @aad[..], @msg1[..], @mutable ct1, @mutable n1, @mutable t1) in |gcm|::Status::Success);
+    require_true(n1.bytes[11] == 0);
+
+    mutable ct2: [u8; 4096];
+    mutable n2: |gcm|::Nonce;
+    mutable t2: |gcm|::Tag;
+    require_true(|gcm_session|::seal(@mutable sender, @aad[..], @msg2[..], @mutable ct2, @mutable n2, @mutable t2) in |gcm|::Status::Success);
+    require_true(n2.bytes[11] == 1);
+
+    // Oversized record consumes slot 2 and returns InvalidInput.
+    mutable big: [u8; 4097];
+    mutable ct3: [u8; 4096];
+    mutable n3: |gcm|::Nonce;
+    mutable t3: |gcm|::Tag;
+    require_true(|gcm_session|::seal(@mutable sender, @aad[..], @big[..], @mutable ct3, @mutable n3, @mutable t3) in |gcm|::Status::InvalidInput);
+
+    // Budget (3) is now exhausted.
+    require_true(|gcm_session|::seal(@mutable sender, @aad[..], @msg1[..], @mutable ct3, @mutable n3, @mutable t3) in |gcm|::Status::Exhausted);
+
+    // Existing records still open cleanly after exhaustion.
+    mutable plain: [u8; 4096];
+    require_true(|gcm_session|::open(@sender, @n1, @aad[..], @ct1[..5], @t1, @mutable plain) in |gcm|::Status::Success);
+    require_true(slices_equal(@plain[..5], @msg1[..], 0));
+    require_true(|gcm_session|::open(@sender, @n2, @aad[..], @ct2[..5], @t2, @mutable plain) in |gcm|::Status::Success);
+    require_true(slices_equal(@plain[..5], @msg2[..], 0));
+
+    // Tampered tag clears all 4096 bytes of plain.
+    mutable bad_t1: |gcm|::Tag = t1;
+    bad_t1.bytes[0] = bad_t1.bytes[0] ^ 1;
+    fill_nonzero(@mutable plain[..], 0);
+    require_true(|gcm_session|::open(@sender, @n1, @aad[..], @ct1[..5], @bad_t1, @mutable plain) in |gcm|::Status::Rejected);
+    require_true(all_zero(@plain[..], 0));
+
+    |gcm_session|::close(move sender);
+}

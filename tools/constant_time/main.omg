@@ -678,7 +678,19 @@ machine audit_native_aead(
     let s5: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/poly1305.omg::absorb_block", 0u64, 0u64, true, s4);
     let s6: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/poly1305.omg::finalize", 0u64, 0u64, true, s5);
     let s7: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/session.omg::erase_key", 1u64, 2u64, false, s6);
-    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_poly1305.omg::clear_array", 1u64, 2u64, false, s7)
+    let s8: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_poly1305.omg::clear_array", 1u64, 2u64, false, s7);
+    let s9: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::gf256_mul", 0u64, 0u64, true, s8);
+    let s10: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::sbox_planes", 0u64, 0u64, true, s9);
+    let s11: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::pack_bytes16", 0u64, 0u64, true, s10);
+    let s12: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::unpack_bytes16", 0u64, 0u64, true, s11);
+    let s13: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::expand_half_rot", 0u64, 0u64, false, s12);
+    let s14: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::expand_half_sub", 0u64, 0u64, false, s13);
+    let s15: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::full_round", 0u64, 0u64, false, s14);
+    let s16: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::encrypt_block", 0u64, 0u64, false, s15);
+    let s17: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::mul_byte", 0u64, 0u64, true, s16);
+    let s18: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::compute_tag", 0u64, 0u64, false, s17);
+    let s19: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm_session.omg::erase_key", 1u64, 2u64, false, s18);
+    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::clear_array", 1u64, 2u64, false, s19)
 }
 
 machine audit_curve25519(
@@ -825,7 +837,7 @@ machine run_all_suites()
         true -> c0.checked_symbols + c1.checked_symbols + c2.checked_symbols + c3.checked_symbols,
         false -> 0u64
     };
-    transition all_ok && total == 39u64 {
+    transition all_ok && total == 51u64 {
         false -> fail_with("CONSTANT-TIME GATE FAILED"),
         true -> report_passed(total)
     }

@@ -1,0 +1,339 @@
+// NIST SP 800-38D: pure-Omega AES-256-GCM AEAD (`reaches none`).
+// Uses bitsliced constant-time AES-256 (zero S-box tables), branchless
+// table-free GHASH over GF(2^128), proved 16-byte constant-time tag comparison,
+// and guaranteed plaintext zeroization on any authentication failure.
+use aead/aes256.omg;
+use aead/ghash.omg;
+use mac/comparison.omg;
+
+public const KEY_BYTES: u64 = 32;
+public const NONCE_BYTES: u64 = 12;
+public const TAG_BYTES: u64 = 16;
+public const MAX_PLAINTEXT_BYTES: u64 = |aes256|::MAX_GCTR_BYTES;
+public const MAX_AAD_BYTES: u64 = |ghash|::MAX_GHASH_BYTES;
+
+public data Key<'storage> {
+    bytes: @'storage [u8; 32];
+}
+
+public data Nonce [copy] {
+    bytes: [u8; 12];
+}
+
+public data Tag [copy] {
+    bytes: [u8; 16];
+}
+
+public data Status [copy] {
+    case Success;
+    case Rejected;
+    case Exhausted;
+    case InvalidInput;
+}
+
+public machine equal16(
+    first: @[u8; 16],
+    second: @[u8; 16]
+) -> bool8
+    ensures (result == true) == |comparison|::matches16::<16>(first, second, 0)
+    reaches none
+{
+    |comparison|::difference16::<16, 0>(first, second) == 0
+}
+
+machine j0_block(
+    nonce: @[u8; 12]
+) -> [u8; 16]
+    reaches none
+{
+    [
+        nonce[0],
+        nonce[1],
+        nonce[2],
+        nonce[3],
+        nonce[4],
+        nonce[5],
+        nonce[6],
+        nonce[7],
+        nonce[8],
+        nonce[9],
+        nonce[10],
+        nonce[11],
+        0u8,
+        0u8,
+        0u8,
+        1u8
+    ]
+}
+
+machine compute_tag(
+    rk: @[u8; 240],
+    nonce: @[u8; 12],
+    aad: @[u8],
+    ciphertext: @[u8]
+) -> [u8; 16]
+    requires aad.length in |ghash|::GhashLength && ciphertext.length in |ghash|::GhashLength
+    reaches none
+{
+    let zero_block: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let h: [u8; 16] = |aes256|::encrypt_block(rk, @zero_block);
+    let j0: [u8; 16] = j0_block(nonce);
+    let mask: [u8; 16] = |aes256|::encrypt_block(rk, @j0);
+    let s: [u8; 16] = |ghash|::ghash_aead(@h, aad, ciphertext);
+    [
+        mask[0] ^ s[0],
+        mask[1] ^ s[1],
+        mask[2] ^ s[2],
+        mask[3] ^ s[3],
+        mask[4] ^ s[4],
+        mask[5] ^ s[5],
+        mask[6] ^ s[6],
+        mask[7] ^ s[7],
+        mask[8] ^ s[8],
+        mask[9] ^ s[9],
+        mask[10] ^ s[10],
+        mask[11] ^ s[11],
+        mask[12] ^ s[12],
+        mask[13] ^ s[13],
+        mask[14] ^ s[14],
+        mask[15] ^ s[15]
+    ]
+}
+
+// Seal plaintext and associated data into ciphertext + 16-byte GCM tag.
+public machine seal<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    plaintext: @[u8],
+    ciphertext: @mutable [u8],
+    tag: @mutable Tag
+) -> Status
+    requires aad.length in |ghash|::GhashLength && plaintext.length in |aes256|::GctrLength
+    reaches none
+{
+    transition {
+        ciphertext.length != plaintext.length -> invalid_seal(ciphertext, tag),
+        _ -> seal_valid(key, nonce, aad, plaintext, ciphertext, tag)
+    }
+
+    machine invalid_seal(
+        ciphertext: @mutable [u8],
+        tag: @mutable Tag
+    ) -> Status {
+        clear_slice(ciphertext, 0);
+        $tag = Tag { .. };
+        Status::InvalidInput
+    }
+
+    machine seal_valid<'k>(
+        key: @Key<'k>,
+        nonce: @Nonce,
+        aad: @[u8],
+        plaintext: @[u8],
+        ciphertext: @mutable [u8],
+        tag: @mutable Tag
+    ) -> Status
+        requires aad.length in |ghash|::GhashLength && plaintext.length in |aes256|::GctrLength && ciphertext.length == plaintext.length
+    {
+        mutable rk: [u8; 240];
+        |aes256|::expand_key(key.bytes, @mutable rk);
+        |aes256|::gctr_stream(@rk, @nonce.bytes, plaintext, ciphertext);
+        let computed: [u8; 16] = compute_tag(@rk, @nonce.bytes, aad, @ciphertext[..]);
+        |aes256|::clear_round_keys(@mutable rk, 0);
+        $tag = Tag { bytes: computed };
+        Status::Success
+    }
+}
+
+// Authenticate ciphertext and associated data before decrypting. Any tag
+// mismatch or invalid length clears plaintext and returns Rejected or InvalidInput.
+public machine open<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [u8]
+) -> Status
+    requires aad.length in |ghash|::GhashLength && ciphertext.length in |aes256|::GctrLength
+    reaches none
+{
+    transition {
+        plaintext.length != ciphertext.length -> invalid_open(plaintext),
+        _ -> open_valid(key, nonce, aad, ciphertext, tag, plaintext)
+    }
+
+    machine invalid_open(
+        plaintext: @mutable [u8]
+    ) -> Status {
+        clear_slice(plaintext, 0);
+        Status::InvalidInput
+    }
+
+    machine open_valid<'k>(
+        key: @Key<'k>,
+        nonce: @Nonce,
+        aad: @[u8],
+        ciphertext: @[u8],
+        tag: @Tag,
+        plaintext: @mutable [u8]
+    ) -> Status
+        requires aad.length in |ghash|::GhashLength && ciphertext.length in |aes256|::GctrLength && plaintext.length == ciphertext.length
+    {
+        mutable rk: [u8; 240];
+        |aes256|::expand_key(key.bytes, @mutable rk);
+        let expected: [u8; 16] = compute_tag(@rk, @nonce.bytes, aad, ciphertext);
+        let ok: bool8 = equal16(@expected, @tag.bytes);
+        let outcome: Status = match ok {
+            true -> {
+                |aes256|::gctr_stream(@rk, @nonce.bytes, ciphertext, plaintext);
+                Status::Success
+            },
+            false -> {
+                clear_slice(plaintext, 0);
+                Status::Rejected
+            }
+        };
+        |aes256|::clear_round_keys(@mutable rk, 0);
+        outcome
+    }
+}
+
+// Fixed-capacity record open (up to 4096 bytes) with a proved postcondition
+// that every byte of plaintext is zero whenever authentication does not succeed.
+machine open_record_witnessed<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [u8; 4096],
+    target [erased]: u64
+) -> Status
+    requires aad.length in |ghash|::GhashLength && target < 4096
+    ensures (result in Status::Success) || plaintext[target] == 0
+    reaches none
+{
+    transition {
+        ciphertext.length > 4096 -> reject_invalid_record(plaintext, target),
+        _ -> check_record(key, nonce, aad, ciphertext, tag, plaintext, target)
+    }
+
+    machine reject_invalid_record(
+        plaintext: @mutable [u8; 4096],
+        target [erased]: u64
+    ) -> Status
+        requires target < 4096
+        ensures result in Status::InvalidInput && plaintext[target] == 0
+    {
+        clear_array::<4096>(plaintext, 0, target);
+        Status::InvalidInput
+    }
+
+    machine check_record<'k>(
+        key: @Key<'k>,
+        nonce: @Nonce,
+        aad: @[u8],
+        ciphertext: @[u8],
+        tag: @Tag,
+        plaintext: @mutable [u8; 4096],
+        target [erased]: u64
+    ) -> Status
+        requires aad.length in |ghash|::GhashLength && ciphertext.length <= 4096 && target < 4096
+        ensures (result in Status::Success) || plaintext[target] == 0
+    {
+        mutable rk: [u8; 240];
+        |aes256|::expand_key(key.bytes, @mutable rk);
+        let expected: [u8; 16] = compute_tag(@rk, @nonce.bytes, aad, ciphertext);
+        let ok: bool8 = equal16(@expected, @tag.bytes);
+        transition ok {
+            true -> decrypt_record(@mutable rk, nonce, ciphertext, plaintext),
+            false -> reject_record(@mutable rk, plaintext, target)
+        }
+    }
+
+    machine decrypt_record(
+        rk: @mutable [u8; 240],
+        nonce: @Nonce,
+        ciphertext: @[u8],
+        plaintext: @mutable [u8; 4096]
+    ) -> Status
+        requires ciphertext.length <= 4096
+        ensures result in Status::Success
+    {
+        clear_array::<4096>(plaintext, 0, 0);
+        |aes256|::gctr_stream(@$rk, @nonce.bytes, ciphertext, @mutable plaintext[..ciphertext.length]);
+        |aes256|::clear_round_keys(rk, 0);
+        Status::Success
+    }
+
+    machine reject_record(
+        rk: @mutable [u8; 240],
+        plaintext: @mutable [u8; 4096],
+        target [erased]: u64
+    ) -> Status
+        requires target < 4096
+        ensures result in Status::Rejected && plaintext[target] == 0
+    {
+        |aes256|::clear_round_keys(rk, 0);
+        clear_array::<4096>(plaintext, 0, target);
+        Status::Rejected
+    }
+}
+
+public machine clear_array<const N: u64>(
+    buffer: @mutable [u8; N],
+    index: u64,
+    target [erased]: u64
+)
+    requires index <= N && target < N
+    requires target >= index || buffer[target] == 0
+    ensures buffer[target] == 0
+    terminates by N - index
+    reaches none
+{
+    transition {
+        index < N -> step(buffer, index, target),
+        _ -> {}
+    }
+
+    machine step(
+        buffer: @mutable [u8; N],
+        index: u64,
+        target [erased]: u64
+    )
+        requires index < N && target < N
+        requires target >= index || buffer[target] == 0
+        ensures buffer[target] == 0
+        terminates by N - index
+    {
+        buffer[index] = 0;
+        clear_array::<N>(buffer, index + 1, target);
+    }
+}
+
+public machine clear_slice(
+    buffer: @mutable [u8],
+    index: u64
+)
+    requires index <= buffer.length
+    terminates by buffer.length - index
+    reaches none
+{
+    transition {
+        index < buffer.length -> step(buffer, index),
+        _ -> {}
+    }
+
+    machine step(
+        buffer: @mutable [u8],
+        index: u64
+    )
+        requires index < buffer.length
+        terminates by buffer.length - index
+    {
+        buffer[index] = 0;
+        clear_slice(buffer, index + 1);
+    }
+}

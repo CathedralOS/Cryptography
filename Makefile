@@ -24,6 +24,8 @@ NATIVE_REJECTIONS := reuse phase forge_reader width wrong_variant wrong_tag read
 	sha224_wrap sha224_unwrap sha256_reset sha512_variant sha3_mode shake_rewind shake_suffix \
 	native_aead_forge native_aead_reset native_aead_read native_aead_abandon native_aead_double_close \
 	native_aead_limit_zero native_aead_limit_high native_aead_borrow \
+	aes_gcm_forge aes_gcm_reset aes_gcm_read aes_gcm_abandon aes_gcm_double_close \
+	aes_gcm_limit_zero aes_gcm_limit_high aes_gcm_borrow \
 	x25519_forge x25519_read x25519_abandon x25519_double_close x25519_borrow \
 	ed25519_forge ed25519_read ed25519_abandon ed25519_double_close ed25519_borrow \
 	ml_kem768_forge ml_kem768_read ml_kem768_abandon ml_kem768_double_close ml_kem768_borrow \
@@ -52,15 +54,15 @@ endif
 	grep -F "/build/reject-$@/main.omg:" build/reject-$@/diagnostic
 $(HOSTED_REJECTIONS): PLAN = aead
 $(NATIVE_REJECTIONS): PLAN = native
-reset blake3_reset sha256_reset sha512_variant sha3_mode shake_rewind shake_suffix native_aead_reset: DIAGNOSTIC = this machine is not authorized to write this field
-read blake3_state native_aead_read x25519_read ed25519_read ml_kem768_read ml_dsa65_read: DIAGNOSTIC = this machine is not authorized to read this field
-forge forge_reader sha224_wrap native_aead_forge x25519_forge ed25519_forge ml_kem768_forge ml_dsa65_forge: DIAGNOSTIC = only an authorized issuer in the data declaration's access plan may construct it
+reset blake3_reset sha256_reset sha512_variant sha3_mode shake_rewind shake_suffix native_aead_reset aes_gcm_reset: DIAGNOSTIC = this machine is not authorized to write this field
+read blake3_state native_aead_read aes_gcm_read x25519_read ed25519_read ml_kem768_read ml_dsa65_read: DIAGNOSTIC = this machine is not authorized to read this field
+forge forge_reader sha224_wrap native_aead_forge aes_gcm_forge x25519_forge ed25519_forge ml_kem768_forge ml_dsa65_forge: DIAGNOSTIC = only an authorized issuer in the data declaration's access plan may construct it
 sha224_unwrap: DIAGNOSTIC = while checking storage in \`main\`: while checking DecomposeStructuralValue: only an authorized consumer in the carrier's access plan may decompose it
-borrow erase_live native_aead_borrow x25519_borrow ed25519_borrow ml_kem768_borrow ml_dsa65_borrow: DIAGNOSTIC = storage is observed outside its live exclusive reference
-abandon native_aead_abandon x25519_abandon ed25519_abandon ml_kem768_abandon ml_dsa65_abandon: DIAGNOSTIC = normal edge cannot implicitly dispose storage without an authorized disposition
-limit_zero native_aead_limit_zero: DIAGNOSTIC = cannot prove requires contract for call start from main: 0 in RecordBudget
-limit_high native_aead_limit_high: DIAGNOSTIC = cannot prove requires contract for call start from main: |session|::MAX_RECORDS + 1 in RecordBudget
-reuse reader double_close native_aead_double_close x25519_double_close ed25519_double_close ml_kem768_double_close ml_dsa65_double_close: DIAGNOSTIC = unestablished storage: owned storage is used after its value was transferred or consumed
+borrow erase_live native_aead_borrow aes_gcm_borrow x25519_borrow ed25519_borrow ml_kem768_borrow ml_dsa65_borrow: DIAGNOSTIC = storage is observed outside its live exclusive reference
+abandon native_aead_abandon aes_gcm_abandon x25519_abandon ed25519_abandon ml_kem768_abandon ml_dsa65_abandon: DIAGNOSTIC = normal edge cannot implicitly dispose storage without an authorized disposition
+limit_zero native_aead_limit_zero aes_gcm_limit_zero: DIAGNOSTIC = cannot prove requires contract for call start from main: 0 in RecordBudget
+limit_high native_aead_limit_high aes_gcm_limit_high: DIAGNOSTIC = cannot prove requires contract for call start from main: |session|::MAX_RECORDS + 1 in RecordBudget
+reuse reader double_close native_aead_double_close aes_gcm_double_close x25519_double_close ed25519_double_close ml_kem768_double_close ml_dsa65_double_close: DIAGNOSTIC = unestablished storage: owned storage is used after its value was transferred or consumed
 phase width: DIAGNOSTIC = cannot prove requires clause 1 of a data type
 wrong_variant: DIAGNOSTIC = cannot prove ensures contract for exit from wrong_width
 wrong_tag: DIAGNOSTIC = the parameter it is passed for expects the \`@Tag\` data type but got \`@Tag\`, and these are incompatible data types because their declarations differ

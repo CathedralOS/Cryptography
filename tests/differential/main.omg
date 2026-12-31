@@ -5,6 +5,7 @@ use {crypto_native}/mac/hmac_sha256.omg as hmac;
 use {crypto_native}/mac/hmac_sha512.omg as wide_mac;
 use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
 use {crypto_native}/aead/chacha20_poly1305.omg as native_aead;
+use {crypto_native}/aead/aes256_gcm.omg as native_gcm;
 use {crypto_native}/curve25519/x25519.omg;
 use {crypto_native}/curve25519/ed25519.omg;
 use {omega}/language/core/collections/slice.omg;
@@ -144,6 +145,49 @@ machine check_aead_case(
     );
     |oracle|::check(o_open in |openssl_aead|::Status::Success);
     |oracle|::check(|slice|::bytes_equal(@o_plain[..pt_len], pt));
+
+    // Bidirectional AES-256-GCM differential check against OpenSSL 3.
+    mutable og_ct: [u8; 4096];
+    mutable og_tag: |openssl_aead|::Tag;
+    let og_status: |openssl_aead|::Status = |openssl_aead|::seal_with_nonce(
+        |openssl_aead|::Algorithm::Aes256Gcm,
+        @o_key,
+        @o_nonce,
+        aad,
+        pt,
+        @mutable og_ct,
+        @mutable og_tag
+    );
+    |oracle|::check(og_status in |openssl_aead|::Status::Success);
+
+    let ng_key: |native_gcm|::Key<'_> = |native_gcm|::Key { bytes: @key_bytes };
+    let ng_nonce: |native_gcm|::Nonce = |native_gcm|::Nonce { bytes: nonce_bytes };
+    mutable ng_ct: [u8; 4096];
+    mutable ng_tag: |native_gcm|::Tag;
+    let ng_status: |native_gcm|::Status = |native_gcm|::seal(@ng_key, @ng_nonce, aad, pt, @mutable ng_ct[..pt_len], @mutable ng_tag);
+    |oracle|::check(ng_status in |native_gcm|::Status::Success);
+    |oracle|::check(|slice|::bytes_equal(@og_ct[..pt_len], @ng_ct[..pt_len]));
+    |oracle|::check(|slice|::bytes_equal(@og_tag.bytes[..], @ng_tag.bytes[..]));
+
+    mutable ng_plain: [u8; 4096];
+    let ng_open_tag: |native_gcm|::Tag = |native_gcm|::Tag { bytes: og_tag.bytes };
+    let ng_open: |native_gcm|::Status = |native_gcm|::open(@ng_key, @ng_nonce, aad, @og_ct[..pt_len], @ng_open_tag, @mutable ng_plain[..pt_len]);
+    |oracle|::check(ng_open in |native_gcm|::Status::Success);
+    |oracle|::check(|slice|::bytes_equal(@ng_plain[..pt_len], pt));
+
+    mutable og_plain: [u8; 4096];
+    let og_open_tag: |openssl_aead|::Tag = |openssl_aead|::Tag { bytes: ng_tag.bytes };
+    let og_open: |openssl_aead|::Status = |openssl_aead|::open(
+        |openssl_aead|::Algorithm::Aes256Gcm,
+        @o_key,
+        @o_nonce,
+        aad,
+        @ng_ct[..pt_len],
+        @og_open_tag,
+        @mutable og_plain
+    );
+    |oracle|::check(og_open in |openssl_aead|::Status::Success);
+    |oracle|::check(|slice|::bytes_equal(@og_plain[..pt_len], pt));
 }
 
 machine copy_bytes(
