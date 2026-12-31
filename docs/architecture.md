@@ -64,6 +64,13 @@ together to compare results.
   wrap this in a linear `Sender<'storage>` enforced by `AccessPlan` with
   strictly monotonic nonce reservation, proved key wipe on `close`, and
   proved plaintext buffer zeroization on any authentication failure.
+* [Field25519](../native/curve25519/field.omg), [X25519](../native/curve25519/x25519.omg),
+  [scalars mod L](../native/curve25519/scalar.omg), and
+  [Ed25519](../native/curve25519/ed25519.omg) implement pure-Omega elliptic
+  curve key agreement and signatures over 10-limb 26/25-bit `u64` field
+  arithmetic and proved SHA-512, with strict canonical decoding, low-order
+  rejection, and linear `AccessPlan`-enforced `SecretKey` and `SigningKey`
+  handles that prove key/seed zeroization on `close`.
 
 ## Trace a hosted operation
 

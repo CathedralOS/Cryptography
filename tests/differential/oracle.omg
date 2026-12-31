@@ -86,6 +86,112 @@ boundary trait OpenSSL {
     ) -> u64
         requires md != 0 && key_len >= 0 && key_len <= 256 && byte_count <= 320
         reaches |trust|::ForeignCodeExecution;
+
+    machine pkey_new_raw_priv(
+        key_type: i32,
+        engine: u64,
+        key: @[u8; 32],
+        key_len: u64
+    ) -> u64
+        requires engine == 0 && key_len == 32
+        reaches |trust|::ForeignCodeExecution;
+
+    machine pkey_new_raw_pub(
+        key_type: i32,
+        engine: u64,
+        key: @[u8; 32],
+        key_len: u64
+    ) -> u64
+        requires engine == 0 && key_len == 32
+        reaches |trust|::ForeignCodeExecution;
+
+    machine pkey_get_raw_pub(
+        pkey: u64,
+        pub_out: @mutable [u8; 32],
+        len: @mutable u64
+    ) -> i32
+        requires pkey != 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine pkey_free(
+        pkey: u64
+    )
+        requires pkey != 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine pkey_ctx_new(
+        pkey: u64,
+        engine: u64
+    ) -> u64
+        requires pkey != 0 && engine == 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine pkey_ctx_free(
+        ctx: u64
+    )
+        requires ctx != 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine pkey_derive_init(
+        ctx: u64
+    ) -> i32
+        requires ctx != 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine pkey_derive_set_peer(
+        ctx: u64,
+        peer: u64
+    ) -> i32
+        requires ctx != 0 && peer != 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine pkey_derive(
+        ctx: u64,
+        key_out: @mutable [u8; 32],
+        key_len: @mutable u64
+    ) -> i32
+        requires ctx != 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine digest_sign_init(
+        ctx: u64,
+        pctx: u64,
+        md: u64,
+        engine: u64,
+        pkey: u64
+    ) -> i32
+        requires ctx != 0 && pctx == 0 && md == 0 && engine == 0 && pkey != 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine digest_sign(
+        ctx: u64,
+        sig_out: @mutable [u8; 64],
+        sig_len: @mutable u64,
+        msg: @[u8; 512],
+        msg_len: u64
+    ) -> i32
+        requires ctx != 0 && msg_len <= 512
+        reaches |trust|::ForeignCodeExecution;
+
+    machine digest_verify_init(
+        ctx: u64,
+        pctx: u64,
+        md: u64,
+        engine: u64,
+        pkey: u64
+    ) -> i32
+        requires ctx != 0 && pctx == 0 && md == 0 && engine == 0 && pkey != 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine digest_verify(
+        ctx: u64,
+        sig: @[u8; 64],
+        sig_len: u64,
+        msg: @[u8; 512],
+        msg_len: u64
+    ) -> i32
+        requires ctx != 0 && sig_len == 64 && msg_len <= 512
+        reaches |trust|::ForeignCodeExecution;
 }
 
 machine check_kmac(
@@ -236,4 +342,96 @@ machine check_expand(
         true -> check(|slice|::bytes_equal(@second[..actual.length - 32], @actual[32..])),
         false -> {}
     };
+}
+
+// Compare native X25519 public key and shared secret against OpenSSL 3 EVP_PKEY_X25519 (NID 1034).
+machine check_x25519(
+    priv: @[u8; 32],
+    peer_pub: @[u8; 32],
+    actual_pub: @[u8; 32],
+    actual_shared: @[u8; 32]
+)
+    crashes? Trap
+{
+    let pk: u64 = OpenSSL::pkey_new_raw_priv(1034, 0, priv, 32);
+    let peer: u64 = OpenSSL::pkey_new_raw_pub(1034, 0, peer_pub, 32);
+    mutable exp_pub: [u8; 32];
+    mutable pub_len: u64 = 32;
+    mutable exp_shared: [u8; 32];
+    mutable sh_len: u64 = 32;
+    let pub_ok: bool8 = pk != 0 && OpenSSL::pkey_get_raw_pub(pk, @mutable exp_pub, @mutable pub_len) == 1 && pub_len == 32;
+    let ctx: u64 = match pk != 0 {
+        true -> OpenSSL::pkey_ctx_new(pk, 0),
+        false -> 0
+    };
+    let dh_ok: bool8 = ctx != 0 && peer != 0 && OpenSSL::pkey_derive_init(ctx) == 1 && OpenSSL::pkey_derive_set_peer(ctx, peer) == 1 && OpenSSL::pkey_derive(
+        ctx,
+        @mutable exp_shared,
+        @mutable sh_len
+    ) == 1 && sh_len == 32;
+    match ctx != 0 {
+        true -> OpenSSL::pkey_ctx_free(ctx),
+        false -> {}
+    };
+    match peer != 0 {
+        true -> OpenSSL::pkey_free(peer),
+        false -> {}
+    };
+    match pk != 0 {
+        true -> OpenSSL::pkey_free(pk),
+        false -> {}
+    };
+    check(pub_ok && dh_ok && |slice|::bytes_equal(@exp_pub[..], @actual_pub[..]) && |slice|::bytes_equal(@exp_shared[..], @actual_shared[..]));
+}
+
+// Compare native Ed25519 public key, deterministic signature, and verification against OpenSSL 3 EVP_PKEY_ED25519 (NID 1087).
+machine check_ed25519(
+    seed: @[u8; 32],
+    message: @[u8],
+    actual_pub: @[u8; 32],
+    actual_sig: @[u8; 64]
+)
+    requires message.length <= 512
+    crashes? Trap
+{
+    let pk: u64 = OpenSSL::pkey_new_raw_priv(1087, 0, seed, 32);
+    mutable exp_pub: [u8; 32];
+    mutable pub_len: u64 = 32;
+    let pub_ok: bool8 = pk != 0 && OpenSSL::pkey_get_raw_pub(pk, @mutable exp_pub, @mutable pub_len) == 1 && pub_len == 32;
+
+    mutable msg_buf: [u8; 512];
+    check(|slice|::copy_bytes_range(message, @mutable msg_buf[..], 0, 0, message.length));
+
+    let sctx: u64 = OpenSSL::create();
+    mutable exp_sig: [u8; 64];
+    mutable sig_len: u64 = 64;
+    let sign_ok: bool8 = sctx != 0 && pk != 0 && OpenSSL::digest_sign_init(sctx, 0, 0, 0, pk) == 1 && OpenSSL::digest_sign(
+        sctx,
+        @mutable exp_sig,
+        @mutable sig_len,
+        @msg_buf,
+        message.length
+    ) == 1 && sig_len == 64;
+    match sctx != 0 {
+        true -> OpenSSL::release(sctx),
+        false -> {}
+    };
+
+    let vctx: u64 = OpenSSL::create();
+    let verify_ok: bool8 = vctx != 0 && pk != 0 && OpenSSL::digest_verify_init(vctx, 0, 0, 0, pk) == 1 && OpenSSL::digest_verify(
+        vctx,
+        actual_sig,
+        64,
+        @msg_buf,
+        message.length
+    ) == 1;
+    match vctx != 0 {
+        true -> OpenSSL::release(vctx),
+        false -> {}
+    };
+    match pk != 0 {
+        true -> OpenSSL::pkey_free(pk),
+        false -> {}
+    };
+    check(pub_ok && sign_ok && verify_ok && |slice|::bytes_equal(@exp_pub[..], @actual_pub[..]) && |slice|::bytes_equal(@exp_sig[..], @actual_sig[..]));
 }

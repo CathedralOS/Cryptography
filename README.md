@@ -7,7 +7,7 @@ also targets Linux ARM64.
 | Package path | Import root | Authority | Operations |
 | --- | --- | --- | --- |
 | [openssl](openssl/) | `{crypto_openssl}` | `ForeignCodeExecution` | OpenSSL 3 AES-256-GCM, ChaCha20-Poly1305, ephemeral keys, SHA-256, SHA-384, SHA-512, WebSocket challenge, HMAC and STUN/TURN credentials |
-| [native](native/) | `{crypto_native}` | `reaches none` | SHA-2, SHA-3, SHAKE, BLAKE3, HMAC-SHA-256, HMAC-SHA-512, HKDF-SHA-256, KMAC256, ChaCha20-Poly1305 and linear AEAD sessions |
+| [native](native/) | `{crypto_native}` | `reaches none` | SHA-2, SHA-3, SHAKE, BLAKE3, HMAC-SHA-256, HMAC-SHA-512, HKDF-SHA-256, KMAC256, ChaCha20-Poly1305, X25519 and Ed25519 |
 
 Use a maintained provider on hosted systems. A provider error must end the
 operation. No package automatically switches implementations. The new native
@@ -71,6 +71,8 @@ reserves space for the HMAC inner pad. Existing numeric bounds still work.
 | [kdf/hkdf_sha256.omg](native/kdf/hkdf_sha256.omg) | `derive(salt, input_key_material, info, output)` | Fills a mutable slice of 1–8160 bytes. Other lengths return false and leave the destination untouched. |
 | [aead/chacha20_poly1305.omg](native/aead/chacha20_poly1305.omg) | `seal(...)`, `open(...)` | RFC 8439 ChaCha20-Poly1305 AEAD; clears plaintext on any failure or tag mismatch |
 | [aead/session.omg](native/aead/session.omg) | `start(...)`, `seal(...)`, `open(...)`, `close(move sender)` | Linear `AccessPlan` nonce-safe AEAD sender with proved key and rejected-plaintext zeroization |
+| [curve25519/x25519.omg](native/curve25519/x25519.omg) | `start(...)`, `public_key(...)`, `exchange(...)`, `close(move key)` | RFC 7748 X25519 over proved `Field25519` with low-order rejection and linear `SecretKey` zeroization |
+| [curve25519/ed25519.omg](native/curve25519/ed25519.omg) | `from_seed(...)`, `public_key(...)`, `sign(...)`, `verify(...)`, `close(move key)` | RFC 8032 Ed25519 with strict canonical decoding, small-order rejection, and linear `SigningKey` zeroization |
 
 For new protocols prefer the fixed-width typed API. Each MAC module has
 its own `Key<'storage>` and `Tag`. A key borrows a 64-byte array for HMAC-SHA-512

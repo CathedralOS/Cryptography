@@ -5,6 +5,8 @@ use {crypto_native}/mac/hmac_sha256.omg as hmac;
 use {crypto_native}/mac/hmac_sha512.omg as wide_mac;
 use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
 use {crypto_native}/aead/chacha20_poly1305.omg as native_aead;
+use {crypto_native}/curve25519/x25519.omg;
+use {crypto_native}/curve25519/ed25519.omg;
 use {omega}/language/core/collections/slice.omg;
 use oracle.omg;
 use corpus.omg;
@@ -18,6 +20,7 @@ machine main()
     sweep_aead(@data, 0);
     check_aead_case(@data, 1024, 33);
     check_aead_case(@data, 4096, 65);
+    sweep_curve25519(@data, 0);
     // Offset the start as well as crossing the EVP staging boundary.
     hash(@data[1..4096]);
     hash(@data[1..4097]);
@@ -25,6 +28,44 @@ machine main()
     hash(@data[1..8194]);
     hash(@data[1..]);
     |corpus|::run();
+}
+
+machine sweep_curve25519(
+    data: @[u8; 16386],
+    case_index: u64
+)
+    requires case_index <= 15
+    crashes? Trap
+    terminates by 15 - case_index
+{
+    let priv_off: u64 = case_index * 40 + 10;
+    let peer_off: u64 = case_index * 40 + 800;
+    mutable priv: [u8; 32];
+    mutable peer_priv: [u8; 32];
+    copy_bytes(@data[priv_off..priv_off + 32], @mutable priv[..], 0);
+    copy_bytes(@data[peer_off..peer_off + 32], @mutable peer_priv[..], 0);
+
+    // X25519 differential against OpenSSL 3.
+    let pub_a: [u8; 32] = |x25519|::scalarmult_base(@priv);
+    let pub_b: [u8; 32] = |x25519|::scalarmult_base(@peer_priv);
+    mutable shared: |x25519|::SharedSecret;
+    |oracle|::check(|x25519|::diffie_hellman(@priv, @pub_b, @mutable shared) in |x25519|::Status::Success);
+    |oracle|::check_x25519(@priv, @pub_b, @pub_a, @shared.bytes);
+
+    // Ed25519 differential against OpenSSL 3 (varied message lengths 0..480).
+    let msg_len: u64 = case_index * 32;
+    let msg: @[u8] = @data[2000..2000 + msg_len];
+    let ed_pub: [u8; 32] = |ed25519|::public_key_from_seed(@priv);
+    let ed_sig: [u8; 64] = |ed25519|::sign_with_seed(@priv, msg);
+    let pk_obj: |ed25519|::PublicKey = |ed25519|::PublicKey { bytes: ed_pub };
+    let sig_obj: |ed25519|::Signature = |ed25519|::Signature { bytes: ed_sig };
+    |oracle|::check(|ed25519|::verify(@pk_obj, msg, @sig_obj));
+    |oracle|::check_ed25519(@priv, msg, @ed_pub, @ed_sig);
+
+    transition {
+        case_index < 15 -> sweep_curve25519(data, case_index + 1),
+        _ -> {}
+    }
 }
 
 machine sweep_aead(

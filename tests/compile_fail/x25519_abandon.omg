@@ -1,0 +1,13 @@
+use {crypto_native}/curve25519/x25519.omg;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 32];
+    match true {
+        true -> {
+            let key: |x25519|::SecretKey<'_> = |x25519|::start(@mutable storage);
+        },
+        false -> {}
+    };
+}

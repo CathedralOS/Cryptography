@@ -228,3 +228,22 @@ tainting or guaranteed non-elided zeroization in `AccessPlan` retirement,
 zeroization is proved functionally (`clear_array`) and constant-time
 machine code is audited on emitted binaries.
 
+## Exact Field25519 ($2^{255}-19$) and Ed25519 scalar arithmetic
+
+[`native/curve25519/field.omg`](../native/curve25519/field.omg) uses 10
+alternating 26/25-bit unsigned `u64` limbs so every schoolbook product
+stays below $2^{60} < 2^{64}$ without `u128`. Exact congruence modulo
+$2^{255}-19$ is proved across `carry_reduce_witnessed`,
+`normalize_witnessed`, and branchless `canonicalize_witnessed` via a
+5-pair (51-bit) exact integer telescope (`mod_p_pair0`..`mod_p_pair4`,
+all weights $\le 2^{51} < 2^{64}$), together with `canonical_mod_p`
+($0 \le x < 2^{255}-19$). Emitted `linux_x86_64` code for `field.omg`,
+`scalar.omg`, `x25519.omg`, and `ed25519.omg` contains zero `div`/`idiv`
+instructions; the only branches inside `field.omg::mul` and
+`canonicalize_witnessed` are Omega's fixed-size inline struct-copy loops.
+High-level group-law algebraic identities (elliptic curve associativity
+and Fermat's little theorem $z^{p-1} \equiv 1$) are validated by RFC 7748,
+RFC 8032, Wycheproof edge cases, and bidirectional OpenSSL 3 differential
+tests rather than proved in Stage 06.
+
+
