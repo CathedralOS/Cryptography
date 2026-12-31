@@ -263,7 +263,7 @@ The unavailable-provider test checks both calls with the null provider.
 
 ## Verification
 
-Use [Omega 194d93dc1b9](https://github.com/CathedralOS/Omega/tree/194d93dc1b9b081a86451f043929d1c2e3c999fc)
+Use [Omega 024ebeb385a](https://github.com/CathedralOS/Omega/tree/024ebeb385a6d894c85863654d3e5e101d2d4509)
 with its matching core library, GNU Make 4.2 or newer and GNU `timeout`. Omega 0.1.0
 lacks the required slice helpers. For sibling source checkouts, build
 `cargo build --locked --release -p omega` from Omega, then run the following

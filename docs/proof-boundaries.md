@@ -3,12 +3,12 @@
 Start with the [checked properties](verification.md#what-omega-checks).
 These examples explain why the SHA-2 implementation uses direct byte
 observations, fixed output positions and a separate executable model.
-The library and CI use [Omega 194d93dc1b9](https://github.com/CathedralOS/Omega/tree/194d93dc1b9b081a86451f043929d1c2e3c999fc).
+The library and CI use [Omega 024ebeb385a](https://github.com/CathedralOS/Omega/tree/024ebeb385a6d894c85863654d3e5e101d2d4509).
 Recheck the examples when evaluating a newer compiler.
 
 ## Observing a byte
 
-The core [little-endian load](https://github.com/CathedralOS/Omega/blob/194d93dc1b9b081a86451f043929d1c2e3c999fc/source/library/core/collections/byte_observation.omg)
+The core [little-endian load](https://github.com/CathedralOS/Omega/blob/024ebeb385a6d894c85863654d3e5e101d2d4509/source/library/core/collections/byte_observation.omg)
 requires space for eight bytes. Its declaration supplies no postcondition
 relating the returned bits to indexed input bytes. The following goal
 produced an incomplete proof diagnostic (code 36) on the pinned compiler.
@@ -202,7 +202,7 @@ refused the view with `UnsupportedOperationInScalarFunction`. The same
 shape reproduced with a linear record containing a fixed byte array and
 a counter, without a hash. Keeping the shared view in the borrowed
 helper works on both supported targets. The
-[native view rules](https://github.com/CathedralOS/Omega/blob/194d93dc1b9b081a86451f043929d1c2e3c999fc/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
+[native view rules](https://github.com/CathedralOS/Omega/blob/024ebeb385a6d894c85863654d3e5e101d2d4509/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
 require a compiler to reject placements it cannot realize. Recheck
 native builds as well as contracts when moving these calls.
 
@@ -305,12 +305,12 @@ encoding is statically proved canonical without runtime range branches or
   and register-indexed memory budgets across 39 secret-touching routines.
 - **Upstream compiler fix landed:**
   [Omega PR #30635](https://github.com/CathedralOS/Omega/pull/30635) (merged
-  at `194d93dc1b9`, now pinned in CI) fixed `FactTransportAccounting` false
+  at `194d93dc1b9`) fixed `FactTransportAccounting` false
   `SilentSubstitution` rejections on widened integer constants (such as
   `(3303u16 as u32)`) and inlined exact-operation machine namespaces.
 - **Upstream Omega specification gaps filed:**
   1. [Omega #30622](https://github.com/CathedralOS/Omega/issues/30622) — First-class constant-time secret tainting and non-interference.
-  2. [Omega #30623](https://github.com/CathedralOS/Omega/issues/30623) — Guaranteed non-elided zeroization on `AccessPlan` retirement and explicit volatile wipe.
+  2. [Omega #30623](https://github.com/CathedralOS/Omega/issues/30623) — Closed by [Omega #30651](https://github.com/CathedralOS/Omega/pull/30651). Key consumers request observable byte stores explicitly through External access.
   3. [Omega #30624](https://github.com/CathedralOS/Omega/issues/30624) — Recursive pure specification functions in executable contracts (closed-form SHA-2 rounds and whole-message streaming chunk invariance).
   4. [Omega #30625](https://github.com/CathedralOS/Omega/issues/30625) — Indexed scalar store readback on dynamic `@mutable [u8]` slices (HKDF output bytes).
   5. [Omega #30626](https://github.com/CathedralOS/Omega/issues/30626) — Per-lane SIMD contract observations and checked `asm machine` cryptographic ISA catalog.
