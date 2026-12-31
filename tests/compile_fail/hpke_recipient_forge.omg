@@ -1,0 +1,13 @@
+use {crypto_native}/hpke/hpke.omg;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 76];
+    let context: |hpke|::RecipientContext<'_> = |hpke|::RecipientContext {
+        secret: @mutable storage,
+        aead: |hpke|::AeadId::ChaCha20Poly1305,
+        seq: 0u64
+    };
+    |hpke|::close_recipient(move context);
+}

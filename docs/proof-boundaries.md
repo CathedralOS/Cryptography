@@ -316,21 +316,24 @@ encoding is statically proved canonical without runtime range branches or
   `make verify-constant-time` (run inside `make qualify` and CI) builds the
   pure-Omega ELF64/x86-64/ARM64 decoder with `--every-validator` on both
   targets (zero Python, zero `objdump`, zero dynamic linkage) and audits all
-  10 native crypto executables (`comparison`, `native_aead`, `curve25519`,
-  `pq`, and `native_vectors` on both `linux_x86_64` and `linux_arm64`) for
-  zero whole-binary `div`/`idiv`/`udiv`/`sdiv` while enforcing tight per-symbol
-  branch and register-indexed memory budgets across 74 secret and core policy
-  entries (76 compiled symbols) — including all 12 4-block bitsliced AES-256
-  routines, `chacha20_simd::block_simd`, 100% of ML-KEM-768 and ML-DSA-65
-  NTT/INTT/basemul loops (`ml_kem768::block_loop`, `ml_kem768::pair_loop`,
-  `ml_dsa65::block_loop`), and `wipe.omg::write_cell` / `wipe.omg::wipe`.
+  12 native crypto executables (`comparison`, `native_aead`, `curve25519`,
+  `pq`, `native_vectors`, and `hpke` on both `linux_x86_64` and `linux_arm64`)
+  for zero whole-binary `div`/`idiv`/`udiv`/`sdiv` while enforcing tight
+  per-symbol branch and register-indexed memory budgets across 81 secret and
+  core policy entries (83 compiled symbols) — including all 12 4-block
+  bitsliced AES-256 routines, `chacha20_simd::block_simd`, 100% of ML-KEM-768
+  and ML-DSA-65 NTT/INTT/basemul loops (`ml_kem768::block_loop`,
+  `ml_kem768::pair_loop`, `ml_dsa65::block_loop`), `x25519_mlkem768.omg`,
+  `hpke.omg`, and `wipe.omg::write_cell` / `wipe.omg::wipe`.
 - **Observable erasure boundary ([`native/wipe.omg`](../native/wipe.omg)):**
-  All six linear key handle `close` consumers (`aead/session.omg`,
+  All nine linear key/context handle `close` consumers (`aead/session.omg`,
   `aead/aes256_gcm_session.omg`, `curve25519/x25519.omg`,
-  `curve25519/ed25519.omg`, `pq/ml_kem768.omg`, `pq/ml_dsa65.omg`), ephemeral
-  secret buffers (Poly1305 one-time keys, AES-256 round keys, HKDF PRKs),
-  dynamic AEAD failure wipes, and `{crypto_entropy}` seeds pair proved
-  zeroization with [`native/wipe.omg`](../native/wipe.omg), which uses Omega's
+  `curve25519/ed25519.omg`, `pq/ml_kem768.omg`, `pq/ml_dsa65.omg`,
+  `pq/x25519_mlkem768.omg`, and `hpke/hpke.omg` `close_sender` /
+  `close_recipient`), ephemeral secret buffers (Poly1305 one-time keys,
+  AES-256 round keys, HKDF PRKs, HPKE/KEM intermediates), dynamic AEAD failure
+  wipes, and `{crypto_entropy}` seeds pair proved zeroization with
+  [`native/wipe.omg`](../native/wipe.omg), which uses Omega's
   `FieldAccess::External { read: None, write: true, exposure: Exported }` write
   policy over checked byte recasts so zero stores to the supplied slice cannot
   be elided on normal return. The ordinary zero loop remains alongside `wipe`

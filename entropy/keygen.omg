@@ -6,13 +6,20 @@
 use random.omg as csprng;
 use {crypto_native}/curve25519/ed25519.omg;
 use {crypto_native}/curve25519/x25519.omg;
+use {crypto_native}/hpke/hpke.omg;
 use {crypto_native}/pq/ml_dsa65.omg;
 use {crypto_native}/pq/ml_kem768.omg;
+use {crypto_native}/pq/x25519_mlkem768.omg as hybrid_kem;
 use {crypto_native}/wipe.omg;
 use {system}/random/random.omg;
 
 public data MlKem768EncapOutcome [copy] {
     case Ready(result: |ml_kem768|::EncapResult);
+    case EntropyUnavailable;
+}
+
+public data HybridKemEncapOutcome [copy] {
+    case Ready(result: |hybrid_kem|::EncapResult);
     case EntropyUnavailable;
 }
 
@@ -184,4 +191,112 @@ public machine sign_ml_dsa65_hedged<'s>(
     |wipe|::wipe(@mutable rnd[..]);
     |csprng|::clear_array::<32>(@mutable rnd, 0, 0);
     outcome
+}
+
+// Draw fresh 32-byte (d, z, x25519_sk) seeds, generate an RFC 10024
+// X25519MLKEM768 keypair into `secret_storage` and `client_share_out`, and
+// observably wipe all temporary seeds.
+public machine generate_x25519_mlkem768_keypair(
+    secret_storage: @mutable [u8; 2432],
+    client_share_out: @mutable |hybrid_kem|::ClientShare
+) -> bool8
+    blocks?
+    reaches |random|::Random
+{
+    $client_share_out = |hybrid_kem|::ClientShare { .. };
+    mutable seed_d: [u8; 32];
+    mutable seed_z: [u8; 32];
+    mutable x25519_sk: [u8; 32];
+    let ok_d: bool8 = blocks? |csprng|::fill_secret::<32>(@mutable seed_d);
+    let ok_z: bool8 = match ok_d {
+        true -> blocks? |csprng|::fill_secret::<32>(@mutable seed_z),
+        false -> false
+    };
+    let ok_x: bool8 = match ok_z {
+        true -> blocks? |csprng|::fill_secret::<32>(@mutable x25519_sk),
+        false -> false
+    };
+    let ok: bool8 = ok_d && ok_z && ok_x;
+    match ok {
+        true -> {
+            |hybrid_kem|::keygen_internal(@seed_d, @seed_z, @x25519_sk, @mutable client_share_out.bytes, secret_storage);
+        },
+        false -> {
+            |wipe|::wipe(@mutable secret_storage[..]);
+            |csprng|::clear_array::<2432>(secret_storage, 0, 0);
+        }
+    };
+    |wipe|::wipe(@mutable seed_d[..]);
+    |wipe|::wipe(@mutable seed_z[..]);
+    |wipe|::wipe(@mutable x25519_sk[..]);
+    |csprng|::clear_array::<32>(@mutable seed_d, 0, 0);
+    |csprng|::clear_array::<32>(@mutable seed_z, 0, 0);
+    |csprng|::clear_array::<32>(@mutable x25519_sk, 0, 0);
+    ok
+}
+
+// Draw fresh OS randomness for ML-KEM-768 coins and X25519 ephemeral secret,
+// encapsulate to `client_share`, and observably wipe both ephemeral secrets.
+public machine encapsulate_x25519_mlkem768(
+    client_share: @|hybrid_kem|::ClientShare
+) -> HybridKemEncapOutcome
+    blocks?
+    reaches |random|::Random
+{
+    mutable mlkem_coins: [u8; 32];
+    mutable x25519_eph_sk: [u8; 32];
+    let ok_m: bool8 = blocks? |csprng|::fill_secret::<32>(@mutable mlkem_coins);
+    let ok_x: bool8 = match ok_m {
+        true -> blocks? |csprng|::fill_secret::<32>(@mutable x25519_eph_sk),
+        false -> false
+    };
+    let ok: bool8 = ok_m && ok_x;
+    let outcome: HybridKemEncapOutcome = match ok {
+        true -> HybridKemEncapOutcome::Ready {
+                result: |hybrid_kem|::encapsulate_deterministic(client_share, @mlkem_coins, @x25519_eph_sk)
+            },
+        false -> HybridKemEncapOutcome::EntropyUnavailable
+    };
+    |wipe|::wipe(@mutable mlkem_coins[..]);
+    |wipe|::wipe(@mutable x25519_eph_sk[..]);
+    |csprng|::clear_array::<32>(@mutable mlkem_coins, 0, 0);
+    |csprng|::clear_array::<32>(@mutable x25519_eph_sk, 0, 0);
+    outcome
+}
+
+// Draw a fresh 32-byte OS-random IKM, run RFC 9180 §7.1.3 DeriveKeyPair into
+// `secret_storage` and `public_out`, and observably wipe the temporary IKM.
+public machine generate_hpke_keypair(
+    secret_storage: @mutable [u8; 32],
+    public_out: @mutable |x25519|::PublicKey
+) -> bool8
+    blocks?
+    reaches |random|::Random
+{
+    $public_out = |x25519|::PublicKey { .. };
+    mutable ikm: [u8; 32];
+    let ok: bool8 = blocks? |csprng|::fill_secret::<32>(@mutable ikm);
+    match ok {
+        true -> {
+            |hpke|::derive_keypair(@ikm, secret_storage, public_out);
+        },
+        false -> {
+            |wipe|::wipe(@mutable secret_storage[..]);
+            |csprng|::clear_array::<32>(secret_storage, 0, 0);
+        }
+    };
+    |wipe|::wipe(@mutable ikm[..]);
+    |csprng|::clear_array::<32>(@mutable ikm, 0, 0);
+    ok
+}
+
+// Draw a fresh 32-byte OS-random ephemeral IKM for `|hpke|::setup_base_sender_deterministic`.
+// Fails closed with full zeroization on entropy error.
+public machine generate_hpke_ephemeral_ikm(
+    ikm_storage: @mutable [u8; 32]
+) -> bool8
+    blocks?
+    reaches |random|::Random
+{
+    blocks? |csprng|::fill_secret::<32>(ikm_storage)
 }

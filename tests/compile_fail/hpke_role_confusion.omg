@@ -1,0 +1,32 @@
+use {crypto_native}/curve25519/x25519.omg;
+use {crypto_native}/hpke/hpke.omg;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 76];
+    mutable enc: |hpke|::EncapsulatedKey;
+    mutable ikm: [u8; 32];
+    let peer: |x25519|::PublicKey = |x25519|::PublicKey { .. };
+    let info: [u8; 0] = [];
+    let outcome: |hpke|::SenderSetupOutcome<'_> = |hpke|::setup_base_sender_deterministic(
+        |hpke|::AeadId::Aes256Gcm,
+        @peer,
+        @info[..],
+        @ikm,
+        @mutable enc,
+        @mutable storage
+    );
+    match move outcome {
+        |hpke|::SenderSetupOutcome::Ready { context } -> {
+            mutable live: |hpke|::SenderContext<'_> = move context;
+            let aad: [u8; 0] = [];
+            let ct: [u8; 4] = [0u8, 0u8, 0u8, 0u8];
+            let tag: |hpke|::Tag = |hpke|::Tag { .. };
+            mutable pt: [u8; 4];
+            _ = |hpke|::recipient_open(@mutable live, @aad[..], @ct[..], @tag, @mutable pt[..]);
+            |hpke|::close_sender(move live);
+        },
+        |hpke|::SenderSetupOutcome::LowOrderPeerKey -> {}
+    };
+}

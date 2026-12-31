@@ -1,0 +1,545 @@
+// Official RFC 9180 HPKE Base Mode test vectors (DHKEM(X25519, HKDF-SHA256)
+// + HKDF-SHA256 + AES-256-GCM and ChaCha20Poly1305) plus security invariant checks:
+//   - DeriveKeyPair, Encap/Decap, KeyScheduleBase, multi-message Seal/Open (seq 0..2),
+//     and Export ("" and 0x00) byte-for-byte against official RFC 9180 vectors
+//   - Failed RecipientContext::open zeroes plaintext AND does NOT increment seq (RFC 9180 §5.2)
+//   - Low-order X25519 peer keys rejected on both sender and recipient setup (zeroing storage)
+//   - Invalid Export length leaves caller output untouched
+//   - Linear close_sender and close_recipient wipe all 76 bytes of context storage
+use {crypto_native}/curve25519/x25519.omg;
+use {crypto_native}/hpke/hpke.omg;
+
+// Shared RFC 9180 Base Mode inputs:
+// info = "Ode on a Grecian Urn" (20 bytes)
+const RFC9180_INFO: [u8; 20] = [
+    0x4fu8, 0x64u8, 0x65u8, 0x20u8, 0x6fu8, 0x6eu8, 0x20u8, 0x61u8, 0x20u8, 0x47u8, 0x72u8, 0x65u8, 0x63u8, 0x69u8, 0x61u8, 0x6eu8, 0x20u8, 0x55u8, 0x72u8,
+    0x6eu8
+];
+// pt = "Beauty is truth, truth beauty" (29 bytes)
+const RFC9180_PT: [u8; 29] = [
+    0x42u8, 0x65u8, 0x61u8, 0x75u8, 0x74u8, 0x79u8, 0x20u8, 0x69u8, 0x73u8, 0x20u8, 0x74u8, 0x72u8, 0x75u8, 0x74u8, 0x68u8, 0x2cu8, 0x20u8, 0x74u8, 0x72u8,
+    0x75u8, 0x74u8, 0x68u8, 0x20u8, 0x62u8, 0x65u8, 0x61u8, 0x75u8, 0x74u8, 0x79u8
+];
+const RFC9180_AAD0: [u8; 7] = [0x43u8, 0x6fu8, 0x75u8, 0x6eu8, 0x74u8, 0x2du8, 0x30u8];
+const RFC9180_AAD1: [u8; 7] = [0x43u8, 0x6fu8, 0x75u8, 0x6eu8, 0x74u8, 0x2du8, 0x31u8];
+const RFC9180_AAD2: [u8; 7] = [0x43u8, 0x6fu8, 0x75u8, 0x6eu8, 0x74u8, 0x2du8, 0x32u8];
+
+// =========================================================================
+// RFC 9180 Base Mode Vector 1: DHKEM(X25519, HKDF-SHA256) / HKDF-SHA256 / AES-256-GCM (0x0002)
+// =========================================================================
+const AES_IKM_E: [u8; 32] = [
+    0x2cu8, 0xd7u8, 0xc6u8, 0x01u8, 0xceu8, 0xfbu8, 0x3du8, 0x42u8, 0xa6u8, 0x2bu8, 0x04u8, 0xb7u8, 0xa9u8, 0x04u8, 0x14u8, 0x94u8, 0xc0u8, 0x6cu8, 0x78u8,
+    0x43u8, 0x81u8, 0x8eu8, 0x0cu8, 0xe2u8, 0x8au8, 0x8fu8, 0x70u8, 0x4au8, 0xe7u8, 0xabu8, 0x20u8, 0xf9u8
+];
+const AES_IKM_R: [u8; 32] = [
+    0xdau8, 0xc3u8, 0x3bu8, 0x0eu8, 0x9du8, 0xb1u8, 0xb5u8, 0x9du8, 0xbbu8, 0xeau8, 0x58u8, 0xd5u8, 0x9au8, 0x14u8, 0xe7u8, 0xb5u8, 0x89u8, 0x6eu8, 0x9bu8,
+    0xdfu8, 0x98u8, 0xfau8, 0xd6u8, 0x89u8, 0x1eu8, 0x99u8, 0xd1u8, 0x68u8, 0x64u8, 0x92u8, 0xb9u8, 0xeeu8
+];
+const AES_SK_R: [u8; 32] = [
+    0x49u8, 0x7bu8, 0x45u8, 0x02u8, 0x66u8, 0x4cu8, 0xfeu8, 0xa5u8, 0xd5u8, 0xafu8, 0x0bu8, 0x39u8, 0x93u8, 0x4du8, 0xacu8, 0x72u8, 0x24u8, 0x2au8, 0x74u8,
+    0xf8u8, 0x48u8, 0x04u8, 0x51u8, 0xe1u8, 0xaeu8, 0xe7u8, 0xd6u8, 0xa5u8, 0x33u8, 0x20u8, 0x33u8, 0x3du8
+];
+const AES_PK_R: [u8; 32] = [
+    0x43u8, 0x0fu8, 0x4bu8, 0x98u8, 0x59u8, 0x66u8, 0x51u8, 0x45u8, 0xa6u8, 0xb1u8, 0xbau8, 0x27u8, 0x40u8, 0x24u8, 0x48u8, 0x7bu8, 0xd6u8, 0x6fu8, 0x03u8,
+    0xa2u8, 0xddu8, 0x57u8, 0x7du8, 0x77u8, 0x53u8, 0xc6u8, 0x8du8, 0x7du8, 0x7du8, 0x00u8, 0xc0u8, 0x0cu8
+];
+const AES_ENC: [u8; 32] = [
+    0x6cu8, 0x93u8, 0xe0u8, 0x98u8, 0x69u8, 0xdfu8, 0x34u8, 0x02u8, 0xd7u8, 0xbfu8, 0x23u8, 0x1bu8, 0xf5u8, 0x40u8, 0xfau8, 0xddu8, 0x35u8, 0xcdu8, 0x56u8,
+    0xbeu8, 0x14u8, 0xf9u8, 0x71u8, 0x78u8, 0xf0u8, 0x95u8, 0x4du8, 0xb9u8, 0x4bu8, 0x7fu8, 0xc2u8, 0x56u8
+];
+const AES_CT0: [u8; 29] = [
+    0xe5u8, 0xd8u8, 0x4cu8, 0xd5u8, 0x31u8, 0xcfu8, 0xb5u8, 0x83u8, 0x09u8, 0x6eu8, 0x7cu8, 0xfau8, 0x96u8, 0x41u8, 0xbdu8, 0x30u8, 0x79u8, 0xcfu8, 0x3au8,
+    0x91u8, 0xcdu8, 0xa8u8, 0x13u8, 0xc5u8, 0x2du8, 0xebu8, 0x5fu8, 0x51u8, 0x2bu8
+];
+const AES_TAG0: [u8; 16] = [
+    0xe9u8, 0x93u8, 0x19u8, 0x80u8, 0xa4u8, 0x1du8, 0xe1u8, 0x25u8, 0xa9u8, 0x25u8, 0xcdu8, 0xadu8, 0x85u8, 0x9du8, 0x5bu8, 0x7au8
+];
+const AES_CT1: [u8; 29] = [
+    0x2cu8, 0x43u8, 0xafu8, 0xf2u8, 0x53u8, 0x43u8, 0xfdu8, 0xbfu8, 0xf8u8, 0x64u8, 0x50u8, 0x6fu8, 0x08u8, 0x18u8, 0xb9u8, 0xd8u8, 0x7du8, 0xf8u8, 0x4eu8,
+    0xa0u8, 0x1bu8, 0x1au8, 0x21u8, 0x44u8, 0xd2u8, 0x3bu8, 0x4du8, 0x40u8, 0xc2u8
+];
+const AES_TAG1: [u8; 16] = [
+    0x6bu8, 0xf6u8, 0x55u8, 0xfdu8, 0xf1u8, 0x97u8, 0xfeu8, 0x40u8, 0x29u8, 0x7au8, 0x8au8, 0xebu8, 0xeeu8, 0xd5u8, 0xccu8, 0x2du8
+];
+const AES_CT2: [u8; 29] = [
+    0xe0u8, 0xa8u8, 0xf2u8, 0xcfu8, 0x92u8, 0xffu8, 0x61u8, 0x21u8, 0x5eu8, 0xdbu8, 0xb8u8, 0xc5u8, 0x5du8, 0xc3u8, 0x1fu8, 0xe9u8, 0xe2u8, 0xebu8, 0x42u8,
+    0xa5u8, 0x68u8, 0x58u8, 0x67u8, 0xbbu8, 0x68u8, 0x54u8, 0x21u8, 0x15u8, 0x42u8
+];
+const AES_TAG2: [u8; 16] = [
+    0x09u8, 0x9fu8, 0x9eu8, 0x94u8, 0x0cu8, 0x4bu8, 0x41u8, 0xc1u8, 0x92u8, 0xbcu8, 0x39u8, 0x08u8, 0x35u8, 0xb1u8, 0xa5u8, 0xf7u8
+];
+const AES_EXP0: [u8; 32] = [
+    0xdeu8, 0xd6u8, 0xcfu8, 0xfau8, 0xfau8, 0xeau8, 0x6bu8, 0x81u8, 0x2cu8, 0xbfu8, 0x3eu8, 0x24u8, 0x1eu8, 0x88u8, 0x33u8, 0x2au8, 0xdbu8, 0xc0u8, 0x77u8,
+    0xacu8, 0xa8u8, 0x15u8, 0x12u8, 0x91u8, 0x42u8, 0x13u8, 0x81u8, 0x0eu8, 0xe2u8, 0x91u8, 0x77u8, 0x0au8
+];
+const AES_EXP1: [u8; 32] = [
+    0x04u8, 0xd3u8, 0xcbu8, 0x6cu8, 0xc1u8, 0x16u8, 0xb2u8, 0x8fu8, 0xfdu8, 0x22u8, 0xadu8, 0x5bu8, 0xc2u8, 0x76u8, 0xc6u8, 0x0du8, 0x31u8, 0xfeu8, 0xc7u8,
+    0x1cu8, 0xebu8, 0x87u8, 0xaeu8, 0x24u8, 0xdbu8, 0x81u8, 0x1cu8, 0x64u8, 0xb7u8, 0x50u8, 0x73u8, 0x39u8
+];
+
+// =========================================================================
+// RFC 9180 Base Mode Vector 2: DHKEM(X25519, HKDF-SHA256) / HKDF-SHA256 / ChaCha20Poly1305 (0x0003)
+// =========================================================================
+const CC_IKM_E: [u8; 32] = [
+    0x90u8, 0x9au8, 0x9bu8, 0x35u8, 0xd3u8, 0xdcu8, 0x47u8, 0x13u8, 0xa5u8, 0xe7u8, 0x2au8, 0x4du8, 0xa2u8, 0x74u8, 0xb5u8, 0x5du8, 0x3du8, 0x38u8, 0x21u8,
+    0xa3u8, 0x7eu8, 0x5du8, 0x09u8, 0x9eu8, 0x74u8, 0xa6u8, 0x47u8, 0xdbu8, 0x58u8, 0x3au8, 0x90u8, 0x4bu8
+];
+const CC_IKM_R: [u8; 32] = [
+    0x1au8, 0xc0u8, 0x1fu8, 0x18u8, 0x1fu8, 0xdfu8, 0x9fu8, 0x35u8, 0x27u8, 0x97u8, 0x65u8, 0x51u8, 0x61u8, 0xc5u8, 0x8bu8, 0x75u8, 0xc6u8, 0x56u8, 0xa6u8,
+    0xccu8, 0x27u8, 0x16u8, 0xdcu8, 0xb6u8, 0x63u8, 0x72u8, 0xdau8, 0x83u8, 0x55u8, 0x42u8, 0xe1u8, 0xdfu8
+];
+const CC_SK_R: [u8; 32] = [
+    0x80u8, 0x57u8, 0x99u8, 0x1eu8, 0xefu8, 0x8fu8, 0x1fu8, 0x1au8, 0xf1u8, 0x8fu8, 0x4au8, 0x94u8, 0x91u8, 0xd1u8, 0x6au8, 0x1cu8, 0xe3u8, 0x33u8, 0xf6u8,
+    0x95u8, 0xd4u8, 0xdbu8, 0x8eu8, 0x38u8, 0xdau8, 0x75u8, 0x97u8, 0x5cu8, 0x44u8, 0x78u8, 0xe0u8, 0xfbu8
+];
+const CC_PK_R: [u8; 32] = [
+    0x43u8, 0x10u8, 0xeeu8, 0x97u8, 0xd8u8, 0x8cu8, 0xc1u8, 0xf0u8, 0x88u8, 0xa5u8, 0x57u8, 0x6cu8, 0x77u8, 0xabu8, 0x0cu8, 0xf5u8, 0xc3u8, 0xacu8, 0x79u8,
+    0x7fu8, 0x3du8, 0x95u8, 0x13u8, 0x9cu8, 0x6cu8, 0x84u8, 0xb5u8, 0x42u8, 0x9cu8, 0x59u8, 0x66u8, 0x2au8
+];
+const CC_ENC: [u8; 32] = [
+    0x1au8, 0xfau8, 0x08u8, 0xd3u8, 0xdeu8, 0xc0u8, 0x47u8, 0xa6u8, 0x43u8, 0x88u8, 0x51u8, 0x63u8, 0xf1u8, 0x18u8, 0x04u8, 0x76u8, 0xfau8, 0x7du8, 0xdbu8,
+    0x54u8, 0xc6u8, 0xa8u8, 0x02u8, 0x9eu8, 0xa3u8, 0x3fu8, 0x95u8, 0x79u8, 0x6bu8, 0xf2u8, 0xacu8, 0x4au8
+];
+const CC_CT0: [u8; 29] = [
+    0x1cu8, 0x52u8, 0x50u8, 0xd8u8, 0x03u8, 0x4eu8, 0xc2u8, 0xb7u8, 0x84u8, 0xbau8, 0x2cu8, 0xfdu8, 0x69u8, 0xdbu8, 0xdbu8, 0x8au8, 0xf4u8, 0x06u8, 0xcfu8,
+    0xe3u8, 0xffu8, 0x93u8, 0x8eu8, 0x13u8, 0x1fu8, 0x0du8, 0xefu8, 0x8cu8, 0x8bu8
+];
+const CC_TAG0: [u8; 16] = [
+    0x60u8, 0xb4u8, 0xdbu8, 0x21u8, 0x99u8, 0x3cu8, 0x62u8, 0xceu8, 0x81u8, 0x88u8, 0x3du8, 0x2du8, 0xd1u8, 0xb5u8, 0x1au8, 0x28u8
+];
+const CC_CT1: [u8; 29] = [
+    0x6bu8, 0x53u8, 0xc0u8, 0x51u8, 0xe4u8, 0x19u8, 0x9cu8, 0x51u8, 0x8du8, 0xe7u8, 0x95u8, 0x94u8, 0xe1u8, 0xc4u8, 0xabu8, 0x18u8, 0xb9u8, 0x6fu8, 0x08u8,
+    0x15u8, 0x49u8, 0xd4u8, 0x5cu8, 0xe0u8, 0x15u8, 0xbeu8, 0x00u8, 0x20u8, 0x90u8
+];
+const CC_TAG1: [u8; 16] = [
+    0xbbu8, 0x11u8, 0x9eu8, 0x85u8, 0x28u8, 0x53u8, 0x37u8, 0xccu8, 0x95u8, 0xbau8, 0x5fu8, 0x59u8, 0x99u8, 0x2du8, 0xc9u8, 0x8cu8
+];
+const CC_CT2: [u8; 29] = [
+    0x71u8, 0x14u8, 0x6bu8, 0xd6u8, 0x79u8, 0x5cu8, 0xccu8, 0x9cu8, 0x49u8, 0xceu8, 0x25u8, 0xddu8, 0xa1u8, 0x12u8, 0xa4u8, 0x8fu8, 0x20u8, 0x2au8, 0xd2u8,
+    0x20u8, 0x55u8, 0x95u8, 0x02u8, 0xceu8, 0xf1u8, 0xf3u8, 0x42u8, 0x71u8, 0xe0u8
+];
+const CC_TAG2: [u8; 16] = [
+    0xcbu8, 0x4bu8, 0x02u8, 0xb4u8, 0xf1u8, 0x0eu8, 0xcau8, 0xc6u8, 0xf4u8, 0x8cu8, 0x32u8, 0xf8u8, 0x78u8, 0xfau8, 0xe8u8, 0x6bu8
+];
+const CC_EXP0: [u8; 32] = [
+    0x4bu8, 0xbdu8, 0x62u8, 0x43u8, 0xb8u8, 0xbbu8, 0x54u8, 0xceu8, 0xc3u8, 0x11u8, 0xfau8, 0xc9u8, 0xdfu8, 0x81u8, 0x84u8, 0x1bu8, 0x6fu8, 0xd6u8, 0x1fu8,
+    0x56u8, 0x53u8, 0x8au8, 0x77u8, 0x5eu8, 0x7cu8, 0x80u8, 0xa9u8, 0xf4u8, 0x01u8, 0x60u8, 0x60u8, 0x6eu8
+];
+const CC_EXP1: [u8; 32] = [
+    0x8cu8, 0x1du8, 0xf1u8, 0x47u8, 0x32u8, 0x58u8, 0x0eu8, 0x55u8, 0x01u8, 0xb0u8, 0x0fu8, 0x82u8, 0xb1u8, 0x0au8, 0x16u8, 0x47u8, 0xb4u8, 0x07u8, 0x13u8,
+    0x19u8, 0x1bu8, 0x7cu8, 0x12u8, 0x40u8, 0xacu8, 0x80u8, 0xe2u8, 0xb6u8, 0x88u8, 0x08u8, 0xbau8, 0x69u8
+];
+
+machine require(
+    condition: bool8
+)
+    crashes? Trap
+    reaches none
+{
+    transition condition {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    }
+}
+
+machine slices_equal(
+    left: @[u8],
+    right: @[u8],
+    offset: u64
+) -> bool8
+    requires left.length == right.length && offset <= left.length
+    terminates by left.length - offset
+    reaches none
+{
+    transition {
+        offset == left.length -> true,
+        left[offset] != right[offset] -> false,
+        _ -> slices_equal(left, right, offset + 1u64)
+    }
+}
+
+machine all_zero(
+    bytes: @[u8],
+    offset: u64
+) -> bool8
+    requires offset <= bytes.length
+    terminates by bytes.length - offset
+    reaches none
+{
+    transition {
+        offset == bytes.length -> true,
+        bytes[offset] != 0u8 -> false,
+        _ -> all_zero(bytes, offset + 1u64)
+    }
+}
+
+machine fill_byte(
+    buffer: @mutable [u8],
+    value: u8,
+    offset: u64
+)
+    requires offset <= buffer.length
+    terminates by buffer.length - offset
+    reaches none
+{
+    transition {
+        offset < buffer.length -> step(buffer, value, offset),
+        _ -> {}
+    }
+
+    machine step(
+        buffer: @mutable [u8],
+        value: u8,
+        offset: u64
+    )
+        requires offset < buffer.length
+        terminates by buffer.length - offset
+    {
+        buffer[offset] = value;
+        fill_byte(buffer, value, offset + 1u64)
+    }
+}
+
+machine verify_rfc9180_vector(
+    aead: |hpke|::AeadId,
+    ikm_e: @[u8; 32],
+    ikm_r: @[u8; 32],
+    expected_sk_r: @[u8; 32],
+    expected_pk_r: @[u8; 32],
+    expected_enc: @[u8; 32],
+    expected_ct0: @[u8; 29],
+    expected_tag0: @[u8; 16],
+    expected_ct1: @[u8; 29],
+    expected_tag1: @[u8; 16],
+    expected_ct2: @[u8; 29],
+    expected_tag2: @[u8; 16],
+    expected_exp0: @[u8; 32],
+    expected_exp1: @[u8; 32]
+)
+    crashes? Trap
+    reaches none
+{
+    // 1. Verify RFC 9180 §7.1.3 DeriveKeyPair(ikmR)
+    mutable sk_r: [u8; 32];
+    mutable pk_r: |x25519|::PublicKey = |x25519|::PublicKey { .. };
+    |hpke|::derive_keypair(ikm_r, @mutable sk_r, @mutable pk_r);
+    require(slices_equal(@sk_r[..], @expected_sk_r[..], 0u64));
+    require(slices_equal(@pk_r.bytes[..], @expected_pk_r[..], 0u64));
+
+    // 2. Run sender & recipient Base Mode setup and exercise all 3 encryptions,
+    //    RFC 9180 §5.2 failed-open seq preservation, Export, and linear close wipes.
+    mutable sender_storage: [u8; 76];
+    mutable recipient_storage: [u8; 76];
+    run_vector_contexts(
+        aead,
+        ikm_e,
+        @sk_r,
+        @pk_r,
+        expected_enc,
+        expected_ct0,
+        expected_tag0,
+        expected_ct1,
+        expected_tag1,
+        expected_ct2,
+        expected_tag2,
+        expected_exp0,
+        expected_exp1,
+        @mutable sender_storage,
+        @mutable recipient_storage
+    );
+    require(all_zero(@sender_storage[..], 0u64));
+    require(all_zero(@recipient_storage[..], 0u64));
+}
+
+machine run_vector_contexts(
+    aead: |hpke|::AeadId,
+    ikm_e: @[u8; 32],
+    sk_r: @[u8; 32],
+    pk_r: @|x25519|::PublicKey,
+    expected_enc: @[u8; 32],
+    expected_ct0: @[u8; 29],
+    expected_tag0: @[u8; 16],
+    expected_ct1: @[u8; 29],
+    expected_tag1: @[u8; 16],
+    expected_ct2: @[u8; 29],
+    expected_tag2: @[u8; 16],
+    expected_exp0: @[u8; 32],
+    expected_exp1: @[u8; 32],
+    sender_storage: @mutable [u8; 76],
+    recipient_storage: @mutable [u8; 76]
+)
+    crashes? Trap
+    reaches none
+{
+    mutable enc: |hpke|::EncapsulatedKey = |hpke|::EncapsulatedKey { .. };
+    let sender_out: |hpke|::SenderSetupOutcome<'_> = |hpke|::setup_base_sender_deterministic(aead, pk_r, @RFC9180_INFO[..], ikm_e, @mutable enc, sender_storage);
+    transition move sender_out {
+        |hpke|::SenderSetupOutcome::LowOrderPeerKey -> {
+            crash Trap;
+        },
+        |hpke|::SenderSetupOutcome::Ready { context as sender } ->
+            setup_recipient(
+                aead,
+                move sender,
+                @enc,
+                sk_r,
+                expected_enc,
+                expected_ct0,
+                expected_tag0,
+                expected_ct1,
+                expected_tag1,
+                expected_ct2,
+                expected_tag2,
+                expected_exp0,
+                expected_exp1,
+                recipient_storage
+            )
+    }
+
+    machine setup_recipient<'s>(
+        aead: |hpke|::AeadId,
+        sender: |hpke|::SenderContext<'s>,
+        enc: @|hpke|::EncapsulatedKey,
+        sk_r: @[u8; 32],
+        expected_enc: @[u8; 32],
+        expected_ct0: @[u8; 29],
+        expected_tag0: @[u8; 16],
+        expected_ct1: @[u8; 29],
+        expected_tag1: @[u8; 16],
+        expected_ct2: @[u8; 29],
+        expected_tag2: @[u8; 16],
+        expected_exp0: @[u8; 32],
+        expected_exp1: @[u8; 32],
+        recipient_storage: @mutable [u8; 76]
+    )
+        crashes? Trap
+        reaches none
+    {
+        require(slices_equal(@enc.bytes[..], @expected_enc[..], 0u64));
+        let rec_out: |hpke|::RecipientSetupOutcome<'_> = |hpke|::setup_base_recipient(aead, enc, sk_r, @RFC9180_INFO[..], recipient_storage);
+        transition move rec_out {
+            |hpke|::RecipientSetupOutcome::LowOrderPeerKey -> abort_sender(move sender),
+            |hpke|::RecipientSetupOutcome::Ready { context as recipient } ->
+                exercise_pair(
+                    move sender,
+                    move recipient,
+                    expected_ct0,
+                    expected_tag0,
+                    expected_ct1,
+                    expected_tag1,
+                    expected_ct2,
+                    expected_tag2,
+                    expected_exp0,
+                    expected_exp1
+                )
+        }
+    }
+
+    machine abort_sender<'s>(
+        sender: |hpke|::SenderContext<'s>
+    )
+        crashes Trap
+        reaches none
+    {
+        |hpke|::close_sender(move sender);
+        crash Trap;
+    }
+
+    machine exercise_pair<'s, 'r>(
+        sender: |hpke|::SenderContext<'s>,
+        recipient: |hpke|::RecipientContext<'r>,
+        expected_ct0: @[u8; 29],
+        expected_tag0: @[u8; 16],
+        expected_ct1: @[u8; 29],
+        expected_tag1: @[u8; 16],
+        expected_ct2: @[u8; 29],
+        expected_tag2: @[u8; 16],
+        expected_exp0: @[u8; 32],
+        expected_exp1: @[u8; 32]
+    )
+        crashes? Trap
+        reaches none
+    {
+        mutable live_sender: |hpke|::SenderContext<'s> = move sender;
+        mutable live_recipient: |hpke|::RecipientContext<'r> = move recipient;
+
+        // Seq 0
+        mutable ct0: [u8; 29];
+        mutable tag0: |hpke|::Tag = |hpke|::Tag { .. };
+        require(|hpke|::sender_seal(@mutable live_sender, @RFC9180_AAD0[..], @RFC9180_PT[..], @mutable ct0[..], @mutable tag0) in |hpke|::Status::Success);
+        require(slices_equal(@ct0[..], @expected_ct0[..], 0u64));
+        require(slices_equal(@tag0.bytes[..], @expected_tag0[..], 0u64));
+
+        // RFC 9180 §5.2: tampered tag must fail, wipe plaintext, and NOT advance seq.
+        mutable bad_tag0: |hpke|::Tag = tag0;
+        bad_tag0.bytes[15u64] = bad_tag0.bytes[15u64] ^ 1u8;
+        mutable pt_buf: [u8; 29];
+        fill_byte(@mutable pt_buf[..], 0xaau8, 0u64);
+        require(|hpke|::recipient_open(@mutable live_recipient, @RFC9180_AAD0[..], @ct0[..], @bad_tag0, @mutable pt_buf[..]) in |hpke|::Status::Rejected);
+        require(all_zero(@pt_buf[..], 0u64));
+
+        // Tampered AAD must also fail, wipe plaintext, and NOT advance seq.
+        fill_byte(@mutable pt_buf[..], 0xbbu8, 0u64);
+        require(|hpke|::recipient_open(@mutable live_recipient, @RFC9180_AAD1[..], @ct0[..], @tag0, @mutable pt_buf[..]) in |hpke|::Status::Rejected);
+        require(all_zero(@pt_buf[..], 0u64));
+
+        // Valid seq 0 still opens cleanly right after two failed opens!
+        require(|hpke|::recipient_open(@mutable live_recipient, @RFC9180_AAD0[..], @ct0[..], @tag0, @mutable pt_buf[..]) in |hpke|::Status::Success);
+        require(slices_equal(@pt_buf[..], @RFC9180_PT[..], 0u64));
+
+        // Seq 1
+        mutable ct1: [u8; 29];
+        mutable tag1: |hpke|::Tag = |hpke|::Tag { .. };
+        require(|hpke|::sender_seal(@mutable live_sender, @RFC9180_AAD1[..], @RFC9180_PT[..], @mutable ct1[..], @mutable tag1) in |hpke|::Status::Success);
+        require(slices_equal(@ct1[..], @expected_ct1[..], 0u64));
+        require(slices_equal(@tag1.bytes[..], @expected_tag1[..], 0u64));
+        require(|hpke|::recipient_open(@mutable live_recipient, @RFC9180_AAD1[..], @ct1[..], @tag1, @mutable pt_buf[..]) in |hpke|::Status::Success);
+        require(slices_equal(@pt_buf[..], @RFC9180_PT[..], 0u64));
+
+        // Seq 2
+        mutable ct2: [u8; 29];
+        mutable tag2: |hpke|::Tag = |hpke|::Tag { .. };
+        require(|hpke|::sender_seal(@mutable live_sender, @RFC9180_AAD2[..], @RFC9180_PT[..], @mutable ct2[..], @mutable tag2) in |hpke|::Status::Success);
+        require(slices_equal(@ct2[..], @expected_ct2[..], 0u64));
+        require(slices_equal(@tag2.bytes[..], @expected_tag2[..], 0u64));
+        require(|hpke|::recipient_open(@mutable live_recipient, @RFC9180_AAD2[..], @ct2[..], @tag2, @mutable pt_buf[..]) in |hpke|::Status::Success);
+        require(slices_equal(@pt_buf[..], @RFC9180_PT[..], 0u64));
+
+        // Official RFC 9180 §5.3 Export vectors (context "" and 0x00, L = 32)
+        let empty_ctx: [u8; 0] = [];
+        let zero_ctx: [u8; 1] = [0x00u8];
+        mutable s_exp0: [u8; 32];
+        mutable r_exp0: [u8; 32];
+        mutable s_exp1: [u8; 32];
+        mutable r_exp1: [u8; 32];
+        require(|hpke|::sender_export(@live_sender, @empty_ctx[..], @mutable s_exp0[..]) in |hpke|::Status::Success);
+        require(|hpke|::recipient_export(@live_recipient, @empty_ctx[..], @mutable r_exp0[..]) in |hpke|::Status::Success);
+        require(slices_equal(@s_exp0[..], @expected_exp0[..], 0u64));
+        require(slices_equal(@r_exp0[..], @expected_exp0[..], 0u64));
+
+        require(|hpke|::sender_export(@live_sender, @zero_ctx[..], @mutable s_exp1[..]) in |hpke|::Status::Success);
+        require(|hpke|::recipient_export(@live_recipient, @zero_ctx[..], @mutable r_exp1[..]) in |hpke|::Status::Success);
+        require(slices_equal(@s_exp1[..], @expected_exp1[..], 0u64));
+        require(slices_equal(@r_exp1[..], @expected_exp1[..], 0u64));
+
+        // Invalid export length (0 bytes) must reject cleanly without touching caller storage
+        mutable empty_out: [u8; 1] = [0x77u8];
+        require(|hpke|::sender_export(@live_sender, @empty_ctx[..], @mutable empty_out[..0]) in |hpke|::Status::InvalidInput);
+        require(|hpke|::recipient_export(@live_recipient, @empty_ctx[..], @mutable empty_out[..0]) in |hpke|::Status::InvalidInput);
+        require(empty_out[0u64] == 0x77u8);
+
+        |hpke|::close_sender(move live_sender);
+        |hpke|::close_recipient(move live_recipient);
+    }
+}
+
+machine check_low_order_rejections()
+    crashes? Trap
+    reaches none
+{
+    let low_order_pk: |x25519|::PublicKey = |x25519|::PublicKey { .. };
+    let low_order_enc: |hpke|::EncapsulatedKey = |hpke|::EncapsulatedKey { .. };
+    mutable sender_storage: [u8; 76];
+    mutable recipient_storage: [u8; 76];
+    fill_byte(@mutable sender_storage[..], 0x55u8, 0u64);
+    fill_byte(@mutable recipient_storage[..], 0x66u8, 0u64);
+    check_sender_low_order(@low_order_pk, @mutable sender_storage);
+    require(all_zero(@sender_storage[..], 0u64));
+    check_recipient_low_order(@low_order_enc, @mutable recipient_storage);
+    require(all_zero(@recipient_storage[..], 0u64));
+}
+
+machine check_sender_low_order(
+    low_order_pk: @|x25519|::PublicKey,
+    sender_storage: @mutable [u8; 76]
+)
+    crashes? Trap
+    reaches none
+{
+    mutable enc_out: |hpke|::EncapsulatedKey = |hpke|::EncapsulatedKey { .. };
+    let s_out: |hpke|::SenderSetupOutcome<'_> = |hpke|::setup_base_sender_deterministic(
+        |hpke|::AeadId::Aes256Gcm,
+        low_order_pk,
+        @RFC9180_INFO[..],
+        @AES_IKM_E,
+        @mutable enc_out,
+        sender_storage
+    );
+    mutable rejected: bool8 = false;
+    match move s_out {
+        |hpke|::SenderSetupOutcome::Ready { context } -> {
+            |hpke|::close_sender(move context);
+        },
+        |hpke|::SenderSetupOutcome::LowOrderPeerKey -> {
+            rejected = true;
+        }
+    };
+    require(rejected);
+}
+
+machine check_recipient_low_order(
+    low_order_enc: @|hpke|::EncapsulatedKey,
+    recipient_storage: @mutable [u8; 76]
+)
+    crashes? Trap
+    reaches none
+{
+    let r_out: |hpke|::RecipientSetupOutcome<'_> = |hpke|::setup_base_recipient(
+        |hpke|::AeadId::ChaCha20Poly1305,
+        low_order_enc,
+        @CC_SK_R,
+        @RFC9180_INFO[..],
+        recipient_storage
+    );
+    mutable rejected: bool8 = false;
+    match move r_out {
+        |hpke|::RecipientSetupOutcome::Ready { context } -> {
+            |hpke|::close_recipient(move context);
+        },
+        |hpke|::RecipientSetupOutcome::LowOrderPeerKey -> {
+            rejected = true;
+        }
+    };
+    require(rejected);
+}
+
+public machine main()
+    crashes? Trap
+    reaches none
+{
+    verify_rfc9180_vector(
+        |hpke|::AeadId::Aes256Gcm,
+        @AES_IKM_E,
+        @AES_IKM_R,
+        @AES_SK_R,
+        @AES_PK_R,
+        @AES_ENC,
+        @AES_CT0,
+        @AES_TAG0,
+        @AES_CT1,
+        @AES_TAG1,
+        @AES_CT2,
+        @AES_TAG2,
+        @AES_EXP0,
+        @AES_EXP1
+    );
+    verify_rfc9180_vector(
+        |hpke|::AeadId::ChaCha20Poly1305,
+        @CC_IKM_E,
+        @CC_IKM_R,
+        @CC_SK_R,
+        @CC_PK_R,
+        @CC_ENC,
+        @CC_CT0,
+        @CC_TAG0,
+        @CC_CT1,
+        @CC_TAG1,
+        @CC_CT2,
+        @CC_TAG2,
+        @CC_EXP0,
+        @CC_EXP1
+    );
+    check_low_order_rejections();
+}

@@ -81,7 +81,7 @@ jobs:
           retention-days: 30
       - name: Record the ARM64 test hashes
         working-directory: Cryptography/build/arm64
-        run: sha256sum native/native_vectors native_aead/native_aead curve25519/curve25519 pq/pq entropy/entropy reference/reference long/million comparison/comparison benchmarks/measure compare/compare > SHA256SUMS
+        run: sha256sum native/native_vectors native_aead/native_aead curve25519/curve25519 pq/pq hpke/hpke entropy/entropy reference/reference long/million comparison/comparison benchmarks/measure compare/compare > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: arm64-tests
@@ -90,6 +90,7 @@ jobs:
             Cryptography/build/arm64/native_aead/native_aead
             Cryptography/build/arm64/curve25519/curve25519
             Cryptography/build/arm64/pq/pq
+            Cryptography/build/arm64/hpke/hpke
             Cryptography/build/arm64/entropy/entropy
             Cryptography/build/arm64/reference/reference
             Cryptography/build/arm64/long/million
@@ -120,6 +121,7 @@ jobs:
           grep -F '  build/arm64/native_aead/native_aead' evidence/consumer-sha256.txt
           grep -F '  build/arm64/curve25519/curve25519' evidence/consumer-sha256.txt
           grep -F '  build/arm64/pq/pq' evidence/consumer-sha256.txt
+          grep -F '  build/arm64/hpke/hpke' evidence/consumer-sha256.txt
           grep -F '  build/arm64/entropy/entropy' evidence/consumer-sha256.txt
           grep -F '  build/arm64/reference/reference' evidence/consumer-sha256.txt
           grep -F '  build/arm64/long/million' evidence/consumer-sha256.txt
@@ -133,12 +135,13 @@ jobs:
           grep -Fx 'algorithm,bytes_per_call,calls,ticks,ticks_per_second,checksum' evidence/benchmarks/results.csv
       - working-directory: build/arm64
         run: sha256sum --check SHA256SUMS
-      - run: chmod +x build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/pq/pq build/arm64/entropy/entropy build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison build/arm64/benchmarks/measure build/arm64/compare/compare
+      - run: chmod +x build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/pq/pq build/arm64/hpke/hpke build/arm64/entropy/entropy build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison build/arm64/benchmarks/measure build/arm64/compare/compare
       - run: timeout 10 build/arm64/comparison/comparison
       - run: timeout 20 build/arm64/native/native_vectors
       - run: timeout 20 build/arm64/native_aead/native_aead
       - run: timeout 20 build/arm64/curve25519/curve25519
       - run: timeout 20 build/arm64/pq/pq
+      - run: timeout 20 build/arm64/hpke/hpke
       - run: timeout 20 build/arm64/entropy/entropy
       - run: timeout 20 build/arm64/reference/reference
       - run: timeout 20 build/arm64/long/million

@@ -4,9 +4,9 @@
 //   1. Runs built-in x86-64 and ARM64 decoder self-tests (injected divisions,
 //      branches, register-indexed loads, and fail-closed unknown opcodes).
 //   2. Enforces 0 variable-time divisions (`div`/`idiv`/`udiv`/`sdiv`) across
-//      the entire emitted `.text` of all 10 native crypto binaries.
+//      the entire emitted `.text` of all 12 native crypto binaries.
 //   3. Enforces per-symbol conditional-branch and register-indexed memory
-//      budgets across all 74 secret-touching and core routines on x86-64 and ARM64.
+//      budgets across all 81 secret-touching and core routines on x86-64 and ARM64.
 
 use arm64.omg;
 use elf64.omg;
@@ -644,7 +644,8 @@ machine audit_suite_policies(
         1u64 -> audit_native_aead(x_tsv, x_text, a_tsv, a_text),
         2u64 -> audit_curve25519(x_tsv, x_text, a_tsv, a_text),
         3u64 -> audit_pq(x_tsv, x_text, a_tsv, a_text),
-        _ -> audit_native_hashes(x_tsv, x_text, a_tsv, a_text)
+        4u64 -> audit_native_hashes(x_tsv, x_text, a_tsv, a_text),
+        _ -> audit_hpke(x_tsv, x_text, a_tsv, a_text)
     }
 }
 
@@ -757,7 +758,9 @@ machine audit_pq(
     let s18: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::unpack_eta_poly", 1u64, 2u64, false, s17);
     let s19: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::pack_gamma1_poly", 1u64, 2u64, false, s18);
     let s20: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::unpack_gamma1_poly", 1u64, 2u64, false, s19);
-    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::clear_loop", 1u64, 2u64, false, s20)
+    let s21: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::clear_loop", 1u64, 2u64, false, s20);
+    let s22: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::close", 0u64, 0u64, true, s21);
+    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::decapsulate", 10u64, 14u64, false, s22)
 }
 
 machine audit_native_hashes(
@@ -782,6 +785,23 @@ machine audit_native_hashes(
     check_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/hkdf_sha256.omg::derive", 6u64, 6u64, false, s9)
 }
 
+machine audit_hpke(
+    x_tsv: @[u8],
+    x_text: @[u8],
+    a_tsv: @[u8],
+    a_text: @[u8]
+) -> SuiteSummary
+    terminates?
+    reaches |process|::StandardOutput
+{
+    let s0: SuiteSummary = SuiteSummary { ok: true, checked_symbols: 0u64 };
+    let s1: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::erase_context_storage", 1u64, 2u64, false, s0);
+    let s2: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::labeled_extract", 0u64, 0u64, true, s1);
+    let s3: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::labeled_expand", 4u64, 4u64, false, s2);
+    let s4: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::sender_seal_step", 4u64, 6u64, false, s3);
+    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::recipient_open_step", 8u64, 10u64, false, s4)
+}
+
 machine fail_with(
     message: @[u8]
 )
@@ -799,7 +819,7 @@ machine report_passed(
 {
     |console|::Console::write("constant-time disassembly gate passed: ");
     write_u64(total);
-    |console|::Console::write_line(" secret & core routines (x86-64 + ARM64, 0 div/idiv/udiv/sdiv across all 10 binaries)");
+    |console|::Console::write_line(" secret & core routines (x86-64 + ARM64, 0 div/idiv/udiv/sdiv across all 12 binaries)");
 }
 
 public machine main()
@@ -879,13 +899,24 @@ machine run_all_suites()
         @mutable a_tsv_buf[..],
         @mutable a_bin_buf[..]
     );
-    let all_ok: bool8 = c0.ok && c1.ok && c2.ok && c3.ok && c4.ok;
+    let c5: SuiteSummary = blocks? audit_suite_files(
+        5u64,
+        "build/hpke/omega-symbols.tsv",
+        "build/hpke/hpke",
+        "build/arm64/hpke/omega-symbols.tsv",
+        "build/arm64/hpke/hpke",
+        @mutable x_tsv_buf[..],
+        @mutable x_bin_buf[..],
+        @mutable a_tsv_buf[..],
+        @mutable a_bin_buf[..]
+    );
+    let all_ok: bool8 = c0.ok && c1.ok && c2.ok && c3.ok && c4.ok && c5.ok;
     let total: u64 = match c0.checked_symbols <= 1000u64 && c1.checked_symbols <= 1000u64 && c2.checked_symbols <= 1000u64 && c3.checked_symbols <= 1000u64
-            && c4.checked_symbols <= 1000u64 {
-        true -> c0.checked_symbols + c1.checked_symbols + c2.checked_symbols + c3.checked_symbols + c4.checked_symbols,
+            && c4.checked_symbols <= 1000u64 && c5.checked_symbols <= 1000u64 {
+        true -> c0.checked_symbols + c1.checked_symbols + c2.checked_symbols + c3.checked_symbols + c4.checked_symbols + c5.checked_symbols,
         false -> 0u64
     };
-    transition all_ok && total == 74u64 {
+    transition all_ok && total == 81u64 {
         false -> fail_with("CONSTANT-TIME GATE FAILED"),
         true -> report_passed(total)
     }

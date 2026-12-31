@@ -4,6 +4,8 @@
 // and linear key lifecycle zeroization.
 use {crypto_native}/pq/ml_kem768.omg as kem;
 use {crypto_native}/pq/ml_dsa65.omg as dsa;
+use {crypto_native}/pq/x25519_mlkem768.omg as hybrid_kem;
+use {crypto_native}/curve25519/x25519.omg;
 use {crypto_native}/hash/sha256.omg;
 use {crypto_native}/hash/shake.omg;
 
@@ -2266,6 +2268,279 @@ machine check_dsa_acvp_and_session()
     }
 }
 
+machine check_x25519_mlkem768_hybrid()
+    crashes? Trap
+    reaches none
+{
+    require(|hybrid_kem|::IANA_GROUP_ID == 0x11ECu16);
+
+    // Deterministic hybrid keypair using NIST ACVP ML-KEM-768 seeds + RFC 7748 X25519 secret
+    let x_sk: [u8; 32] = [
+        0x77u8, 0x07u8, 0x6du8, 0x0au8, 0x73u8, 0x18u8, 0xa5u8, 0x7du8, 0x3cu8, 0x16u8, 0xc1u8, 0x72u8, 0x51u8, 0xb2u8, 0x66u8, 0x45u8, 0xdfu8, 0x4cu8, 0x2fu8,
+        0x87u8, 0xebu8, 0xc0u8, 0x99u8, 0x2au8, 0xb1u8, 0x77u8, 0xfbu8, 0xa5u8, 0x1du8, 0xb9u8, 0x2cu8, 0x2au8
+    ];
+    let x_eph_sk: [u8; 32] = [
+        0x5du8, 0xabu8, 0x08u8, 0x7eu8, 0x62u8, 0x4au8, 0x8au8, 0x4bu8, 0x79u8, 0xe1u8, 0x7fu8, 0x8bu8, 0x83u8, 0x80u8, 0x0eu8, 0xe6u8, 0x6fu8, 0x3bu8, 0xb1u8,
+        0x29u8, 0x26u8, 0x18u8, 0xb6u8, 0xfdu8, 0x1cu8, 0x2fu8, 0x8bu8, 0x27u8, 0xffu8, 0x88u8, 0xe0u8, 0xebu8
+    ];
+
+    // Independent reference ML-KEM-768 and X25519 outputs to verify exact RFC 10024 §4.1 byte ordering (ML-KEM first!)
+    mutable ref_ek: [u8; 1184];
+    mutable ref_dk: [u8; 2400];
+    |kem|::keygen_internal(@KEM_KG0_D, @KEM_KG0_Z, @mutable ref_ek, @mutable ref_dk);
+    let ref_ek_wrapped: |kem|::EncapsulationKey = |kem|::EncapsulationKey { bytes: ref_ek };
+    let ref_mlkem_enc: |kem|::EncapResult = |kem|::encapsulate_deterministic(@ref_ek_wrapped, @KEM_ENC0_M);
+    require(ref_mlkem_enc.status in |kem|::Status::Success);
+    let ref_x_pk: [u8; 32] = |x25519|::scalarmult_base(@x_sk);
+    let ref_x_eph_pk: [u8; 32] = |x25519|::scalarmult_base(@x_eph_sk);
+    mutable ref_x_ss: |x25519|::SharedSecret = |x25519|::SharedSecret { .. };
+    require(|x25519|::diffie_hellman(@x_eph_sk, @ref_x_pk, @mutable ref_x_ss) in |x25519|::Status::Success);
+
+    // 1. Linear generate + client_share byte layout + encapsulate/decapsulate round-trip + close wipe
+    mutable hybrid_secret: [u8; 2432];
+    mutable share_out: |hybrid_kem|::ClientShare = |hybrid_kem|::ClientShare { .. };
+    exercise_hybrid_lifecycle(
+        @KEM_KG0_D,
+        @KEM_KG0_Z,
+        @x_sk,
+        @x_eph_sk,
+        @ref_ek,
+        @ref_x_pk,
+        @ref_mlkem_enc.ciphertext.bytes,
+        @ref_x_eph_pk,
+        @ref_mlkem_enc.shared_secret.bytes,
+        @ref_x_ss.bytes,
+        @mutable hybrid_secret,
+        @mutable share_out
+    );
+    check_all_zero_2432(@hybrid_secret, 0u64);
+
+    // 2. import_validated accepts valid secret key and rejects corrupted FIPS 203 H(ek)
+    mutable valid_secret: [u8; 2432];
+    mutable dummy_share: [u8; 1216];
+    |hybrid_kem|::keygen_internal(@KEM_KG0_D, @KEM_KG0_Z, @x_sk, @mutable dummy_share, @mutable valid_secret);
+    check_hybrid_import_valid(@mutable valid_secret);
+    check_all_zero_2432(@valid_secret, 0u64);
+
+    mutable bad_secret: [u8; 2432];
+    |hybrid_kem|::keygen_internal(@KEM_KG0_D, @KEM_KG0_Z, @x_sk, @mutable dummy_share, @mutable bad_secret);
+    bad_secret[2350u64] = bad_secret[2350u64] ^ 1u8;
+    check_hybrid_import_invalid(@mutable bad_secret);
+
+    // 3. Encapsulation rejects invalid ML-KEM-768 ek (non-canonical coefficient >= 3329)
+    mutable bad_mlkem_share: |hybrid_kem|::ClientShare = share_out;
+    bad_mlkem_share.bytes[0u64] = 0xffu8;
+    bad_mlkem_share.bytes[1u64] = 0xffu8;
+    let bad_ek_res: |hybrid_kem|::EncapResult = |hybrid_kem|::encapsulate_deterministic(@bad_mlkem_share, @KEM_ENC0_M, @x_eph_sk);
+    require(bad_ek_res.status in |hybrid_kem|::Status::InvalidClientShare);
+    require(slices_all_zero(@bad_ek_res.shared_secret.bytes[..], 0u64));
+
+    // 4. Encapsulation rejects low-order all-zero X25519 peer share (zeroing combined shared secret)
+    mutable bad_x_share: |hybrid_kem|::ClientShare = share_out;
+    zero_range_1216(@mutable bad_x_share.bytes, 1184u64);
+    let bad_x_res: |hybrid_kem|::EncapResult = |hybrid_kem|::encapsulate_deterministic(@bad_x_share, @KEM_ENC0_M, @x_eph_sk);
+    require(bad_x_res.status in |hybrid_kem|::Status::LowOrderX25519Peer);
+    require(slices_all_zero(@bad_x_res.shared_secret.bytes[..], 0u64));
+
+    machine exercise_hybrid_lifecycle(
+        seed_d: @[u8; 32],
+        seed_z: @[u8; 32],
+        x_sk: @[u8; 32],
+        x_eph_sk: @[u8; 32],
+        ref_ek: @[u8; 1184],
+        ref_x_pk: @[u8; 32],
+        ref_mlkem_ct: @[u8; 1088],
+        ref_x_eph_pk: @[u8; 32],
+        ref_mlkem_ss: @[u8; 32],
+        ref_x_ss: @[u8; 32],
+        storage: @mutable [u8; 2432],
+        share_out: @mutable |hybrid_kem|::ClientShare
+    )
+        crashes? Trap
+        reaches none
+    {
+        let key: |hybrid_kem|::DecapsulationKey<'_> = |hybrid_kem|::generate(seed_d, seed_z, x_sk, storage, share_out);
+        let derived_share: |hybrid_kem|::ClientShare = |hybrid_kem|::client_share(@key);
+        require(slices_eq(@share_out.bytes[..], @derived_share.bytes[..], 0u64));
+        require(slices_eq(@share_out.bytes[0..1184], @ref_ek[..], 0u64));
+        require(slices_eq(@share_out.bytes[1184..1216], @ref_x_pk[..], 0u64));
+
+        // Encapsulate and verify exact ML-KEM-first wire layout
+        let enc: |hybrid_kem|::EncapResult = |hybrid_kem|::encapsulate_deterministic(share_out, @KEM_ENC0_M, x_eph_sk);
+        require(enc.status in |hybrid_kem|::Status::Success);
+        require(slices_eq(@enc.server_share.bytes[0..1088], @ref_mlkem_ct[..], 0u64));
+        require(slices_eq(@enc.server_share.bytes[1088..1120], @ref_x_eph_pk[..], 0u64));
+        require(slices_eq(@enc.shared_secret.bytes[0..32], @ref_mlkem_ss[..], 0u64));
+        require(slices_eq(@enc.shared_secret.bytes[32..64], @ref_x_ss[..], 0u64));
+
+        // Valid decapsulation matches sender's 64-byte shared secret
+        mutable dec_ss: |hybrid_kem|::SharedSecret = |hybrid_kem|::SharedSecret { .. };
+        require(|hybrid_kem|::decapsulate(@key, @enc.server_share, @mutable dec_ss) in |hybrid_kem|::Status::Success);
+        require(slices_eq(@dec_ss.bytes[..], @enc.shared_secret.bytes[..], 0u64));
+
+        // Tampered ML-KEM ciphertext -> branchless implicit rejection on first 32B, X25519 half unchanged
+        mutable tampered_ct: |hybrid_kem|::ServerShare = enc.server_share;
+        tampered_ct.bytes[0u64] = tampered_ct.bytes[0u64] ^ 1u8;
+        mutable rej_ss: |hybrid_kem|::SharedSecret = |hybrid_kem|::SharedSecret { .. };
+        require(|hybrid_kem|::decapsulate(@key, @tampered_ct, @mutable rej_ss) in |hybrid_kem|::Status::Success);
+        require(!slices_eq(@rej_ss.bytes[0..32], @enc.shared_secret.bytes[0..32], 0u64));
+        require(slices_eq(@rej_ss.bytes[32..64], @ref_x_ss[..], 0u64));
+
+        // Low-order X25519 peer in server share -> LowOrderX25519Peer and zeroed 64-byte shared secret
+        mutable low_order_srv: |hybrid_kem|::ServerShare = enc.server_share;
+        zero_range_1120(@mutable low_order_srv.bytes, 1088u64);
+        mutable fail_ss: |hybrid_kem|::SharedSecret = dec_ss;
+        require(|hybrid_kem|::decapsulate(@key, @low_order_srv, @mutable fail_ss) in |hybrid_kem|::Status::LowOrderX25519Peer);
+        require(slices_all_zero(@fail_ss.bytes[..], 0u64));
+
+        |hybrid_kem|::close(move key);
+    }
+
+    machine check_hybrid_import_valid(
+        storage: @mutable [u8; 2432]
+    )
+        crashes? Trap
+        reaches none
+    {
+        let imp: |hybrid_kem|::ImportResult<'_> = |hybrid_kem|::import_validated(storage);
+        mutable imported_ok: bool8 = false;
+        match move imp {
+            |hybrid_kem|::ImportResult::Ready { key } -> {
+                imported_ok = true;
+                |hybrid_kem|::close(move key);
+            },
+            |hybrid_kem|::ImportResult::InvalidKey -> {}
+        };
+        require(imported_ok);
+    }
+
+    machine check_hybrid_import_invalid(
+        storage: @mutable [u8; 2432]
+    )
+        crashes? Trap
+        reaches none
+    {
+        let imp: |hybrid_kem|::ImportResult<'_> = |hybrid_kem|::import_validated(storage);
+        mutable rejected: bool8 = false;
+        match move imp {
+            |hybrid_kem|::ImportResult::Ready { key } -> {
+                |hybrid_kem|::close(move key);
+            },
+            |hybrid_kem|::ImportResult::InvalidKey -> {
+                rejected = true;
+            }
+        };
+        require(rejected);
+    }
+
+    machine slices_eq(
+        left: @[u8],
+        right: @[u8],
+        offset: u64
+    ) -> bool8
+        requires left.length == right.length && offset <= left.length
+        terminates by left.length - offset
+        reaches none
+    {
+        transition {
+            offset == left.length -> true,
+            left[offset] != right[offset] -> false,
+            _ -> slices_eq(left, right, offset + 1u64)
+        }
+    }
+
+    machine slices_all_zero(
+        bytes: @[u8],
+        offset: u64
+    ) -> bool8
+        requires offset <= bytes.length
+        terminates by bytes.length - offset
+        reaches none
+    {
+        transition {
+            offset == bytes.length -> true,
+            bytes[offset] != 0u8 -> false,
+            _ -> slices_all_zero(bytes, offset + 1u64)
+        }
+    }
+
+    machine zero_range_1216(
+        buf: @mutable [u8; 1216],
+        index: u64
+    )
+        requires index <= 1216u64
+        terminates by 1216u64 - index
+        reaches none
+    {
+        transition {
+            index < 1216u64 -> step(buf, index),
+            _ -> {}
+        }
+
+        machine step(
+            buf: @mutable [u8; 1216],
+            index: u64
+        )
+            requires index < 1216u64
+            terminates by 1216u64 - index
+        {
+            buf[index] = 0u8;
+            zero_range_1216(buf, index + 1u64)
+        }
+    }
+
+    machine zero_range_1120(
+        buf: @mutable [u8; 1120],
+        index: u64
+    )
+        requires index <= 1120u64
+        terminates by 1120u64 - index
+        reaches none
+    {
+        transition {
+            index < 1120u64 -> step(buf, index),
+            _ -> {}
+        }
+
+        machine step(
+            buf: @mutable [u8; 1120],
+            index: u64
+        )
+            requires index < 1120u64
+            terminates by 1120u64 - index
+        {
+            buf[index] = 0u8;
+            zero_range_1120(buf, index + 1u64)
+        }
+    }
+
+    machine check_all_zero_2432(
+        buf: @[u8; 2432],
+        index: u64
+    )
+        requires index <= 2432u64
+        terminates by 2432u64 - index
+        crashes? Trap
+    {
+        transition {
+            index < 2432u64 -> step(buf, index),
+            _ -> {}
+        }
+
+        machine step(
+            buf: @[u8; 2432],
+            index: u64
+        )
+            requires index < 2432u64
+            terminates by 2432u64 - index
+            crashes? Trap
+        {
+            require(buf[index] == 0u8);
+            check_all_zero_2432(buf, index + 1u64);
+        }
+    }
+}
+
 public machine main()
     crashes? Trap
     reaches none
@@ -2274,4 +2549,5 @@ public machine main()
     check_kem_acvp_and_session();
     check_dsa_math_and_ntt();
     check_dsa_acvp_and_session();
+    check_x25519_mlkem768_hybrid();
 }

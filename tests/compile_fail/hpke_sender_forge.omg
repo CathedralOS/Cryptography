@@ -1,0 +1,13 @@
+use {crypto_native}/hpke/hpke.omg;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 76];
+    let context: |hpke|::SenderContext<'_> = |hpke|::SenderContext {
+        secret: @mutable storage,
+        aead: |hpke|::AeadId::Aes256Gcm,
+        seq: 0u64
+    };
+    |hpke|::close_sender(move context);
+}

@@ -9,8 +9,10 @@ use {crypto_native}/aead/chacha20_poly1305.omg as chacha;
 use {crypto_native}/aead/session.omg as chacha_session;
 use {crypto_native}/curve25519/ed25519.omg;
 use {crypto_native}/curve25519/x25519.omg;
+use {crypto_native}/hpke/hpke.omg;
 use {crypto_native}/pq/ml_dsa65.omg;
 use {crypto_native}/pq/ml_kem768.omg;
+use {crypto_native}/pq/x25519_mlkem768.omg as hybrid_kem;
 use {system}/random/random.omg;
 
 public machine main()
@@ -25,6 +27,8 @@ public machine main()
     blocks? check_ed25519_sign_verify();
     blocks? check_ml_kem768_roundtrip();
     blocks? check_ml_dsa65_hedged();
+    blocks? check_x25519_mlkem768_roundtrip();
+    blocks? check_hpke_base_roundtrip();
 }
 
 machine require_true(
@@ -328,5 +332,152 @@ machine exercise_ml_dsa65(
         require_true(sr.status in |ml_dsa65|::Status::Success);
         require_true(|ml_dsa65|::verify_pure(pk, msg, ctx, @sr.signature));
         |ml_dsa65|::close(move key);
+    }
+}
+
+machine check_x25519_mlkem768_roundtrip()
+    blocks?
+    crashes? Trap
+    reaches |random|::Random
+{
+    mutable secret_buf: [u8; 2432];
+    mutable share: |hybrid_kem|::ClientShare = |hybrid_kem|::ClientShare { .. };
+    require_true(blocks? |keygen|::generate_x25519_mlkem768_keypair(@mutable secret_buf, @mutable share));
+    let enc_out: |keygen|::HybridKemEncapOutcome = blocks? |keygen|::encapsulate_x25519_mlkem768(@share);
+    transition enc_out {
+        |keygen|::HybridKemEncapOutcome::EntropyUnavailable -> {
+            crash Trap;
+        },
+        |keygen|::HybridKemEncapOutcome::Ready { result as enc } -> finish_hybrid_kem(@mutable secret_buf, @enc)
+    }
+}
+
+machine finish_hybrid_kem(
+    secret_buf: @mutable [u8; 2432],
+    enc: @|hybrid_kem|::EncapResult
+)
+    crashes? Trap
+    reaches none
+{
+    require_true(enc.status in |hybrid_kem|::Status::Success);
+    verify_hybrid_decap(secret_buf, enc);
+    require_true(all_zero(@secret_buf[..], 0));
+}
+
+machine verify_hybrid_decap(
+    secret_buf: @mutable [u8; 2432],
+    enc: @|hybrid_kem|::EncapResult
+)
+    crashes? Trap
+    reaches none
+{
+    let imported: |hybrid_kem|::ImportResult<'_> = |hybrid_kem|::import_validated(secret_buf);
+    mutable matched: bool8 = false;
+    match move imported {
+        |hybrid_kem|::ImportResult::InvalidKey -> {},
+        |hybrid_kem|::ImportResult::Ready { key } -> {
+            mutable dec_ss: |hybrid_kem|::SharedSecret = |hybrid_kem|::SharedSecret { .. };
+            let ok: bool8 = |hybrid_kem|::decapsulate(@key, @enc.server_share, @mutable dec_ss) in |hybrid_kem|::Status::Success;
+            matched = ok && !all_zero(@dec_ss.bytes[..], 0) && slices_equal(@dec_ss.bytes[..], @enc.shared_secret.bytes[..], 0);
+            |hybrid_kem|::close(move key);
+        }
+    };
+    require_true(matched);
+}
+
+machine check_hpke_base_roundtrip()
+    blocks?
+    crashes? Trap
+    reaches |random|::Random
+{
+    mutable rec_sk: [u8; 32];
+    mutable rec_pk: |x25519|::PublicKey = |x25519|::PublicKey { .. };
+    mutable eph_ikm: [u8; 32];
+    require_true(blocks? |keygen|::generate_hpke_keypair(@mutable rec_sk, @mutable rec_pk));
+    require_true(blocks? |keygen|::generate_hpke_ephemeral_ikm(@mutable eph_ikm));
+    mutable sender_storage: [u8; 76];
+    mutable recipient_storage: [u8; 76];
+    exercise_hpke_live(@rec_sk, @rec_pk, @eph_ikm, @mutable sender_storage, @mutable recipient_storage);
+    require_true(all_zero(@sender_storage[..], 0));
+    require_true(all_zero(@recipient_storage[..], 0));
+}
+
+machine exercise_hpke_live(
+    rec_sk: @[u8; 32],
+    rec_pk: @|x25519|::PublicKey,
+    eph_ikm: @[u8; 32],
+    sender_storage: @mutable [u8; 76],
+    recipient_storage: @mutable [u8; 76]
+)
+    crashes? Trap
+    reaches none
+{
+    let info: [u8; 8] = [0x68u8, 0x70u8, 0x6bu8, 0x65u8, 0x2du8, 0x6fu8, 0x6du8, 0x67u8];
+    mutable enc: |hpke|::EncapsulatedKey = |hpke|::EncapsulatedKey { .. };
+    let s_out: |hpke|::SenderSetupOutcome<'_> = |hpke|::setup_base_sender_deterministic(
+        |hpke|::AeadId::ChaCha20Poly1305,
+        rec_pk,
+        @info[..],
+        eph_ikm,
+        @mutable enc,
+        sender_storage
+    );
+    transition move s_out {
+        |hpke|::SenderSetupOutcome::LowOrderPeerKey -> {
+            crash Trap;
+        },
+        |hpke|::SenderSetupOutcome::Ready { context as sender } -> setup_hpke_rec(move sender, @enc, rec_sk, @info[..], recipient_storage)
+    }
+
+    machine setup_hpke_rec<'s>(
+        sender: |hpke|::SenderContext<'s>,
+        enc: @|hpke|::EncapsulatedKey,
+        rec_sk: @[u8; 32],
+        info: @[u8],
+        recipient_storage: @mutable [u8; 76]
+    )
+        requires info.length in |hpke|::InfoLength
+        crashes? Trap
+        reaches none
+    {
+        let r_out: |hpke|::RecipientSetupOutcome<'_> = |hpke|::setup_base_recipient(|hpke|::AeadId::ChaCha20Poly1305, enc, rec_sk, info, recipient_storage);
+        transition move r_out {
+            |hpke|::RecipientSetupOutcome::LowOrderPeerKey -> abort_hpke_sender(move sender),
+            |hpke|::RecipientSetupOutcome::Ready { context as recipient } -> run_hpke_pair(move sender, move recipient)
+        }
+    }
+
+    machine abort_hpke_sender<'s>(
+        sender: |hpke|::SenderContext<'s>
+    )
+        crashes Trap
+        reaches none
+    {
+        |hpke|::close_sender(move sender);
+        crash Trap;
+    }
+
+    machine run_hpke_pair<'s, 'r>(
+        sender: |hpke|::SenderContext<'s>,
+        recipient: |hpke|::RecipientContext<'r>
+    )
+        crashes? Trap
+        reaches none
+    {
+        mutable live_sender: |hpke|::SenderContext<'s> = move sender;
+        mutable live_recipient: |hpke|::RecipientContext<'r> = move recipient;
+        let aad: [u8; 4] = [1u8, 2u8, 3u8, 4u8];
+        let msg: [u8; 16] = [
+            0x48u8, 0x50u8, 0x4bu8, 0x45u8, 0x20u8, 0x52u8, 0x46u8, 0x43u8, 0x20u8, 0x39u8, 0x31u8, 0x38u8, 0x30u8, 0x20u8, 0x4fu8, 0x4bu8
+        ];
+        mutable ct: [u8; 16];
+        mutable pt: [u8; 16];
+        mutable tag: |hpke|::Tag = |hpke|::Tag { .. };
+        let s_ok: bool8 = |hpke|::sender_seal(@mutable live_sender, @aad[..], @msg[..], @mutable ct[..], @mutable tag) in |hpke|::Status::Success;
+        let r_ok: bool8 = |hpke|::recipient_open(@mutable live_recipient, @aad[..], @ct[..], @tag, @mutable pt[..]) in |hpke|::Status::Success;
+        let ok: bool8 = s_ok && r_ok && slices_equal(@pt[..], @msg[..], 0);
+        |hpke|::close_sender(move live_sender);
+        |hpke|::close_recipient(move live_recipient);
+        require_true(ok);
     }
 }

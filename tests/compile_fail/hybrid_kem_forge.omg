@@ -1,0 +1,9 @@
+use {crypto_native}/pq/x25519_mlkem768.omg as hybrid_kem;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 2432];
+    let key: |hybrid_kem|::DecapsulationKey<'_> = |hybrid_kem|::DecapsulationKey { secret: @mutable storage };
+    |hybrid_kem|::close(move key);
+}
