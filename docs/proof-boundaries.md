@@ -246,4 +246,37 @@ and Fermat's little theorem $z^{p-1} \equiv 1$) are validated by RFC 7748,
 RFC 8032, Wycheproof edge cases, and bidirectional OpenSSL 3 differential
 tests rather than proved in Stage 06.
 
+## Post-Quantum modular arithmetic (ML-KEM-768 and ML-DSA-65)
+
+[`native/pq/ml_kem768.omg`](../native/pq/ml_kem768.omg) and
+[`native/pq/ml_dsa65.omg`](../native/pq/ml_dsa65.omg) encode canonical
+coefficient range at the element type level (`CoeffQ` with
+`requires self.value < 3329` / `requires self.value < 8380417`), so every
+polynomial read and write across NTT, INTT, multiplication, sampling, and
+encoding is statically proved canonical without runtime range branches or
+`% q` division fallbacks.
+
+- **ML-KEM-768 ($q = 3329$):** `mul_mod_q_witnessed` and `div_6658_exact`
+  prove exact branchless zero-`div` Barrett reduction via the identities
+  $1{,}290{,}167 \cdot 3329 + 1{,}353 = 2^{32}$ and
+  $645{,}083 \cdot 6658 + 4{,}682 = 2^{32}$, establishing
+  $(q_{\text{out}} \cdot m + r_{\text{out}}) \cdot 2^{32} + s = x \cdot 2^{32}$
+  with $0 \le s < 2^{32}$ (uniquely forcing $s = 0$ in $\mathbb{Z}$).
+  `ct_select_u8` and `select_byte_at` prove branchless implicit rejection
+  selection between $K'$ and $J(z \| c)$.
+- **ML-DSA-65 ($q = 2^{23} - 2^{13} + 1 = 8{,}380{,}417$):**
+  `mul_mod_q_witnessed` uses three Solinas folds ($2^{23} = q + 8191$) to
+  prove the exact unscaled Euclidean identity
+  $q_{\text{out}} \cdot 8380417 + r_{\text{out}} = \text{left} \cdot \text{right}$
+  with zero `div` instructions and zero branches. `power2round` proves
+  $r_1 \cdot 2^{13} + (r_0 + 4096) = r + 4096$, and `decompose` uses the
+  Solinas identity $2^{19} = 2\gamma_2 + 512$ to prove exact unscaled
+  reconstruction $r_1 \cdot 523776 + (r_0 + \gamma_2) + w \cdot q = r + \gamma_2$.
+- **Boundary:** Algebraic ring identities ($\text{INTT}(\text{NTT}(f)) = f$
+  and signature/KEM algebraic correctness) and rejection-sampling
+  termination distributions are validated against official NIST ACVP
+  FIPS 203 and FIPS 204 test vectors rather than proved in Stage 06. Emitted
+  `linux_x86_64` code for `tests/pq` contains zero `div`/`idiv` instructions
+  and zero dynamic linkage.
+
 

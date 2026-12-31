@@ -71,6 +71,15 @@ together to compare results.
   arithmetic and proved SHA-512, with strict canonical decoding, low-order
   rejection, and linear `AccessPlan`-enforced `SecretKey` and `SigningKey`
   handles that prove key/seed zeroization on `close`.
+* [ML-KEM-768](../native/pq/ml_kem768.omg) (FIPS 203) and
+  [ML-DSA-65](../native/pq/ml_dsa65.omg) (FIPS 204) implement pure-Omega
+  post-quantum KEM and signatures over SHA-3/SHAKE with type-enforced
+  canonical polynomial coefficients (`CoeffQ`), branchless zero-`div` modular
+  arithmetic (Barrett mod 3329 and Solinas mod $2^{23}-2^{13}+1$), proved
+  NTT/INTT bounds, FIPS 203 §7.2/§7.3 key validation, branchless implicit
+  rejection, proved `Power2Round`/`Decompose`, strict norm and canonical hint
+  decoding, and linear `AccessPlan`-enforced `DecapsulationKey` and
+  `SigningKey` handles that prove backing key zeroization on `close`.
 
 ## Trace a hosted operation
 

@@ -7,7 +7,7 @@ also targets Linux ARM64.
 | Package path | Import root | Authority | Operations |
 | --- | --- | --- | --- |
 | [openssl](openssl/) | `{crypto_openssl}` | `ForeignCodeExecution` | OpenSSL 3 AES-256-GCM, ChaCha20-Poly1305, ephemeral keys, SHA-256, SHA-384, SHA-512, WebSocket challenge, HMAC and STUN/TURN credentials |
-| [native](native/) | `{crypto_native}` | `reaches none` | SHA-2, SHA-3, SHAKE, BLAKE3, HMAC-SHA-256, HMAC-SHA-512, HKDF-SHA-256, KMAC256, ChaCha20-Poly1305, X25519 and Ed25519 |
+| [native](native/) | `{crypto_native}` | `reaches none` | SHA-2, SHA-3, SHAKE, BLAKE3, HMAC-SHA-256, HMAC-SHA-512, HKDF-SHA-256, KMAC256, ChaCha20-Poly1305, X25519, Ed25519, ML-KEM-768 and ML-DSA-65 |
 
 Use a maintained provider on hosted systems. A provider error must end the
 operation. No package automatically switches implementations. The new native
@@ -73,6 +73,8 @@ reserves space for the HMAC inner pad. Existing numeric bounds still work.
 | [aead/session.omg](native/aead/session.omg) | `start(...)`, `seal(...)`, `open(...)`, `close(move sender)` | Linear `AccessPlan` nonce-safe AEAD sender with proved key and rejected-plaintext zeroization |
 | [curve25519/x25519.omg](native/curve25519/x25519.omg) | `start(...)`, `public_key(...)`, `exchange(...)`, `close(move key)` | RFC 7748 X25519 over proved `Field25519` with low-order rejection and linear `SecretKey` zeroization |
 | [curve25519/ed25519.omg](native/curve25519/ed25519.omg) | `from_seed(...)`, `public_key(...)`, `sign(...)`, `verify(...)`, `close(move key)` | RFC 8032 Ed25519 with strict canonical decoding, small-order rejection, and linear `SigningKey` zeroization |
+| [pq/ml_kem768.omg](native/pq/ml_kem768.omg) | `generate(...)`, `import_validated(...)`, `encapsulate_deterministic(...)`, `decapsulate(...)`, `close(move key)` | FIPS 203 ML-KEM-768 with proved mod-3329 Barrett arithmetic, `CoeffQ` bounds, §7.2/§7.3 validation, branchless implicit rejection, and linear `DecapsulationKey` zeroization |
+| [pq/ml_dsa65.omg](native/pq/ml_dsa65.omg) | `generate(...)`, `from_bytes(...)`, `sign_deterministic(...)`, `sign_hedged(...)`, `verify_pure(...)`, `close(move key)` | FIPS 204 ML-DSA-65 with proved mod-8380417 Solinas arithmetic, `CoeffQ` bounds, proved `Power2Round`/`Decompose`, strict norm/hint checks, and linear `SigningKey` zeroization |
 
 For new protocols prefer the fixed-width typed API. Each MAC module has
 its own `Key<'storage>` and `Tag`. A key borrows a 64-byte array for HMAC-SHA-512

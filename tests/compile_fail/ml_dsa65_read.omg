@@ -1,0 +1,10 @@
+use {crypto_native}/pq/ml_dsa65.omg as dsa;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 4032];
+    let key: |dsa|::SigningKey<'_> = |dsa|::from_bytes(@mutable storage);
+    let first: u8 = key.secret[0];
+    |dsa|::close(move key);
+}

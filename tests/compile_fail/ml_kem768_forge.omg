@@ -1,0 +1,9 @@
+use {crypto_native}/pq/ml_kem768.omg as kem;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 2400];
+    let key: |kem|::DecapsulationKey<'_> = |kem|::DecapsulationKey { secret: @mutable storage };
+    |kem|::close(move key);
+}
