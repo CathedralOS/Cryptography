@@ -11,6 +11,8 @@ use {crypto_native}/aead/session.omg as chacha_session;
 use {crypto_native}/curve25519/ed25519.omg;
 use {crypto_native}/curve25519/x25519.omg;
 use {crypto_native}/hpke/hpke.omg;
+use {crypto_native}/p256/ecdh.omg as p256_ecdh;
+use {crypto_native}/p256/ecdsa.omg as p256_ecdsa;
 use {crypto_native}/pq/ml_dsa65.omg;
 use {crypto_native}/pq/ml_kem768.omg;
 use {crypto_native}/pq/x25519_mlkem768.omg as hybrid_kem;
@@ -34,6 +36,7 @@ public machine main()
     blocks? check_hpke_base_roundtrip();
     blocks? check_xchacha20_random_nonce();
     blocks? check_secret_aead_key_generation();
+    blocks? check_p256_ecdh_and_ecdsa_keygen();
 }
 
 machine require_true(
@@ -525,4 +528,125 @@ machine check_secret_aead_key_generation()
     mutable derived: [|secret|::Secret<u8>; 32] = |x25519|::scalarmult_secret(@secret_key, @basepoint);
     |wipe|::wipe_secret(@mutable secret_key[..]);
     |wipe|::wipe_secret(@mutable derived[..]);
+}
+
+machine check_p256_ecdh_and_ecdsa_keygen()
+    blocks?
+    crashes? Trap
+    reaches |random|::Random
+{
+    // OS-random P-256 ECDH keypairs agree on shared secret and zero on close.
+    mutable a_buf: [u8; 32];
+    mutable b_buf: [u8; 32];
+    mutable a_pk: |p256_ecdh|::PublicKey = |p256_ecdh|::PublicKey { .. };
+    mutable b_pk: |p256_ecdh|::PublicKey = |p256_ecdh|::PublicKey { .. };
+    require_true(blocks? |keygen|::generate_p256_ecdh_keypair(@mutable a_buf, @mutable a_pk));
+    require_true(blocks? |keygen|::generate_p256_ecdh_keypair(@mutable b_buf, @mutable b_pk));
+    require_true(!slices_equal(@a_pk.bytes[..], @b_pk.bytes[..], 0));
+    exercise_p256_ecdh(@mutable a_buf, @a_pk, @mutable b_buf, @b_pk);
+    require_true(all_zero(@a_buf[..], 0));
+    require_true(all_zero(@b_buf[..], 0));
+
+    // OS-random P-256 ECDSA keypair signs, verifies, and zeroes on close.
+    mutable s_buf: [u8; 32];
+    mutable s_pk: |p256_ecdsa|::PublicKey = |p256_ecdsa|::PublicKey { .. };
+    require_true(blocks? |keygen|::generate_p256_ecdsa_keypair(@mutable s_buf, @mutable s_pk));
+    exercise_p256_ecdsa(@mutable s_buf, @s_pk);
+    require_true(all_zero(@s_buf[..], 0));
+}
+
+machine exercise_p256_ecdh(
+    a_buf: @mutable [u8; 32],
+    a_pk: @|p256_ecdh|::PublicKey,
+    b_buf: @mutable [u8; 32],
+    b_pk: @|p256_ecdh|::PublicKey
+)
+    crashes? Trap
+    reaches none
+{
+    let a_start: |p256_ecdh|::StartOutcome<'_> = |p256_ecdh|::start(a_buf);
+    transition move a_start {
+        |p256_ecdh|::StartOutcome::InvalidKey -> {
+            crash Trap;
+        },
+        |p256_ecdh|::StartOutcome::Ready { key as a_sk } -> step_b(move a_sk, a_pk, b_buf, b_pk)
+    }
+
+    machine step_b<'x>(
+        a_sk: |p256_ecdh|::SecretKey<'x>,
+        a_pk: @|p256_ecdh|::PublicKey,
+        b_buf: @mutable [u8; 32],
+        b_pk: @|p256_ecdh|::PublicKey
+    )
+        crashes? Trap
+        reaches none
+    {
+        let b_start: |p256_ecdh|::StartOutcome<'_> = |p256_ecdh|::start(b_buf);
+        transition move b_start {
+            |p256_ecdh|::StartOutcome::InvalidKey -> abort_a(move a_sk),
+            |p256_ecdh|::StartOutcome::Ready { key as b_sk } -> run_pair(move a_sk, a_pk, move b_sk, b_pk)
+        }
+    }
+
+    machine abort_a<'x>(
+        a_sk: |p256_ecdh|::SecretKey<'x>
+    )
+        crashes Trap
+        reaches none
+    {
+        |p256_ecdh|::close(move a_sk);
+        crash Trap;
+    }
+
+    machine run_pair<'x, 'y>(
+        a_sk: |p256_ecdh|::SecretKey<'x>,
+        a_pk: @|p256_ecdh|::PublicKey,
+        b_sk: |p256_ecdh|::SecretKey<'y>,
+        b_pk: @|p256_ecdh|::PublicKey
+    )
+        crashes? Trap
+        reaches none
+    {
+        mutable ss_a: |p256_ecdh|::SharedSecret = |p256_ecdh|::SharedSecret { .. };
+        mutable ss_b: |p256_ecdh|::SharedSecret = |p256_ecdh|::SharedSecret { .. };
+        let ok_a: bool8 = |p256_ecdh|::exchange(@a_sk, b_pk, @mutable ss_a) in |p256_ecdh|::Status::Success;
+        let ok_b: bool8 = |p256_ecdh|::exchange(@b_sk, a_pk, @mutable ss_b) in |p256_ecdh|::Status::Success;
+        let eq: bool8 = slices_equal(@ss_a.bytes[..], @ss_b.bytes[..], 0);
+        let nz: bool8 = !all_zero(@ss_a.bytes[..], 0);
+        |p256_ecdh|::close(move a_sk);
+        |p256_ecdh|::close(move b_sk);
+        require_true(ok_a && ok_b && eq && nz);
+    }
+}
+
+machine exercise_p256_ecdsa(
+    s_buf: @mutable [u8; 32],
+    s_pk: @|p256_ecdsa|::PublicKey
+)
+    crashes? Trap
+    reaches none
+{
+    let started: |p256_ecdsa|::StartOutcome<'_> = |p256_ecdsa|::start(s_buf);
+    transition move started {
+        |p256_ecdsa|::StartOutcome::InvalidKey -> {
+            crash Trap;
+        },
+        |p256_ecdsa|::StartOutcome::Ready { key as sk } -> run_sign(move sk, s_pk)
+    }
+
+    machine run_sign<'x>(
+        sk: |p256_ecdsa|::SigningKey<'x>,
+        s_pk: @|p256_ecdsa|::PublicKey
+    )
+        crashes? Trap
+        reaches none
+    {
+        let msg: [u8; 14] = [
+            0x43u8, 0x61u8, 0x74u8, 0x68u8, 0x65u8, 0x64u8, 0x72u8, 0x61u8, 0x6cu8, 0x20u8, 0x50u8, 0x32u8, 0x35u8, 0x36u8
+        ];
+        let sr: |p256_ecdsa|::SignOutcome = |p256_ecdsa|::sign(@sk, @msg[..]);
+        let ok: bool8 = sr.ok && |p256_ecdsa|::verify(s_pk, @msg[..], @sr.signature);
+        |p256_ecdsa|::close(move sk);
+        require_true(ok);
+    }
 }

@@ -15,6 +15,7 @@ use p256/scalar.omg as sc;
 use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/secret.omg;
 use {omega}/language/core/types/reflect.omg;
 
 public data Status [copy] {
@@ -50,7 +51,16 @@ SecretKeyAccess satisfies |layout|::AccessPolicy {
         reaches none
     {
         mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(start)] });
-        |access|::allow_readers(@mutable plan, schema, [|reflect|::callable(public_key), |reflect|::callable(exchange), |reflect|::callable(close)]);
+        |access|::allow_readers(
+            @mutable plan,
+            schema,
+            [
+                |reflect|::callable(public_key),
+                |reflect|::callable(exchange),
+                |reflect|::callable(exchange_secret),
+                |reflect|::callable(close)
+            ]
+        );
         |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
         plan
     }
@@ -246,6 +256,122 @@ machine clear32_step(
 {
     buffer[index] = 0u8;
     clear32(buffer, index + 1, target)
+}
+
+// End-to-end `Secret<u8>` P-256 ECDH over a linear `SecretKey`. Keeps the
+// scalar, projective coordinates, inversion, and output shared secret strictly
+// inside `Secret<u64>` / `Secret<u8>` (`reaches none`) and branchlessly zeroes
+// `shared_out` on invalid/infinity peer keys.
+public machine exchange_secret<'s>(
+    key: @SecretKey<'s>,
+    peer: @PublicKey,
+    shared_out: @mutable [|secret|::Secret<u8>; 32]
+) -> |secret|::Secret<bool8>
+    reaches none
+{
+    mutable secret_sec: [|secret|::Secret<u8>; 32];
+    classify32(@$key.secret, @mutable secret_sec, 0);
+    let ok: |secret|::Secret<bool8> = diffie_hellman_secret(@secret_sec, @peer.bytes, shared_out);
+    |wipe|::wipe_secret(@mutable secret_sec[..]);
+    ok
+}
+
+// Low-level end-to-end `Secret<u8>` P-256 ECDH: validates the public peer point,
+// verifies `1 <= secret < n` branchlessly in `Secret<bool8>`, executes
+// `point::scalar_mul_secret`, and branchlessly zeroes `shared_out` if either
+// key or resulting point is invalid.
+public machine diffie_hellman_secret(
+    secret: @[|secret|::Secret<u8>; 32],
+    peer: @[u8; 65],
+    shared_out: @mutable [|secret|::Secret<u8>; 32]
+) -> |secret|::Secret<bool8>
+    reaches none
+{
+    let decoded: |pt|::PointDecode = |pt|::decode_uncompressed(peer);
+    transition decoded.valid {
+        false -> reject_secret_peer(shared_out),
+        true -> finish_exchange_secret(secret, decoded.point, shared_out)
+    }
+
+    machine reject_secret_peer(
+        shared_out: @mutable [|secret|::Secret<u8>; 32]
+    ) -> |secret|::Secret<bool8> {
+        |wipe|::wipe_secret(@mutable shared_out[..]);
+        false as |secret|::Secret<bool8>
+    }
+
+    machine finish_exchange_secret(
+        secret: @[|secret|::Secret<u8>; 32],
+        peer_point: |pt|::ProjectivePoint,
+        shared_out: @mutable [|secret|::Secret<u8>; 32]
+    ) -> |secret|::Secret<bool8>
+        requires |pt|::canonical_point(peer_point)
+    {
+        let sk_ok: |secret|::Secret<bool8> = |sc|::is_valid_nonzero_secret(secret);
+        let product: |pt|::SecretProjectivePoint = |pt|::scalar_mul_secret(secret, peer_point);
+        mutable x_buf: [|secret|::Secret<u8>; 32];
+        let x_ok: |secret|::Secret<bool8> = |pt|::encode_x_secret(product, @mutable x_buf);
+        let ok: |secret|::Secret<bool8> = |secret|::select(sk_ok, x_ok, false as |secret|::Secret<bool8>);
+        select_or_zero_secret(ok, @x_buf, shared_out, 0);
+        |wipe|::wipe_secret(@mutable x_buf[..]);
+        ok
+    }
+}
+
+machine classify32(
+    src: @[u8; 32],
+    dst: @mutable [|secret|::Secret<u8>; 32],
+    index: u64
+)
+    requires index <= 32
+    terminates by 32 - index
+    reaches none
+{
+    transition index == 32 {
+        true -> done(),
+        false -> step(src, dst, index)
+    }
+
+    machine step(
+        src: @[u8; 32],
+        dst: @mutable [|secret|::Secret<u8>; 32],
+        index: u64
+    )
+        requires index < 32
+        terminates by 32 - index
+    {
+        dst[index] = src[index] as |secret|::Secret<u8>;
+        classify32(src, dst, index + 1)
+    }
+}
+
+machine select_or_zero_secret(
+    keep: |secret|::Secret<bool8>,
+    src: @[|secret|::Secret<u8>; 32],
+    dst: @mutable [|secret|::Secret<u8>; 32],
+    index: u64
+)
+    requires index <= 32
+    terminates by 32 - index
+    reaches none
+{
+    transition index == 32 {
+        true -> done(),
+        false -> step(keep, src, dst, index)
+    }
+
+    machine step(
+        keep: |secret|::Secret<bool8>,
+        src: @[|secret|::Secret<u8>; 32],
+        dst: @mutable [|secret|::Secret<u8>; 32],
+        index: u64
+    )
+        requires index < 32
+        terminates by 32 - index
+    {
+        dst[index] = |secret|::select(keep, src[index], 0u8 as |secret|::Secret<u8>);
+        select_or_zero_secret(keep, src, dst, index + 1)
+    }
 }
 
 machine done()

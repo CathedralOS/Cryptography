@@ -138,7 +138,7 @@ All modules accept borrowed byte slices, use fixed stack storage, require no all
 | Module | Entry points | Role |
 | --- | --- | --- |
 | [`entropy/random.omg`](entropy/random.omg) | `fill_random_bytes`, `fill_array16`, `fill_array32`, `clear_array`, `clear_slice` | Fail-closed Linux `getrandom` byte generation (zero FFI, zero dynamic linkage) |
-| [`entropy/keygen.omg`](entropy/keygen.omg) | `generate_aead_key`, `generate_x25519_keypair`, `generate_ed25519_keypair`, `generate_ml_kem768_keypair`, `encapsulate_ml_kem768`, `generate_ml_dsa65_keypair`, `sign_ml_dsa65_hedged`, `generate_x25519_mlkem768_keypair`, `encapsulate_x25519_mlkem768`, `generate_hpke_keypair`, `generate_hpke_ephemeral_ikm` | End-to-end OS-random keygen, KEM/hybrid encapsulation, HPKE seeding, and hedged PQ signing |
+| [`entropy/keygen.omg`](entropy/keygen.omg) | `generate_aead_key`, `generate_aead_key_secret`, `generate_xchacha20_nonce`, `generate_x25519_keypair`, `generate_ed25519_keypair`, `generate_p256_ecdh_keypair`, `generate_p256_ecdsa_keypair`, `generate_ml_kem768_keypair`, `encapsulate_ml_kem768`, `generate_ml_dsa65_keypair`, `sign_ml_dsa65_hedged`, `generate_x25519_mlkem768_keypair`, `encapsulate_x25519_mlkem768`, `generate_hpke_keypair`, `generate_hpke_ephemeral_ikm` | End-to-end OS-random keygen, KEM/hybrid encapsulation, HPKE seeding, and hedged PQ signing |
 
 ### `{crypto_openssl}` (`reaches ForeignCodeExecution`)
 
@@ -171,9 +171,9 @@ make -j2 qualify
 | `make verify-rejections` | All 88 `tests/compile_fail/` misuse cases (including 10 P-256 ECDH/ECDSA and 4 `Secret<T>` non-interference rejections) and exact diagnostic checks |
 | `make verify-faults` | Isolated Omega fault providers testing OpenSSL wrapper error paths without `libcrypto` |
 | `make verify-comparison` | Byte-for-byte hash check of reviewed constant-time MAC comparison binaries on x86-64 and ARM64 |
-| `make verify-constant-time` | Pure-Omega binary disassembly gate across 16 x86-64 + ARM64 binaries (152 policy entries, 0 divisions, 0 indirect branches) |
-| `make verify-timing-check` | Pure-Omega `dudect`-style Welch *t*-test empirical timing audit (`tools/timing_check/`) with leaky negative control and 11 primitives (`|t| < 4.50`) |
-| `make fuzz` | Pure-Omega deterministic seeded property & adversarial fuzz suite (`tests/fuzz/`) covering hashes, MACs, AEADs, Curve25519, ML-KEM-768, and ML-DSA-65 |
+| `make verify-constant-time` | Pure-Omega binary disassembly gate across 16 x86-64 + ARM64 binaries (164 policy entries, 0 divisions, 0 indirect branches) |
+| `make verify-timing-check` | Pure-Omega `dudect`-style Welch *t*-test empirical timing audit (`tools/timing_check/`) with leaky negative control and 13 primitives (`|t| < 4.50`) |
+| `make fuzz` | Pure-Omega deterministic seeded property & adversarial fuzz suite (`tests/fuzz/`) covering hashes, MACs, AEADs, Curve25519, NIST P-256, ML-KEM-768, and ML-DSA-65 |
 | `make benchmark` | 20 deterministic checksum-pinned workloads (SHA-2/3, HMAC, ChaCha20 portable vs. SIMD, AEAD, Curve25519, PQ) |
 | `make compare-benchmarks BASELINE=before.csv` | Pure-Omega comparator checking workload identity, checksums, and 25% regression ceiling |
 | `make -j2 qualify` | Everything above + ARM64 cross-builds + `readelf` zero-linkage checks on 30 binaries + `--every-validator` byte-for-byte PCC verification |

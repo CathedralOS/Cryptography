@@ -7,7 +7,7 @@
 //      branches/calls (`call`/`jmp` r/m, `br`/`blr`) across the entire emitted `.text`
 //      of all 16 native crypto binaries.
 //   3. Enforces per-symbol conditional-branch and register-indexed memory
-//      budgets across all 152 secret-touching and core routines on x86-64 and ARM64.
+//      budgets across all 164 secret-touching and core routines on x86-64 and ARM64.
 
 use arm64.omg;
 use elf64.omg;
@@ -877,7 +877,19 @@ machine audit_secret(
     let s10: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "mac/kmac256.omg::accept_secret", 1u64, 1u64, true, s9);
     let s11: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_kem768.omg::classify32", 1u64, 1u64, false, s10);
     let s12: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::copy_secret32_into_64", 1u64, 1u64, true, s11);
-    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::decapsulate_secret", 14u64, 18u64, false, s12)
+    let s13: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::decapsulate_secret", 14u64, 18u64, false, s12);
+    let s14: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::reduce_strict_mod_p_secret", 0u64, 0u64, true, s13);
+    let s15: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::reduce_wide_mod_p_secret", 0u64, 0u64, true, s14);
+    let s16: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::sub_secret", 0u64, 0u64, true, s15);
+    let s17: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::mont_step_secret", 0u64, 0u64, true, s16);
+    let s18: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::inv_secret", 0u64, 0u64, true, s17);
+    let s19: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::point_add_secret", 0u64, 0u64, true, s18);
+    let s20: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::point_double_secret", 0u64, 0u64, true, s19);
+    let s21: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::select_window_secret", 0u64, 0u64, true, s20);
+    let s22: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::scalar_mul_secret_loop", 1u64, 1u64, false, s21);
+    let s23: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::encode_x_secret", 1u64, 1u64, false, s22);
+    let s24: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/ecdh.omg::finish_exchange_secret", 1u64, 1u64, false, s23);
+    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/ecdh.omg::exchange_secret", 8u64, 8u64, false, s24)
 }
 
 machine audit_p256(
@@ -1047,7 +1059,7 @@ machine run_all_suites()
             c0.checked_symbols + c1.checked_symbols + c2.checked_symbols + c3.checked_symbols + c4.checked_symbols + c5.checked_symbols + c6.checked_symbols + c7.checked_symbols,
         false -> 0u64
     };
-    transition all_ok && total == 152u64 {
+    transition all_ok && total == 164u64 {
         false -> fail_with("CONSTANT-TIME GATE FAILED"),
         true -> report_passed(total)
     }
