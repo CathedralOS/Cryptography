@@ -80,8 +80,10 @@ machine wipe_poly(
 )
     reaches none
 {
-    mutable fence: u32 = wipe_poly_loop(poly, 256u64, 0u32);
-    |wipe|::erase_u32(@mutable fence);
+    let acc: u32 = wipe_poly_loop(poly, 256u64, 0u32);
+    let folded: u32 = acc | (acc >> 16u32);
+    mutable fence: u8 = ((folded | (folded >> 8u32)) & 0xFFu32) as u8;
+    |wipe|::erase_byte(@mutable fence);
 }
 
 machine wipe_poly_loop(

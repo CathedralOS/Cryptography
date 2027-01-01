@@ -11,6 +11,9 @@
 //     at round 0 and once after round 14.
 
 use wipe.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
 
 public const KEY_BYTES: u64 = 32;
 public const BLOCK_BYTES: u64 = 16;
@@ -31,6 +34,142 @@ data BitPlanes64 [copy] {
     b5: u64;
     b6: u64;
     b7: u64;
+}
+
+domain BitPlanes64::Observable access WipePlanes64Access;
+data WipePlanes64Storage = |layout|::LayoutStorage<BitPlanes64, BitPlanes64Layout>;
+
+BitPlanes64Layout satisfies |layout|::Layout<BitPlanes64> {
+    machine plan(
+        schema: |layout|::Schema,
+        target: |layout|::LayoutTarget
+    ) -> |layout|::LayoutPlan
+        reaches none
+    {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry {
+            key: schema.fields[0].key,
+            representation: |layout|::FieldPlan::At { offset: 0 }
+        };
+        entries[1] = |layout|::FieldEntry {
+            key: schema.fields[1].key,
+            representation: |layout|::FieldPlan::At { offset: 8 }
+        };
+        entries[2] = |layout|::FieldEntry {
+            key: schema.fields[2].key,
+            representation: |layout|::FieldPlan::At { offset: 16 }
+        };
+        entries[3] = |layout|::FieldEntry {
+            key: schema.fields[3].key,
+            representation: |layout|::FieldPlan::At { offset: 24 }
+        };
+        entries[4] = |layout|::FieldEntry {
+            key: schema.fields[4].key,
+            representation: |layout|::FieldPlan::At { offset: 32 }
+        };
+        entries[5] = |layout|::FieldEntry {
+            key: schema.fields[5].key,
+            representation: |layout|::FieldPlan::At { offset: 40 }
+        };
+        entries[6] = |layout|::FieldEntry {
+            key: schema.fields[6].key,
+            representation: |layout|::FieldPlan::At { offset: 48 }
+        };
+        entries[7] = |layout|::FieldEntry {
+            key: schema.fields[7].key,
+            representation: |layout|::FieldPlan::At { offset: 56 }
+        };
+        |layout|::LayoutPlan {
+            entries: entries,
+            entry_count: 8,
+            size_fixed: 64,
+            size_is_dynamic: false,
+            align: 8
+        }
+    }
+}
+
+WipePlanes64Access satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(BitPlanes64::b0),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(BitPlanes64::b1),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(BitPlanes64::b2),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(BitPlanes64::b3),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(BitPlanes64::b4),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(BitPlanes64::b5),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(BitPlanes64::b6),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(BitPlanes64::b7),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        plan
+    }
 }
 
 // 15 pre-packed broadcast round keys for 4-block parallel AES-256 encryption.
@@ -966,14 +1105,15 @@ machine wipe_planes64(
 )
     reaches none
 {
-    |wipe|::erase_u64(@mutable planes.b0);
-    |wipe|::erase_u64(@mutable planes.b1);
-    |wipe|::erase_u64(@mutable planes.b2);
-    |wipe|::erase_u64(@mutable planes.b3);
-    |wipe|::erase_u64(@mutable planes.b4);
-    |wipe|::erase_u64(@mutable planes.b5);
-    |wipe|::erase_u64(@mutable planes.b6);
-    |wipe|::erase_u64(@mutable planes.b7);
+    let view: @mutable WipePlanes64Storage in BitPlanes64::Observable = |access|::view_mut::<BitPlanes64, WipePlanes64Storage in BitPlanes64::Observable>(planes);
+    |layout|::write::<|layout|::Accessor<u64>, u64>(@mutable view.b0, 0u64);
+    |layout|::write::<|layout|::Accessor<u64>, u64>(@mutable view.b1, 0u64);
+    |layout|::write::<|layout|::Accessor<u64>, u64>(@mutable view.b2, 0u64);
+    |layout|::write::<|layout|::Accessor<u64>, u64>(@mutable view.b3, 0u64);
+    |layout|::write::<|layout|::Accessor<u64>, u64>(@mutable view.b4, 0u64);
+    |layout|::write::<|layout|::Accessor<u64>, u64>(@mutable view.b5, 0u64);
+    |layout|::write::<|layout|::Accessor<u64>, u64>(@mutable view.b6, 0u64);
+    |layout|::write::<|layout|::Accessor<u64>, u64>(@mutable view.b7, 0u64);
 }
 
 machine wipe_round_keys64(

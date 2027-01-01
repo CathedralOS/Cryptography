@@ -338,17 +338,17 @@ and `linux_arm64`), writing the audit report to `build/constant-time-audit.txt`
 2. **Branchless straight-line secret & core routines:** fails on any unexpected
    conditional branch (`jcc` on x86-64 excluding Omega's exact 17-instruction
    fixed-size inline struct-copy sequence; `b.cond`/`cbz`/`cbnz`/`tbz`/`tbnz`
-   on ARM64) across 109 audited policy entries (111 compiled symbols) covering MAC
+   on ARM64) across 106 audited policy entries (108 compiled symbols) covering MAC
    comparison (`equal32`, `equal64`), ChaCha20 portable and checked `asm machine`
    SIMD (`block`, `block_simd`, `run_double_rounds`, `xor_bytes`, `xor_stream`),
    Poly1305 (`absorb_block`, `finalize`), 4-block parallel bitsliced AES-256 and
    branchless GHASH (`pack_4blocks`, `unpack_4blocks`, `pack_rk_broadcast`,
    `shift_rows64`, `full_round64`, `encrypt_planes64`, `sbox_byte`, `sub_word4`,
    `expand_key`, `encrypt_block`, `gctr_quad_loop`, `gctr_tail_step`,
-   `mul_byte`, `absorb_padded`, `absorb_partial`, `compute_tag`), key/plaintext
-   wipes including [`native/wipe.omg`](../native/wipe.omg) (`write_cell`, `wipe`,
-   `wipe_secret_remaining`, `write_u16_cell`, `write_u32_cell`, `write_u64_cell`,
-   `erase_u64`), Field25519 (`sub`, `mul`, `canonicalize_witnessed`,
+   `wipe_planes64`, `mul_byte`, `absorb_padded`, `absorb_partial`,
+   `compute_tag`), key/plaintext wipes including
+   [`native/wipe.omg`](../native/wipe.omg) (`write_cell`, `wipe`,
+   `wipe_secret_remaining`), Field25519 (`sub`, `mul`, `canonicalize_witnessed`,
    `canonicalize`, `to_bytes`), Ed25519 scalars, point addition, key derivation,
    and signing (`shift_add_bit_mod_l`, `add_raw_mod_l`, `reduce64_to_bytes`,
    `muladd_bytes`, `point_add`, `scalar_mul_loop`, `public_key_from_seed`,
@@ -364,10 +364,10 @@ and `linux_arm64`), writing the audit report to `build/constant-time-audit.txt`
 3. **No secret-indexed memory accesses:** fails on any non-memcpy x86-64 SIB
    load/store or ARM64 register-offset `LDR`/`STR` in straight-line secret
    arithmetic routines (`chacha20::{block,xor_stream}`, `chacha20_simd::block_simd`,
-   `poly1305::{absorb_block,finalize}`, `aes256::{pack_4blocks,unpack_4blocks,shift_rows64,full_round64,encrypt_planes64,sbox_byte,sub_word4,encrypt_block}`,
+   `poly1305::{absorb_block,finalize}`, `aes256::{pack_4blocks,unpack_4blocks,shift_rows64,full_round64,encrypt_planes64,sbox_byte,sub_word4,encrypt_block,wipe_planes64}`,
    `ghash::mul_byte`, `field::*`, `scalar::{shift_add_bit_mod_l,add_raw_mod_l}`,
    `x25519::ladder_step`, `ed25519::{point_add,public_key_from_seed,sign_with_seed,sha512_two,sha512_three}`,
-   and `wipe::{write_cell,wipe,wipe_secret_remaining,write_u16_cell,write_u32_cell,write_u64_cell,erase_u64}`).
+   and `wipe::{write_cell,wipe,wipe_secret_remaining}`).
 
 [`native/aead/chacha20_simd.omg`](../native/aead/chacha20_simd.omg) is also
 checked in [`tests/native_aead/main.omg`](../tests/native_aead/main.omg)

@@ -7,7 +7,7 @@
 //      branches/calls (`call`/`jmp` r/m, `br`/`blr`) across the entire emitted `.text`
 //      of all 14 native crypto binaries.
 //   3. Enforces per-symbol conditional-branch and register-indexed memory
-//      budgets across all 109 secret-touching and core routines on x86-64 and ARM64.
+//      budgets across all 106 secret-touching and core routines on x86-64 and ARM64.
 
 use arm64.omg;
 use elf64.omg;
@@ -706,16 +706,15 @@ machine audit_native_aead(
     let s18: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::encrypt_block", 0u64, 0u64, true, s17);
     let s19: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::gctr_quad_loop", 3u64, 3u64, false, s18);
     let s20: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::gctr_tail_step", 1u64, 1u64, false, s19);
-    let s21: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::mul_byte", 0u64, 0u64, true, s20);
+    let s20b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::wipe_planes64", 0u64, 0u64, true, s20);
+    let s21: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::mul_byte", 0u64, 0u64, true, s20b);
     let s21b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::absorb_padded", 2u64, 2u64, false, s21);
     let s21c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::absorb_partial", 1u64, 2u64, false, s21b);
     let s22: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::compute_tag", 0u64, 0u64, false, s21c);
     let s23: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm_session.omg::erase_key", 1u64, 2u64, false, s22);
     let s24: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::clear_array", 1u64, 2u64, false, s23);
     let s25: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::write_cell", 0u64, 0u64, true, s24);
-    let s26: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::wipe", 1u64, 1u64, true, s25);
-    let s27: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::write_u64_cell", 0u64, 0u64, true, s26);
-    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::erase_u64", 0u64, 0u64, true, s27)
+    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::wipe", 1u64, 1u64, true, s25)
 }
 
 machine audit_curve25519(
@@ -784,9 +783,7 @@ machine audit_pq(
     let s21b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::sign_mu", 8u64, 11u64, false, s21);
     let s21c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::wipe_poly_vec_l", 5u64, 10u64, false, s21b);
     let s21d: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::wipe_poly_vec_k", 6u64, 12u64, false, s21c);
-    let s21e: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::write_u16_cell", 0u64, 0u64, true, s21d);
-    let s21f: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::write_u32_cell", 0u64, 0u64, true, s21e);
-    let s22: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::close", 0u64, 0u64, true, s21f);
+    let s22: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::close", 0u64, 0u64, true, s21d);
     check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::decapsulate", 10u64, 14u64, false, s22)
 }
 
@@ -979,7 +976,7 @@ machine run_all_suites()
         true -> c0.checked_symbols + c1.checked_symbols + c2.checked_symbols + c3.checked_symbols + c4.checked_symbols + c5.checked_symbols + c6.checked_symbols,
         false -> 0u64
     };
-    transition all_ok && total == 109u64 {
+    transition all_ok && total == 106u64 {
         false -> fail_with("CONSTANT-TIME GATE FAILED"),
         true -> report_passed(total)
     }

@@ -330,7 +330,7 @@ encoding is statically proved canonical without runtime range branches or
   `pq`, `native_vectors`, `hpke`, and `secret_vectors` on both `linux_x86_64`
   and `linux_arm64`) for zero whole-binary `div`/`idiv`/`udiv`/`sdiv` while
   enforcing tight per-symbol branch and register-indexed memory budgets across
-  109 secret and core policy entries (111 compiled symbols) — including all 12
+  106 secret and core policy entries (108 compiled symbols) — including all 12
   4-block bitsliced AES-256 routines, `chacha20_simd::block_simd`, 100% of
   ML-KEM-768 and ML-DSA-65 NTT/INTT/basemul loops (`ml_kem768::block_loop`,
   `ml_kem768::pair_loop`, `ml_dsa65::block_loop`), `x25519_mlkem768.omg`,
