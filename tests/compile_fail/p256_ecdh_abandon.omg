@@ -1,0 +1,13 @@
+use {crypto_native}/p256/ecdh.omg;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 32];
+    storage[31] = 1u8;
+    let out: |ecdh|::StartOutcome<'_> = |ecdh|::start(@mutable storage);
+    match move out {
+        |ecdh|::StartOutcome::Ready { key } -> {},
+        |ecdh|::StartOutcome::InvalidKey -> {}
+    };
+}

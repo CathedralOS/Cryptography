@@ -1,6 +1,6 @@
 OMEGA ?= omega
 SOURCES := build.omg openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg native/hash/sha2/*.omg entropy/*.omg examples/*/*.omg tests/*/*.omg benchmarks/*.omg benchmarks/compare/*.omg tools/constant_time/*.omg tools/timing_check/*.omg
-SUITES := digests authentication aead unavailable native native_aead curve25519 pq hpke secret entropy fuzz long reference differential
+SUITES := digests authentication aead unavailable native native_aead curve25519 p256 pq hpke secret entropy fuzz long reference differential
 EXAMPLES := native_mac hosted_records
 
 .PHONY: verify format-check verify-native verify-openssl verify-differential verify-faults interpreted $(SUITES)
@@ -28,6 +28,8 @@ NATIVE_REJECTIONS := reuse phase forge_reader width wrong_variant wrong_tag read
 	aes_gcm_limit_zero aes_gcm_limit_high aes_gcm_borrow \
 	x25519_forge x25519_read x25519_abandon x25519_double_close x25519_borrow \
 	ed25519_forge ed25519_read ed25519_abandon ed25519_double_close ed25519_borrow \
+	p256_ecdh_forge p256_ecdh_read p256_ecdh_abandon p256_ecdh_double_close p256_ecdh_borrow \
+	p256_ecdsa_forge p256_ecdsa_read p256_ecdsa_abandon p256_ecdsa_double_close p256_ecdsa_borrow \
 	ml_kem768_forge ml_kem768_read ml_kem768_abandon ml_kem768_double_close ml_kem768_borrow \
 	ml_dsa65_forge ml_dsa65_read ml_dsa65_abandon ml_dsa65_double_close ml_dsa65_borrow \
 	hybrid_kem_forge hybrid_kem_read hybrid_kem_abandon hybrid_kem_double_close hybrid_kem_borrow \
@@ -59,15 +61,16 @@ endif
 $(HOSTED_REJECTIONS): PLAN = aead
 $(NATIVE_REJECTIONS): PLAN = native
 reset blake3_reset sha256_reset sha512_variant sha3_mode shake_rewind shake_suffix native_aead_reset aes_gcm_reset hpke_sender_reset: DIAGNOSTIC = this machine is not authorized to write this field
-read blake3_state native_aead_read aes_gcm_read x25519_read ed25519_read ml_kem768_read ml_dsa65_read hybrid_kem_read hpke_sender_read: DIAGNOSTIC = this machine is not authorized to read this field
-forge forge_reader sha224_wrap native_aead_forge aes_gcm_forge x25519_forge ed25519_forge ml_kem768_forge ml_dsa65_forge hybrid_kem_forge hpke_sender_forge hpke_recipient_forge: DIAGNOSTIC = only an authorized issuer in the data declaration's access plan may construct it
+read blake3_state native_aead_read aes_gcm_read x25519_read ed25519_read p256_ecdh_read p256_ecdsa_read ml_kem768_read ml_dsa65_read hybrid_kem_read hpke_sender_read: DIAGNOSTIC = this machine is not authorized to read this field
+forge forge_reader sha224_wrap native_aead_forge aes_gcm_forge x25519_forge ed25519_forge p256_ecdh_forge p256_ecdsa_forge ml_kem768_forge ml_dsa65_forge hybrid_kem_forge hpke_sender_forge hpke_recipient_forge: DIAGNOSTIC = only an authorized issuer in the data declaration's access plan may construct it
 sha224_unwrap: DIAGNOSTIC = while checking storage in \`main\`: while checking DecomposeStructuralValue: only an authorized consumer in the carrier's access plan may decompose it
-borrow erase_live native_aead_borrow aes_gcm_borrow x25519_borrow ed25519_borrow ml_kem768_borrow ml_dsa65_borrow hybrid_kem_borrow hpke_sender_borrow: DIAGNOSTIC = storage is observed outside its live exclusive reference
+borrow erase_live native_aead_borrow aes_gcm_borrow x25519_borrow ed25519_borrow p256_ecdh_borrow p256_ecdsa_borrow ml_kem768_borrow ml_dsa65_borrow hybrid_kem_borrow hpke_sender_borrow: DIAGNOSTIC = storage is observed outside its live exclusive reference
 abandon native_aead_abandon aes_gcm_abandon x25519_abandon ed25519_abandon ml_kem768_abandon ml_dsa65_abandon hybrid_kem_abandon: DIAGNOSTIC = normal edge cannot implicitly dispose storage without an authorized disposition
-hpke_sender_abandon: DIAGNOSTIC = a linear value is still held when this path leaves its storage, and nothing consumes it
+hpke_sender_abandon p256_ecdh_abandon p256_ecdsa_abandon: DIAGNOSTIC = a linear value is still held when this path leaves its storage, and nothing consumes it
 limit_zero native_aead_limit_zero aes_gcm_limit_zero: DIAGNOSTIC = cannot prove requires contract for call start from main: 0 in RecordBudget
 limit_high native_aead_limit_high aes_gcm_limit_high: DIAGNOSTIC = cannot prove requires contract for call start from main: |session|::MAX_RECORDS + 1 in RecordBudget
 reuse reader double_close native_aead_double_close aes_gcm_double_close x25519_double_close ed25519_double_close ml_kem768_double_close ml_dsa65_double_close hybrid_kem_double_close hpke_sender_double_close: DIAGNOSTIC = unestablished storage: owned storage is used after its value was transferred or consumed
+p256_ecdh_double_close p256_ecdsa_double_close: DIAGNOSTIC = unestablished storage: while checking storage in \`main\`: while checking MoveStructuralValue: owned storage is used after its value was transferred or consumed
 phase width: DIAGNOSTIC = cannot prove requires clause 1 of a data type
 wrong_variant: DIAGNOSTIC = cannot prove ensures contract for exit from wrong_width
 wrong_tag: DIAGNOSTIC = the parameter it is passed for expects the \`@Tag\` data type but got \`@Tag\`, and these are incompatible data types because their declarations differ
@@ -91,10 +94,11 @@ interpreted: format-check
 	timeout 240 $(OMEGA) run tests/native_aead/build.omg </dev/null
 	timeout 300 $(OMEGA) run tests/secret/build.omg </dev/null
 
-verify-native: native native_aead curve25519 pq hpke secret entropy fuzz long reference interpreted
+verify-native: native native_aead curve25519 p256 pq hpke secret entropy fuzz long reference interpreted
 	timeout 20 build/native/native_vectors </dev/null
 	timeout 20 build/native_aead/native_aead </dev/null
 	timeout 20 build/curve25519/curve25519 </dev/null
+	timeout 20 build/p256/p256 </dev/null
 	timeout 20 build/pq/pq </dev/null
 	timeout 20 build/hpke/hpke </dev/null
 	timeout 20 build/secret/secret_vectors </dev/null
@@ -128,6 +132,8 @@ build-arm64: format-check
 	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/native_aead tests/native_aead/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/curve25519/build.omg </dev/null
 	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/curve25519 tests/curve25519/build.omg </dev/null
+	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/p256/build.omg </dev/null
+	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/p256 tests/p256/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/pq/build.omg </dev/null
 	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/pq tests/pq/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/hpke/build.omg </dev/null
@@ -185,7 +191,7 @@ build-constant-time: format-check
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/arm64/constant_time tools/constant_time/build.omg </dev/null
 	sha256sum build/constant_time/constant_time build/arm64/constant_time/constant_time >build/constant-time-sha256.txt
 
-verify-constant-time: build-constant-time verify-comparison native native_aead curve25519 pq hpke secret build-arm64
+verify-constant-time: build-constant-time verify-comparison native native_aead curve25519 p256 pq hpke secret build-arm64
 	timeout 20 build/constant_time/constant_time </dev/null >build/constant-time-audit.txt
 	cat build/constant-time-audit.txt
 
@@ -198,8 +204,8 @@ build-timing-check: format-check
 verify-timing-check: build-timing-check
 	timeout 120 build/timing_check/timing_check </dev/null
 
-PURE_BINARIES := build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/pq/pq build/hpke/hpke build/secret/secret_vectors build/entropy/entropy build/fuzz/fuzz build/reference/reference build/long/million build/examples/native_mac/native_mac build/faults/faults build/comparison/comparison build/constant_time/constant_time build/timing_check/timing_check \
-                 build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/pq/pq build/arm64/hpke/hpke build/arm64/secret/secret_vectors build/arm64/entropy/entropy build/arm64/fuzz/fuzz build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison build/arm64/constant_time/constant_time build/arm64/timing_check/timing_check
+PURE_BINARIES := build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/p256/p256 build/pq/pq build/hpke/hpke build/secret/secret_vectors build/entropy/entropy build/fuzz/fuzz build/reference/reference build/long/million build/examples/native_mac/native_mac build/faults/faults build/comparison/comparison build/constant_time/constant_time build/timing_check/timing_check \
+                 build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/p256/p256 build/arm64/pq/pq build/arm64/hpke/hpke build/arm64/secret/secret_vectors build/arm64/entropy/entropy build/arm64/fuzz/fuzz build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison build/arm64/constant_time/constant_time build/arm64/timing_check/timing_check
 
 # Compile representative consumers again with all stage validators enabled.
 # Compare the resulting files to the ordinary binaries under test.
@@ -215,6 +221,8 @@ qualify: verify build-arm64 verify-comparison build-comparator verify-constant-t
 	cmp build/native_aead/native_aead build/validated/native_aead/native_aead
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/curve25519 tests/curve25519/build.omg </dev/null
 	cmp build/curve25519/curve25519 build/validated/curve25519/curve25519
+	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/p256 tests/p256/build.omg </dev/null
+	cmp build/p256/p256 build/validated/p256/p256
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/pq tests/pq/build.omg </dev/null
 	cmp build/pq/pq build/validated/pq/pq
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/hpke tests/hpke/build.omg </dev/null
@@ -237,6 +245,8 @@ qualify: verify build-arm64 verify-comparison build-comparator verify-constant-t
 	cmp build/arm64/native_aead/native_aead build/validated/arm64_aead/native_aead
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/validated/arm64_curve25519 tests/curve25519/build.omg </dev/null
 	cmp build/arm64/curve25519/curve25519 build/validated/arm64_curve25519/curve25519
+	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/validated/arm64_p256 tests/p256/build.omg </dev/null
+	cmp build/arm64/p256/p256 build/validated/arm64_p256/p256
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/validated/arm64_pq tests/pq/build.omg </dev/null
 	cmp build/arm64/pq/pq build/validated/arm64_pq/pq
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/validated/arm64_hpke tests/hpke/build.omg </dev/null
@@ -254,5 +264,5 @@ qualify: verify build-arm64 verify-comparison build-comparator verify-constant-t
 	paste -d'|' build/benchmarks/results.csv build/benchmarks/results.csv >build/compare/control.txt
 	timeout 10 build/compare/compare <build/compare/control.txt
 	sha256sum build/benchmarks/measure build/arm64/benchmarks/measure build/compare/compare build/arm64/compare/compare >build/benchmark-sha256.txt
-	sha256sum build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/pq/pq build/hpke/hpke build/secret/secret_vectors build/entropy/entropy build/fuzz/fuzz build/reference/reference build/aead/records build/differential/differential build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/pq/pq build/arm64/hpke/hpke build/arm64/secret/secret_vectors build/arm64/entropy/entropy build/arm64/fuzz/fuzz build/arm64/reference/reference build/arm64/long/million >build/consumer-sha256.txt
+	sha256sum build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/p256/p256 build/pq/pq build/hpke/hpke build/secret/secret_vectors build/entropy/entropy build/fuzz/fuzz build/reference/reference build/aead/records build/differential/differential build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/p256/p256 build/arm64/pq/pq build/arm64/hpke/hpke build/arm64/secret/secret_vectors build/arm64/entropy/entropy build/arm64/fuzz/fuzz build/arm64/reference/reference build/arm64/long/million >build/consumer-sha256.txt
 	cat build/consumer-sha256.txt

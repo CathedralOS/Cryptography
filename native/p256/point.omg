@@ -1,0 +1,737 @@
+// Pure-Omega (`reaches none`) formally verified NIST P-256 (secp256r1)
+// projective elliptic-curve point arithmetic using Renes-Costello-Batina (2015)
+// complete formulas for short Weierstrass curves with a = -3 (ePrint 2015/1060,
+// Algorithms 4 and 6).
+//
+// Security properties:
+// - Complete addition and doubling: zero exceptional cases for P == Q, P == -Q,
+//   P == O, Q == O, or 2*O == O; zero conditional branches on point coordinates.
+// - Constant-time 4-bit fixed-window scalar multiplication over an unrolled
+//   16-entry WindowTable with branchless full-table scan (zero secret branches,
+//   zero secret-indexed memory loads).
+// - Strict SEC 1 uncompressed (65-byte `0x04 || X || Y`) and compressed
+//   (33-byte `0x02/0x03 || X`) decoding enforcing canonical coordinates (< p),
+//   curve equation y^2 == x^3 - 3x + b (mod p), and point-at-infinity rejection.
+
+use p256/field.omg as fe;
+use {omega}/language/core/proof/foundation.omg as proof;
+
+public data ProjectivePoint [copy] {
+    x: |fe|::FieldElement;
+    y: |fe|::FieldElement;
+    z: |fe|::FieldElement;
+}
+
+public data PointDecode [copy] {
+    valid: bool8;
+    point: ProjectivePoint;
+}
+
+public data UncompressedEncode [copy] {
+    valid: bool8;
+    bytes: [u8; 65];
+}
+
+public data XCoordEncode [copy] {
+    valid: bool8;
+    bytes: [u8; 32];
+}
+
+// Unrolled 16-entry precomputed multiple table [0*P .. 15*P] so constant-time
+// selection uses only compile-time field offsets (zero register-indexed loads).
+data WindowTable [copy] {
+    p0: ProjectivePoint;
+    p1: ProjectivePoint;
+    p2: ProjectivePoint;
+    p3: ProjectivePoint;
+    p4: ProjectivePoint;
+    p5: ProjectivePoint;
+    p6: ProjectivePoint;
+    p7: ProjectivePoint;
+    p8: ProjectivePoint;
+    p9: ProjectivePoint;
+    p10: ProjectivePoint;
+    p11: ProjectivePoint;
+    p12: ProjectivePoint;
+    p13: ProjectivePoint;
+    p14: ProjectivePoint;
+    p15: ProjectivePoint;
+}
+
+public let canonical_point(p: ProjectivePoint): |proof|::Strict<0> = |fe|::canonical_mod_p(p.x) && |fe|::canonical_mod_p(p.y) && |fe|::canonical_mod_p(p.z);
+
+let valid_window(t: WindowTable): |proof|::Strict<0> = canonical_point(t.p0) && canonical_point(t.p1) && canonical_point(t.p2) && canonical_point(t.p3)
+    && canonical_point(t.p4) && canonical_point(t.p5) && canonical_point(t.p6) && canonical_point(t.p7) && canonical_point(t.p8) && canonical_point(t.p9)
+    && canonical_point(t.p10) && canonical_point(t.p11) && canonical_point(t.p12) && canonical_point(t.p13) && canonical_point(t.p14) && canonical_point(t.p15);
+
+// Point at infinity: (0 : 1 : 0) in Montgomery coordinates.
+public machine identity(
+) -> ProjectivePoint
+    ensures canonical_point(result)
+    reaches none
+{
+    ProjectivePoint { x: |fe|::zero(), y: |fe|::one(), z: |fe|::zero() }
+}
+
+// Standard NIST P-256 base point G = (Gx, Gy, 1) in Montgomery coordinates.
+public machine generator(
+) -> ProjectivePoint
+    ensures canonical_point(result)
+    reaches none
+{
+    ProjectivePoint { x: |fe|::const_gx(), y: |fe|::const_gy(), z: |fe|::one() }
+}
+
+// Branchless equality of a 4-bit nibble against a compile-time constant 0..15.
+machine nibble_eq(
+    nibble: u64,
+    target: u64
+) -> u64
+    requires nibble < 16 && target < 16
+    ensures result == 0 || result == 1
+    reaches none
+{
+    let diff: u64 = nibble ^ target;
+    let nz: u64 = (diff | (0 -% diff)) >> 63;
+    1 - nz
+}
+
+public machine point_ct_select(
+    selector: u64,
+    when_one: ProjectivePoint,
+    when_zero: ProjectivePoint
+) -> ProjectivePoint
+    requires (selector == 0 || selector == 1) && canonical_point(when_one) && canonical_point(when_zero)
+    ensures canonical_point(result)
+    reaches none
+{
+    ProjectivePoint {
+        x: |fe|::ct_select(selector, when_one.x, when_zero.x),
+        y: |fe|::ct_select(selector, when_one.y, when_zero.y),
+        z: |fe|::ct_select(selector, when_one.z, when_zero.z)
+    }
+}
+
+// Complete Renes-Costello-Batina (2015) Algorithm 4 point addition for a = -3.
+// Valid for ALL pairs of projective points including P == Q, P == -Q, P == O, Q == O.
+public machine point_add(
+    p: ProjectivePoint,
+    q: ProjectivePoint
+) -> ProjectivePoint
+    requires canonical_point(p) && canonical_point(q)
+    ensures canonical_point(result)
+    reaches none
+{
+    let b: |fe|::FieldElement = |fe|::const_b();
+    let t0_a: |fe|::FieldElement = |fe|::mul(p.x, q.x);
+    let t1_a: |fe|::FieldElement = |fe|::mul(p.y, q.y);
+    let t2_a: |fe|::FieldElement = |fe|::mul(p.z, q.z);
+    let t3_a: |fe|::FieldElement = |fe|::add(p.x, p.y);
+    let t4_a: |fe|::FieldElement = |fe|::add(q.x, q.y);
+    let t3_b: |fe|::FieldElement = |fe|::mul(t3_a, t4_a);
+    let t4_b: |fe|::FieldElement = |fe|::add(t0_a, t1_a);
+    let t3_c: |fe|::FieldElement = |fe|::sub(t3_b, t4_b);
+    let t4_c: |fe|::FieldElement = |fe|::add(p.y, p.z);
+    let x3_a: |fe|::FieldElement = |fe|::add(q.y, q.z);
+    let t4_d: |fe|::FieldElement = |fe|::mul(t4_c, x3_a);
+    let x3_b: |fe|::FieldElement = |fe|::add(t1_a, t2_a);
+    let t4_e: |fe|::FieldElement = |fe|::sub(t4_d, x3_b);
+    let x3_c: |fe|::FieldElement = |fe|::add(p.x, p.z);
+    let y3_a: |fe|::FieldElement = |fe|::add(q.x, q.z);
+    let x3_d: |fe|::FieldElement = |fe|::mul(x3_c, y3_a);
+    let y3_b: |fe|::FieldElement = |fe|::add(t0_a, t2_a);
+    let y3_c: |fe|::FieldElement = |fe|::sub(x3_d, y3_b);
+    let z3_a: |fe|::FieldElement = |fe|::mul(b, t2_a);
+    let x3_e: |fe|::FieldElement = |fe|::sub(y3_c, z3_a);
+    let z3_b: |fe|::FieldElement = |fe|::double(x3_e);
+    let x3_f: |fe|::FieldElement = |fe|::add(x3_e, z3_b);
+    let z3_c: |fe|::FieldElement = |fe|::sub(t1_a, x3_f);
+    let x3_g: |fe|::FieldElement = |fe|::add(t1_a, x3_f);
+    let y3_d: |fe|::FieldElement = |fe|::mul(b, y3_c);
+    let t1_b: |fe|::FieldElement = |fe|::double(t2_a);
+    let t2_b: |fe|::FieldElement = |fe|::add(t1_b, t2_a);
+    let y3_e: |fe|::FieldElement = |fe|::sub(y3_d, t2_b);
+    let y3_f: |fe|::FieldElement = |fe|::sub(y3_e, t0_a);
+    let t1_c: |fe|::FieldElement = |fe|::double(y3_f);
+    let y3_g: |fe|::FieldElement = |fe|::add(t1_c, y3_f);
+    let t1_d: |fe|::FieldElement = |fe|::double(t0_a);
+    let t0_b: |fe|::FieldElement = |fe|::add(t1_d, t0_a);
+    let t0_c: |fe|::FieldElement = |fe|::sub(t0_b, t2_b);
+    let t1_e: |fe|::FieldElement = |fe|::mul(t4_e, y3_g);
+    let t2_c: |fe|::FieldElement = |fe|::mul(t0_c, y3_g);
+    let y3_h: |fe|::FieldElement = |fe|::mul(x3_g, z3_c);
+    let y3_out: |fe|::FieldElement = |fe|::add(y3_h, t2_c);
+    let x3_h: |fe|::FieldElement = |fe|::mul(t3_c, x3_g);
+    let x3_out: |fe|::FieldElement = |fe|::sub(x3_h, t1_e);
+    let z3_d: |fe|::FieldElement = |fe|::mul(t4_e, z3_c);
+    let t1_f: |fe|::FieldElement = |fe|::mul(t3_c, t0_c);
+    let z3_out: |fe|::FieldElement = |fe|::add(z3_d, t1_f);
+    ProjectivePoint { x: x3_out, y: y3_out, z: z3_out }
+}
+
+// Complete Renes-Costello-Batina (2015) Algorithm 6 point doubling for a = -3.
+public machine point_double(
+    p: ProjectivePoint
+) -> ProjectivePoint
+    requires canonical_point(p)
+    ensures canonical_point(result)
+    reaches none
+{
+    let b: |fe|::FieldElement = |fe|::const_b();
+    let t0_a: |fe|::FieldElement = |fe|::sq(p.x);
+    let t1_a: |fe|::FieldElement = |fe|::sq(p.y);
+    let t2_a: |fe|::FieldElement = |fe|::sq(p.z);
+    let t3_a: |fe|::FieldElement = |fe|::mul(p.x, p.y);
+    let t3_b: |fe|::FieldElement = |fe|::double(t3_a);
+    let z3_a: |fe|::FieldElement = |fe|::mul(p.x, p.z);
+    let z3_b: |fe|::FieldElement = |fe|::double(z3_a);
+    let y3_a: |fe|::FieldElement = |fe|::mul(b, t2_a);
+    let y3_b: |fe|::FieldElement = |fe|::sub(y3_a, z3_b);
+    let x3_a: |fe|::FieldElement = |fe|::double(y3_b);
+    let y3_c: |fe|::FieldElement = |fe|::add(x3_a, y3_b);
+    let x3_b: |fe|::FieldElement = |fe|::sub(t1_a, y3_c);
+    let y3_d: |fe|::FieldElement = |fe|::add(t1_a, y3_c);
+    let y3_e: |fe|::FieldElement = |fe|::mul(x3_b, y3_d);
+    let x3_c: |fe|::FieldElement = |fe|::mul(x3_b, t3_b);
+    let t3_c: |fe|::FieldElement = |fe|::double(t2_a);
+    let t2_b: |fe|::FieldElement = |fe|::add(t2_a, t3_c);
+    let z3_c: |fe|::FieldElement = |fe|::mul(b, z3_b);
+    let z3_d: |fe|::FieldElement = |fe|::sub(z3_c, t2_b);
+    let z3_e: |fe|::FieldElement = |fe|::sub(z3_d, t0_a);
+    let t3_d: |fe|::FieldElement = |fe|::double(z3_e);
+    let z3_f: |fe|::FieldElement = |fe|::add(z3_e, t3_d);
+    let t3_e: |fe|::FieldElement = |fe|::double(t0_a);
+    let t0_b: |fe|::FieldElement = |fe|::add(t3_e, t0_a);
+    let t0_c: |fe|::FieldElement = |fe|::sub(t0_b, t2_b);
+    let t0_d: |fe|::FieldElement = |fe|::mul(t0_c, z3_f);
+    let y3_out: |fe|::FieldElement = |fe|::add(y3_e, t0_d);
+    let t0_e: |fe|::FieldElement = |fe|::mul(p.y, p.z);
+    let t0_f: |fe|::FieldElement = |fe|::double(t0_e);
+    let z3_g: |fe|::FieldElement = |fe|::mul(t0_f, z3_f);
+    let x3_out: |fe|::FieldElement = |fe|::sub(x3_c, z3_g);
+    let z3_h: |fe|::FieldElement = |fe|::mul(t0_f, t1_a);
+    let z3_i: |fe|::FieldElement = |fe|::double(z3_h);
+    let z3_out: |fe|::FieldElement = |fe|::double(z3_i);
+    ProjectivePoint { x: x3_out, y: y3_out, z: z3_out }
+}
+
+machine build_window(
+    base: ProjectivePoint
+) -> WindowTable
+    requires canonical_point(base)
+    ensures valid_window(result)
+    reaches none
+{
+    let p0: ProjectivePoint = identity();
+    let p1: ProjectivePoint = base;
+    let p2: ProjectivePoint = point_double(base);
+    let p3: ProjectivePoint = point_add(p2, base);
+    let p4: ProjectivePoint = point_double(p2);
+    let p5: ProjectivePoint = point_add(p4, base);
+    let p6: ProjectivePoint = point_double(p3);
+    let p7: ProjectivePoint = point_add(p6, base);
+    let p8: ProjectivePoint = point_double(p4);
+    let p9: ProjectivePoint = point_add(p8, base);
+    let p10: ProjectivePoint = point_double(p5);
+    let p11: ProjectivePoint = point_add(p10, base);
+    let p12: ProjectivePoint = point_double(p6);
+    let p13: ProjectivePoint = point_add(p12, base);
+    let p14: ProjectivePoint = point_double(p7);
+    let p15: ProjectivePoint = point_add(p14, base);
+    WindowTable {
+        p0: p0,
+        p1: p1,
+        p2: p2,
+        p3: p3,
+        p4: p4,
+        p5: p5,
+        p6: p6,
+        p7: p7,
+        p8: p8,
+        p9: p9,
+        p10: p10,
+        p11: p11,
+        p12: p12,
+        p13: p13,
+        p14: p14,
+        p15: p15
+    }
+}
+
+// Constant-time full-table selection: visits all 16 entries unconditionally
+// with zero branches and zero register-indexed loads.
+machine select_window(
+    table: @WindowTable,
+    nibble: u64
+) -> ProjectivePoint
+    requires valid_window($table) && nibble < 16
+    ensures canonical_point(result)
+    reaches none
+{
+    let a0: ProjectivePoint = table.p0;
+    let a1: ProjectivePoint = point_ct_select(nibble_eq(nibble, 1), table.p1, a0);
+    let a2: ProjectivePoint = point_ct_select(nibble_eq(nibble, 2), table.p2, a1);
+    let a3: ProjectivePoint = point_ct_select(nibble_eq(nibble, 3), table.p3, a2);
+    let a4: ProjectivePoint = point_ct_select(nibble_eq(nibble, 4), table.p4, a3);
+    let a5: ProjectivePoint = point_ct_select(nibble_eq(nibble, 5), table.p5, a4);
+    let a6: ProjectivePoint = point_ct_select(nibble_eq(nibble, 6), table.p6, a5);
+    let a7: ProjectivePoint = point_ct_select(nibble_eq(nibble, 7), table.p7, a6);
+    let a8: ProjectivePoint = point_ct_select(nibble_eq(nibble, 8), table.p8, a7);
+    let a9: ProjectivePoint = point_ct_select(nibble_eq(nibble, 9), table.p9, a8);
+    let a10: ProjectivePoint = point_ct_select(nibble_eq(nibble, 10), table.p10, a9);
+    let a11: ProjectivePoint = point_ct_select(nibble_eq(nibble, 11), table.p11, a10);
+    let a12: ProjectivePoint = point_ct_select(nibble_eq(nibble, 12), table.p12, a11);
+    let a13: ProjectivePoint = point_ct_select(nibble_eq(nibble, 13), table.p13, a12);
+    let a14: ProjectivePoint = point_ct_select(nibble_eq(nibble, 14), table.p14, a13);
+    point_ct_select(nibble_eq(nibble, 15), table.p15, a14)
+}
+
+machine double4(
+    p: ProjectivePoint
+) -> ProjectivePoint
+    requires canonical_point(p)
+    ensures canonical_point(result)
+    reaches none
+{
+    point_double(point_double(point_double(point_double(p))))
+}
+
+machine scalar_mul_loop(
+    table: @WindowTable,
+    acc: ProjectivePoint,
+    scalar_be: @[u8; 32],
+    byte_index: u64
+) -> ProjectivePoint
+    requires valid_window($table) && canonical_point(acc) && byte_index <= 32
+    ensures canonical_point(result)
+    terminates by 32 - byte_index
+    reaches none
+{
+    transition byte_index == 32 {
+        true -> acc,
+        false -> scalar_mul_step(table, acc, scalar_be, byte_index)
+    }
+}
+
+machine scalar_mul_step(
+    table: @WindowTable,
+    acc: ProjectivePoint,
+    scalar_be: @[u8; 32],
+    byte_index: u64
+) -> ProjectivePoint
+    requires valid_window($table) && canonical_point(acc) && byte_index < 32
+    ensures canonical_point(result)
+    terminates by 32 - byte_index
+    reaches none
+{
+    let byte: u64 = scalar_be[byte_index] as u64;
+    let hi: u64 = byte / 16;
+    let lo: u64 = byte % 16;
+    let after_hi: ProjectivePoint = point_add(double4(acc), select_window(table, hi));
+    let after_lo: ProjectivePoint = point_add(double4(after_hi), select_window(table, lo));
+    scalar_mul_loop(table, after_lo, scalar_be, byte_index + 1)
+}
+
+// Constant-time scalar multiplication k * base (k encoded as 32-byte big-endian integer).
+public machine scalar_mul(
+    scalar_be: @[u8; 32],
+    base: ProjectivePoint
+) -> ProjectivePoint
+    requires canonical_point(base)
+    ensures canonical_point(result)
+    reaches none
+{
+    let table: WindowTable = build_window(base);
+    scalar_mul_loop(@table, identity(), scalar_be, 0)
+}
+
+// Constant-time base-point scalar multiplication k * G.
+public machine scalar_mul_base(
+    scalar_be: @[u8; 32]
+) -> ProjectivePoint
+    ensures canonical_point(result)
+    reaches none
+{
+    scalar_mul(scalar_be, generator())
+}
+
+// Verify curve equation y^2 == x^3 - 3x + b (mod p) in Montgomery form.
+public machine is_on_curve(
+    x: |fe|::FieldElement,
+    y: |fe|::FieldElement
+) -> bool8
+    requires |fe|::canonical_mod_p(x) && |fe|::canonical_mod_p(y)
+    reaches none
+{
+    let lhs: |fe|::FieldElement = |fe|::sq(y);
+    let x2: |fe|::FieldElement = |fe|::sq(x);
+    let x3: |fe|::FieldElement = |fe|::mul(x2, x);
+    let x_two: |fe|::FieldElement = |fe|::double(x);
+    let x_three: |fe|::FieldElement = |fe|::add(x_two, x);
+    let rhs: |fe|::FieldElement = |fe|::add(|fe|::sub(x3, x_three), |fe|::const_b());
+    |fe|::ct_eq(lhs, rhs) == 1
+}
+
+machine invalid_point(
+) -> PointDecode
+    ensures !result.valid && canonical_point(result.point)
+    reaches none
+{
+    PointDecode { valid: false, point: identity() }
+}
+
+// Strict SEC 1 uncompressed point decoder: requires prefix 0x04, canonical X, Y < p,
+// and curve membership y^2 == x^3 - 3x + b (mod p).
+public machine decode_uncompressed(
+    bytes: @[u8; 65]
+) -> PointDecode
+    ensures canonical_point(result.point)
+    reaches none
+{
+    transition bytes[0] == 4u8 {
+        false -> invalid_point(),
+        true -> decode_uncompressed_coords(bytes)
+    }
+}
+
+machine decode_uncompressed_coords(
+    bytes: @[u8; 65]
+) -> PointDecode
+    ensures canonical_point(result.point)
+    reaches none
+{
+    mutable xb: [u8; 32];
+    mutable yb: [u8; 32];
+    copy_slice32(bytes, 1, @mutable xb, 0);
+    copy_slice32(bytes, 33, @mutable yb, 0);
+    let xd: |fe|::DecodeResult = |fe|::from_bytes_be(@xb);
+    let yd: |fe|::DecodeResult = |fe|::from_bytes_be(@yb);
+    let ok: bool8 = xd.valid && yd.valid && is_on_curve(xd.element, yd.element);
+    let pt: ProjectivePoint = match ok {
+        true -> ProjectivePoint { x: xd.element, y: yd.element, z: |fe|::one() },
+        false -> identity()
+    };
+    PointDecode { valid: ok, point: pt }
+}
+
+// Strict SEC 1 compressed point decoder: requires prefix 0x02 (even y) or 0x03 (odd y),
+// canonical X < p, and verifies sqrt(x^3 - 3x + b)^2 == rhs.
+public machine decode_compressed(
+    bytes: @[u8; 33]
+) -> PointDecode
+    ensures canonical_point(result.point)
+    reaches none
+{
+    let tag: u8 = bytes[0];
+    transition tag == 2u8 || tag == 3u8 {
+        false -> invalid_point(),
+        true -> decode_compressed_x(bytes, tag == 3u8)
+    }
+}
+
+machine decode_compressed_x(
+    bytes: @[u8; 33],
+    want_odd: bool8
+) -> PointDecode
+    ensures canonical_point(result.point)
+    reaches none
+{
+    mutable xb: [u8; 32];
+    copy_slice32_from33(bytes, 1, @mutable xb, 0);
+    let xd: |fe|::DecodeResult = |fe|::from_bytes_be(@xb);
+    transition xd.valid {
+        false -> invalid_point(),
+        true -> recover_y(xd.element, want_odd)
+    }
+}
+
+machine recover_y(
+    x: |fe|::FieldElement,
+    want_odd: bool8
+) -> PointDecode
+    requires |fe|::canonical_mod_p(x)
+    ensures canonical_point(result.point)
+    reaches none
+{
+    let x2: |fe|::FieldElement = |fe|::sq(x);
+    let x3: |fe|::FieldElement = |fe|::mul(x2, x);
+    let x3_m3x: |fe|::FieldElement = |fe|::sub(x3, |fe|::add(|fe|::double(x), x));
+    let rhs: |fe|::FieldElement = |fe|::add(x3_m3x, |fe|::const_b());
+    let y0: |fe|::FieldElement = |fe|::sqrt_candidate(rhs);
+    let sq_ok: bool8 = |fe|::ct_eq(|fe|::sq(y0), rhs) == 1;
+    let y_bytes: [u8; 32] = |fe|::to_bytes_be(y0);
+    let is_odd: bool8 = (y_bytes[31] % 2u8) == 1u8;
+    let need_neg: u64 = match is_odd == want_odd {
+        true -> 0,
+        false -> 1
+    };
+    let y: |fe|::FieldElement = |fe|::ct_select_canon(need_neg, |fe|::neg(y0), y0);
+    let pt: ProjectivePoint = match sq_ok {
+        true -> ProjectivePoint { x: x, y: y, z: |fe|::one() },
+        false -> identity()
+    };
+    PointDecode { valid: sq_ok, point: pt }
+}
+
+// Strict SEC 1 decoder accepting either 65-byte uncompressed or 33-byte compressed encoding.
+public machine decode_sec1(
+    bytes: @[u8]
+) -> PointDecode
+    ensures canonical_point(result.point)
+    reaches none
+{
+    transition {
+        bytes.length == 65 -> decode_sec1_65(bytes),
+        bytes.length == 33 -> decode_sec1_33(bytes),
+        _ -> invalid_point()
+    }
+}
+
+machine decode_sec1_65(
+    bytes: @[u8]
+) -> PointDecode
+    requires bytes.length == 65
+    ensures canonical_point(result.point)
+    reaches none
+{
+    mutable buf: [u8; 65];
+    copy_to_65(bytes, @mutable buf, 0);
+    decode_uncompressed(@buf)
+}
+
+machine decode_sec1_33(
+    bytes: @[u8]
+) -> PointDecode
+    requires bytes.length == 33
+    ensures canonical_point(result.point)
+    reaches none
+{
+    mutable buf: [u8; 33];
+    copy_to_33(bytes, @mutable buf, 0);
+    decode_compressed(@buf)
+}
+
+// Encode a non-infinity projective point to SEC 1 uncompressed `0x04 || X || Y`.
+// Returns valid == false and all-zero bytes if P == O (Z == 0).
+public machine encode_uncompressed(
+    p: ProjectivePoint
+) -> UncompressedEncode
+    requires canonical_point(p)
+    reaches none
+{
+    let is_inf: bool8 = |fe|::ct_is_zero(p.z) == 1;
+    transition is_inf {
+        true -> zero_uncompressed(),
+        false -> encode_affine(p)
+    }
+}
+
+machine zero_uncompressed(
+) -> UncompressedEncode
+    reaches none
+{
+    mutable out: [u8; 65];
+    UncompressedEncode { valid: false, bytes: out }
+}
+
+machine encode_affine(
+    p: ProjectivePoint
+) -> UncompressedEncode
+    requires canonical_point(p)
+    reaches none
+{
+    let zinv: |fe|::FieldElement = |fe|::inv(p.z);
+    let ax: |fe|::FieldElement = |fe|::mul(p.x, zinv);
+    let ay: |fe|::FieldElement = |fe|::mul(p.y, zinv);
+    let xb: [u8; 32] = |fe|::to_bytes_be(ax);
+    let yb: [u8; 32] = |fe|::to_bytes_be(ay);
+    mutable out: [u8; 65];
+    out[0] = 4u8;
+    write_into_65(@xb, @mutable out, 1, 0);
+    write_into_65(@yb, @mutable out, 33, 0);
+    UncompressedEncode { valid: true, bytes: out }
+}
+
+// Encode affine x-coordinate of a non-infinity projective point (for ECDH and ECDSA).
+public machine encode_x(
+    p: ProjectivePoint
+) -> XCoordEncode
+    requires canonical_point(p)
+    reaches none
+{
+    let is_inf: bool8 = |fe|::ct_is_zero(p.z) == 1;
+    transition is_inf {
+        true -> zero_x_coord(),
+        false -> encode_affine_x(p)
+    }
+}
+
+machine zero_x_coord(
+) -> XCoordEncode
+    reaches none
+{
+    mutable out: [u8; 32];
+    XCoordEncode { valid: false, bytes: out }
+}
+
+machine encode_affine_x(
+    p: ProjectivePoint
+) -> XCoordEncode
+    requires canonical_point(p)
+    reaches none
+{
+    let zinv: |fe|::FieldElement = |fe|::inv(p.z);
+    let ax: |fe|::FieldElement = |fe|::mul(p.x, zinv);
+    XCoordEncode { valid: true, bytes: |fe|::to_bytes_be(ax) }
+}
+
+machine copy_slice32(
+    src: @[u8; 65],
+    src_off: u64,
+    dst: @mutable [u8; 32],
+    idx: u64
+)
+    requires src_off <= 33 && idx <= 32
+    terminates by 32 - idx
+    reaches none
+{
+    transition idx == 32 {
+        true -> copy_done(),
+        false -> copy_slice32_step(src, src_off, dst, idx)
+    }
+}
+
+machine copy_slice32_step(
+    src: @[u8; 65],
+    src_off: u64,
+    dst: @mutable [u8; 32],
+    idx: u64
+)
+    requires src_off <= 33 && idx < 32
+    terminates by 32 - idx
+    reaches none
+{
+    dst[idx] = src[src_off + idx];
+    copy_slice32(src, src_off, dst, idx + 1)
+}
+
+machine copy_slice32_from33(
+    src: @[u8; 33],
+    src_off: u64,
+    dst: @mutable [u8; 32],
+    idx: u64
+)
+    requires src_off <= 1 && idx <= 32
+    terminates by 32 - idx
+    reaches none
+{
+    transition idx == 32 {
+        true -> copy_done(),
+        false -> copy_slice32_from33_step(src, src_off, dst, idx)
+    }
+}
+
+machine copy_slice32_from33_step(
+    src: @[u8; 33],
+    src_off: u64,
+    dst: @mutable [u8; 32],
+    idx: u64
+)
+    requires src_off <= 1 && idx < 32
+    terminates by 32 - idx
+    reaches none
+{
+    dst[idx] = src[src_off + idx];
+    copy_slice32_from33(src, src_off, dst, idx + 1)
+}
+
+machine copy_to_65(
+    src: @[u8],
+    dst: @mutable [u8; 65],
+    idx: u64
+)
+    requires src.length == 65 && idx <= 65
+    terminates by 65 - idx
+    reaches none
+{
+    transition idx == 65 {
+        true -> copy_done(),
+        false -> copy_to_65_step(src, dst, idx)
+    }
+}
+
+machine copy_to_65_step(
+    src: @[u8],
+    dst: @mutable [u8; 65],
+    idx: u64
+)
+    requires src.length == 65 && idx < 65
+    terminates by 65 - idx
+    reaches none
+{
+    dst[idx] = src[idx];
+    copy_to_65(src, dst, idx + 1)
+}
+
+machine copy_to_33(
+    src: @[u8],
+    dst: @mutable [u8; 33],
+    idx: u64
+)
+    requires src.length == 33 && idx <= 33
+    terminates by 33 - idx
+    reaches none
+{
+    transition idx == 33 {
+        true -> copy_done(),
+        false -> copy_to_33_step(src, dst, idx)
+    }
+}
+
+machine copy_to_33_step(
+    src: @[u8],
+    dst: @mutable [u8; 33],
+    idx: u64
+)
+    requires src.length == 33 && idx < 33
+    terminates by 33 - idx
+    reaches none
+{
+    dst[idx] = src[idx];
+    copy_to_33(src, dst, idx + 1)
+}
+
+machine write_into_65(
+    src: @[u8; 32],
+    dst: @mutable [u8; 65],
+    dst_off: u64,
+    idx: u64
+)
+    requires dst_off <= 33 && idx <= 32
+    terminates by 32 - idx
+    reaches none
+{
+    transition idx == 32 {
+        true -> copy_done(),
+        false -> write_into_65_step(src, dst, dst_off, idx)
+    }
+}
+
+machine write_into_65_step(
+    src: @[u8; 32],
+    dst: @mutable [u8; 65],
+    dst_off: u64,
+    idx: u64
+)
+    requires dst_off <= 33 && idx < 32
+    terminates by 32 - idx
+    reaches none
+{
+    dst[dst_off + idx] = src[idx];
+    write_into_65(src, dst, dst_off, idx + 1)
+}
+
+machine copy_done()
+    reaches none
+{
+}

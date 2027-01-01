@@ -1,0 +1,10 @@
+use {crypto_native}/p256/ecdsa.omg;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 32];
+    storage[31] = 1u8;
+    let key: |ecdsa|::SigningKey<'_> = |ecdsa|::SigningKey { secret: @mutable storage };
+    |ecdsa|::close(move key);
+}

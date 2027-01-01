@@ -1,0 +1,10 @@
+use {crypto_native}/p256/ecdh.omg;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 32];
+    storage[31] = 1u8;
+    let key: |ecdh|::SecretKey<'_> = |ecdh|::SecretKey { secret: @mutable storage };
+    |ecdh|::close(move key);
+}
