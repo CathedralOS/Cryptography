@@ -190,8 +190,9 @@ public machine open_witnessed<'s>(
     map_status(status)
 }
 
-// Opt-in secret open returning `Secret<bool8>` with branchless `Secret<u8>`
-// plaintext masking on authentication failure (zero secret branches).
+// End-to-end secret-typed XChaCha20-Poly1305 open (`reaches none`): derives
+// the 32-byte subkey via `chacha20::hchacha20_secret`, then runs Poly1305 MAC,
+// ChaCha20 keystream, tag comparison, and plaintext masking strictly in `Secret<T>`.
 public machine open_secret<'s>(
     key: @Key<'s>,
     nonce: @Nonce,
@@ -204,12 +205,45 @@ public machine open_secret<'s>(
     reaches none
 {
     let prefix: [u8; 16] = nonce_prefix16(nonce);
-    mutable subkey: [u8; 32] = |chacha20|::hchacha20(key.bytes, @prefix);
-    let sub_key: |inner|::Key<'_> = |inner|::Key { bytes: @subkey };
+    let key_sec: [|secret|::Secret<u8>; 32] = [
+        key.bytes[0] as |secret|::Secret<u8>,
+        key.bytes[1] as |secret|::Secret<u8>,
+        key.bytes[2] as |secret|::Secret<u8>,
+        key.bytes[3] as |secret|::Secret<u8>,
+        key.bytes[4] as |secret|::Secret<u8>,
+        key.bytes[5] as |secret|::Secret<u8>,
+        key.bytes[6] as |secret|::Secret<u8>,
+        key.bytes[7] as |secret|::Secret<u8>,
+        key.bytes[8] as |secret|::Secret<u8>,
+        key.bytes[9] as |secret|::Secret<u8>,
+        key.bytes[10] as |secret|::Secret<u8>,
+        key.bytes[11] as |secret|::Secret<u8>,
+        key.bytes[12] as |secret|::Secret<u8>,
+        key.bytes[13] as |secret|::Secret<u8>,
+        key.bytes[14] as |secret|::Secret<u8>,
+        key.bytes[15] as |secret|::Secret<u8>,
+        key.bytes[16] as |secret|::Secret<u8>,
+        key.bytes[17] as |secret|::Secret<u8>,
+        key.bytes[18] as |secret|::Secret<u8>,
+        key.bytes[19] as |secret|::Secret<u8>,
+        key.bytes[20] as |secret|::Secret<u8>,
+        key.bytes[21] as |secret|::Secret<u8>,
+        key.bytes[22] as |secret|::Secret<u8>,
+        key.bytes[23] as |secret|::Secret<u8>,
+        key.bytes[24] as |secret|::Secret<u8>,
+        key.bytes[25] as |secret|::Secret<u8>,
+        key.bytes[26] as |secret|::Secret<u8>,
+        key.bytes[27] as |secret|::Secret<u8>,
+        key.bytes[28] as |secret|::Secret<u8>,
+        key.bytes[29] as |secret|::Secret<u8>,
+        key.bytes[30] as |secret|::Secret<u8>,
+        key.bytes[31] as |secret|::Secret<u8>
+    ];
+    mutable subkey: [|secret|::Secret<u8>; 32] = |chacha20|::hchacha20_secret(@key_sec, @prefix);
     let sub_nonce: |inner|::Nonce = inner_nonce12(nonce);
     let inner_tag: |inner|::Tag = |inner|::Tag { bytes: tag.bytes };
-    let ok: |secret|::Secret<bool8> = |inner|::open_secret(@sub_key, @sub_nonce, aad, ciphertext, @inner_tag, plaintext);
-    |wipe|::wipe(@mutable subkey[..]);
+    let ok: |secret|::Secret<bool8> = |inner|::open_secret_key(@subkey, @sub_nonce, aad, ciphertext, @inner_tag, plaintext);
+    |wipe|::wipe_secret(@mutable subkey[..]);
     ok
 }
 

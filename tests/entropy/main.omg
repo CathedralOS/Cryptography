@@ -14,6 +14,8 @@ use {crypto_native}/hpke/hpke.omg;
 use {crypto_native}/pq/ml_dsa65.omg;
 use {crypto_native}/pq/ml_kem768.omg;
 use {crypto_native}/pq/x25519_mlkem768.omg as hybrid_kem;
+use {crypto_native}/wipe.omg;
+use {omega}/language/core/secret.omg;
 use {system}/random/random.omg;
 
 public machine main()
@@ -31,6 +33,7 @@ public machine main()
     blocks? check_x25519_mlkem768_roundtrip();
     blocks? check_hpke_base_roundtrip();
     blocks? check_xchacha20_random_nonce();
+    blocks? check_secret_aead_key_generation();
 }
 
 machine require_true(
@@ -506,4 +509,20 @@ machine check_xchacha20_random_nonce()
     require_true(!slices_equal(@buf[..], @orig[..], 0));
     require_true(|xchacha|::open_in_place(@key, @n1, "aad", @mutable buf[..], @tag) in |xchacha|::Status::Success);
     require_true(slices_equal(@buf[..], @orig[..], 0));
+}
+
+machine check_secret_aead_key_generation()
+    blocks?
+    crashes? Trap
+    reaches |random|::Random
+{
+    mutable secret_key: [|secret|::Secret<u8>; 32];
+    require_true(blocks? |keygen|::generate_aead_key_secret(@mutable secret_key));
+    let basepoint: [u8; 32] = [
+        9u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8
+    ];
+    mutable derived: [|secret|::Secret<u8>; 32] = |x25519|::scalarmult_secret(@secret_key, @basepoint);
+    |wipe|::wipe_secret(@mutable secret_key[..]);
+    |wipe|::wipe_secret(@mutable derived[..]);
 }

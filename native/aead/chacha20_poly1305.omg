@@ -489,17 +489,139 @@ public machine open_secret<'s>(
     ) -> |secret|::Secret<bool8>
         requires ciphertext.length in |chacha20|::EncryptLength && plaintext.length == ciphertext.length
     {
-        mutable otk: [u8; 32] = poly1305_key_gen(key.bytes, @nonce.bytes);
-        let expected: [u8; 16] = |poly1305|::aead_tag(@otk, aad, ciphertext);
-        |wipe|::wipe(@mutable otk[..]);
-        let ok: |secret|::Secret<bool8> = equal16_secret(@expected, @tag.bytes);
-        decrypt_secret_blocks(key.bytes, 1u32, @nonce.bytes, ok, ciphertext, plaintext, 0u64);
+        mutable skey: [|secret|::Secret<u8>; 32] = classify_key32(key.bytes);
+        let ok: |secret|::Secret<bool8> = open_secret_key_valid(@skey, nonce, aad, ciphertext, tag, plaintext);
+        |wipe|::wipe_secret(@mutable skey[..]);
         ok
     }
 }
 
+machine classify_key32(
+    key: @[u8; 32]
+) -> [|secret|::Secret<u8>; 32]
+    reaches none
+{
+    [
+        key[0] as |secret|::Secret<u8>,
+        key[1] as |secret|::Secret<u8>,
+        key[2] as |secret|::Secret<u8>,
+        key[3] as |secret|::Secret<u8>,
+        key[4] as |secret|::Secret<u8>,
+        key[5] as |secret|::Secret<u8>,
+        key[6] as |secret|::Secret<u8>,
+        key[7] as |secret|::Secret<u8>,
+        key[8] as |secret|::Secret<u8>,
+        key[9] as |secret|::Secret<u8>,
+        key[10] as |secret|::Secret<u8>,
+        key[11] as |secret|::Secret<u8>,
+        key[12] as |secret|::Secret<u8>,
+        key[13] as |secret|::Secret<u8>,
+        key[14] as |secret|::Secret<u8>,
+        key[15] as |secret|::Secret<u8>,
+        key[16] as |secret|::Secret<u8>,
+        key[17] as |secret|::Secret<u8>,
+        key[18] as |secret|::Secret<u8>,
+        key[19] as |secret|::Secret<u8>,
+        key[20] as |secret|::Secret<u8>,
+        key[21] as |secret|::Secret<u8>,
+        key[22] as |secret|::Secret<u8>,
+        key[23] as |secret|::Secret<u8>,
+        key[24] as |secret|::Secret<u8>,
+        key[25] as |secret|::Secret<u8>,
+        key[26] as |secret|::Secret<u8>,
+        key[27] as |secret|::Secret<u8>,
+        key[28] as |secret|::Secret<u8>,
+        key[29] as |secret|::Secret<u8>,
+        key[30] as |secret|::Secret<u8>,
+        key[31] as |secret|::Secret<u8>
+    ]
+}
+
+// End-to-end `Secret<u8>` key open (`reaches none`): derives Poly1305 OTK via
+// `chacha20::block_secret`, authenticates via `poly1305::aead_tag_secret`,
+// compares tags in `Secret<bool8>`, and decrypts via `chacha20::block_secret`.
+public machine open_secret_key(
+    key: @[|secret|::Secret<u8>; 32],
+    nonce: @Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [|secret|::Secret<u8>]
+) -> |secret|::Secret<bool8>
+    requires ciphertext.length in |chacha20|::EncryptLength
+    reaches none
+{
+    transition plaintext.length != ciphertext.length {
+        true -> reject_secret_key_length(plaintext),
+        false -> open_secret_key_valid(key, nonce, aad, ciphertext, tag, plaintext)
+    }
+
+    machine reject_secret_key_length(
+        plaintext: @mutable [|secret|::Secret<u8>]
+    ) -> |secret|::Secret<bool8> {
+        |wipe|::wipe_secret(plaintext);
+        false as |secret|::Secret<bool8>
+    }
+}
+
+machine open_secret_key_valid(
+    key: @[|secret|::Secret<u8>; 32],
+    nonce: @Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [|secret|::Secret<u8>]
+) -> |secret|::Secret<bool8>
+    requires ciphertext.length in |chacha20|::EncryptLength && plaintext.length == ciphertext.length
+    reaches none
+{
+    mutable block0: [|secret|::Secret<u8>; 64] = |chacha20|::block_secret(key, 0u32, @nonce.bytes);
+    mutable otk: [|secret|::Secret<u8>; 32] = [
+        block0[0],
+        block0[1],
+        block0[2],
+        block0[3],
+        block0[4],
+        block0[5],
+        block0[6],
+        block0[7],
+        block0[8],
+        block0[9],
+        block0[10],
+        block0[11],
+        block0[12],
+        block0[13],
+        block0[14],
+        block0[15],
+        block0[16],
+        block0[17],
+        block0[18],
+        block0[19],
+        block0[20],
+        block0[21],
+        block0[22],
+        block0[23],
+        block0[24],
+        block0[25],
+        block0[26],
+        block0[27],
+        block0[28],
+        block0[29],
+        block0[30],
+        block0[31]
+    ];
+    |wipe|::wipe_secret(@mutable block0[..]);
+    mutable expected: [|secret|::Secret<u8>; 16] = |poly1305|::aead_tag_secret(@otk, aad, ciphertext);
+    |wipe|::wipe_secret(@mutable otk[..]);
+    let tag_sec: @[|secret|::Secret<u8>] = (@tag.bytes[..]) as @[|secret|::Secret<u8>];
+    let ok: |secret|::Secret<bool8> = |ct_secret|::equal_bytes::<|secret|::Secrecy::Secret>(@expected[..], tag_sec);
+    |wipe|::wipe_secret(@mutable expected[..]);
+    decrypt_secret_blocks(key, 1u32, @nonce.bytes, ok, ciphertext, plaintext, 0u64);
+    ok
+}
+
 machine decrypt_secret_blocks(
-    key: @[u8; 32],
+    key: @[|secret|::Secret<u8>; 32],
     counter: u32,
     nonce: @[u8; 12],
     ok: |secret|::Secret<bool8>,
@@ -519,7 +641,7 @@ machine decrypt_secret_blocks(
     }
 
     machine step_block(
-        key: @[u8; 32],
+        key: @[|secret|::Secret<u8>; 32],
         counter: u32,
         nonce: @[u8; 12],
         ok: |secret|::Secret<bool8>,
@@ -532,14 +654,14 @@ machine decrypt_secret_blocks(
         requires embed(counter) * 64 + embed(ciphertext.length - offset) <= 274877906944
         terminates by ciphertext.length - offset
     {
-        mutable keystream: [u8; 64] = |chacha20_simd|::block_simd(key, counter, nonce);
+        mutable keystream: [|secret|::Secret<u8>; 64] = |chacha20|::block_secret(key, counter, nonce);
         let remaining: u64 = ciphertext.length - offset;
         let chunk: u64 = match remaining > 64u64 {
             true -> 64u64,
             false -> remaining
         };
         xor_select_secret_chunk(@keystream, ok, @ciphertext[offset..offset + chunk], @mutable plaintext[offset..offset + chunk], 0u64);
-        |wipe|::wipe(@mutable keystream[..]);
+        |wipe|::wipe_secret(@mutable keystream[..]);
         transition counter < 4294967295u32 && remaining > 64u64 {
             false -> {},
             true -> decrypt_secret_blocks(key, counter + 1u32, nonce, ok, ciphertext, plaintext, offset + 64u64)
@@ -548,7 +670,7 @@ machine decrypt_secret_blocks(
 }
 
 machine xor_select_secret_chunk(
-    keystream: @[u8; 64],
+    keystream: @[|secret|::Secret<u8>; 64],
     ok: |secret|::Secret<bool8>,
     ct_chunk: @[u8],
     pt_chunk: @mutable [|secret|::Secret<u8>],
@@ -564,7 +686,7 @@ machine xor_select_secret_chunk(
     }
 
     machine step_byte(
-        keystream: @[u8; 64],
+        keystream: @[|secret|::Secret<u8>; 64],
         ok: |secret|::Secret<bool8>,
         ct_chunk: @[u8],
         pt_chunk: @mutable [|secret|::Secret<u8>],
@@ -573,7 +695,7 @@ machine xor_select_secret_chunk(
         requires ct_chunk.length <= 64u64 && pt_chunk.length == ct_chunk.length && index < ct_chunk.length
         terminates by ct_chunk.length - index
     {
-        let dec: |secret|::Secret<u8> = (ct_chunk[index] ^ keystream[index]) as |secret|::Secret<u8>;
+        let dec: |secret|::Secret<u8> = (ct_chunk[index] as |secret|::Secret<u8>) ^ keystream[index];
         pt_chunk[index] = |ct_secret|::select_u8::<|secret|::Secrecy::Secret>(ok, dec, 0u8 as |secret|::Secret<u8>);
         xor_select_secret_chunk(keystream, ok, ct_chunk, pt_chunk, index + 1u64)
     }
