@@ -1236,3 +1236,127 @@ machine gctr_quad_loop(
         |wipe|::wipe(@mutable ks[..]);
     }
 }
+
+machine xor_bytes64_in_place(
+    keystream: @[u8; 64],
+    buffer: @mutable [u8],
+    base: u64,
+    count: u64,
+    index: u64
+)
+    requires count <= 64 && index <= count && base <= buffer.length && count <= buffer.length - base
+    terminates by count - index
+    reaches none
+{
+    transition index == count {
+        true -> {},
+        false -> xor_step(keystream, buffer, base, count, index)
+    }
+
+    machine xor_step(
+        keystream: @[u8; 64],
+        buffer: @mutable [u8],
+        base: u64,
+        count: u64,
+        index: u64
+    )
+        requires count <= 64 && index < count && base <= buffer.length && count <= buffer.length - base
+        terminates by count - index
+        reaches none
+    {
+        buffer[base + index] = buffer[base + index] ^ keystream[index];
+        xor_bytes64_in_place(keystream, buffer, base, count, index + 1)
+    }
+}
+
+// In-place NIST SP 800-38D §6.5 GCTR starting at counter = 2, wiping the
+// 4-block bit-plane round-key schedule and every 64-byte keystream block.
+public machine gctr_stream_in_place(
+    rk: @[u8; 240],
+    nonce: @[u8; 12],
+    buffer: @mutable [u8]
+)
+    requires buffer.length in GctrLength
+    reaches none
+{
+    transition buffer.length == 0u64 {
+        true -> {},
+        false -> gctr_start_in_place(rk, nonce, buffer)
+    }
+
+    machine gctr_start_in_place(
+        rk: @[u8; 240],
+        nonce: @[u8; 12],
+        buffer: @mutable [u8]
+    )
+        requires buffer.length in GctrLength && buffer.length > 0u64
+        reaches none
+    {
+        mutable keys: RoundKeys64 = pack_all_round_keys(rk);
+        gctr_quad_loop_in_place(@keys, nonce, 0u64, buffer);
+        wipe_round_keys64(@mutable keys);
+    }
+}
+
+machine gctr_quad_loop_in_place(
+    keys: @RoundKeys64,
+    nonce: @[u8; 12],
+    quad: u64,
+    buffer: @mutable [u8]
+)
+    requires buffer.length in GctrLength && buffer.length > 0u64
+    requires quad <= 1073741823u64 && quad * 64u64 < buffer.length
+    terminates by buffer.length - quad * 64u64
+    reaches none
+{
+    let offset: u64 = quad * 64u64;
+    let remaining: u64 = buffer.length - offset;
+    transition {
+        quad < 1073741823u64 && remaining > 64u64 -> gctr_quad_step_in_place(keys, nonce, quad, buffer),
+        _ -> gctr_tail_step_in_place(keys, nonce, quad, buffer)
+    }
+
+    machine gctr_quad_step_in_place(
+        keys: @RoundKeys64,
+        nonce: @[u8; 12],
+        quad: u64,
+        buffer: @mutable [u8]
+    )
+        requires buffer.length in GctrLength && buffer.length > 0u64
+        requires quad <= 1073741822u64 && quad * 64u64 + 64u64 < buffer.length
+        terminates by buffer.length - quad * 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let counter: u64 = 2u64 + quad * 4u64;
+        let c0: u32 = counter as u32;
+        let c1: u32 = (counter + 1u64) as u32;
+        let c2: u32 = (counter + 2u64) as u32;
+        let c3: u32 = (counter + 3u64) as u32;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks(keys, nonce, c0, c1, c2, c3);
+        xor_bytes64_in_place(@ks, buffer, offset, 64u64, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+        gctr_quad_loop_in_place(keys, nonce, quad + 1u64, buffer)
+    }
+
+    machine gctr_tail_step_in_place(
+        keys: @RoundKeys64,
+        nonce: @[u8; 12],
+        quad: u64,
+        buffer: @mutable [u8]
+    )
+        requires buffer.length in GctrLength && buffer.length > 0u64
+        requires quad <= 1073741823u64 && quad * 64u64 < buffer.length && buffer.length - quad * 64u64 <= 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let remaining: u64 = buffer.length - offset;
+        let c0: u32 = (2u64 + quad * 4u64) as u32;
+        let c1: u32 = c0 +% 1u32;
+        let c2: u32 = c0 +% 2u32;
+        let c3: u32 = c0 +% 3u32;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks(keys, nonce, c0, c1, c2, c3);
+        xor_bytes64_in_place(@ks, buffer, offset, remaining, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+    }
+}

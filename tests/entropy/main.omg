@@ -6,6 +6,7 @@ use {crypto_entropy}/random.omg as csprng;
 use {crypto_native}/aead/aes256_gcm.omg as gcm;
 use {crypto_native}/aead/aes256_gcm_session.omg as gcm_session;
 use {crypto_native}/aead/chacha20_poly1305.omg as chacha;
+use {crypto_native}/aead/xchacha20_poly1305.omg as xchacha;
 use {crypto_native}/aead/session.omg as chacha_session;
 use {crypto_native}/curve25519/ed25519.omg;
 use {crypto_native}/curve25519/x25519.omg;
@@ -29,6 +30,7 @@ public machine main()
     blocks? check_ml_dsa65_hedged();
     blocks? check_x25519_mlkem768_roundtrip();
     blocks? check_hpke_base_roundtrip();
+    blocks? check_xchacha20_random_nonce();
 }
 
 machine require_true(
@@ -480,4 +482,28 @@ machine exercise_hpke_live(
         |hpke|::close_recipient(move live_recipient);
         require_true(ok);
     }
+}
+
+machine check_xchacha20_random_nonce()
+    blocks?
+    crashes? Trap
+    reaches |random|::Random
+{
+    mutable key_bytes: [u8; 32];
+    mutable n1: |xchacha|::Nonce = |xchacha|::Nonce { .. };
+    mutable n2: |xchacha|::Nonce = |xchacha|::Nonce { .. };
+    require_true(blocks? |keygen|::generate_aead_key(@mutable key_bytes));
+    require_true(blocks? |keygen|::generate_xchacha20_nonce(@mutable n1));
+    require_true(blocks? |keygen|::generate_xchacha20_nonce(@mutable n2));
+    require_true(!slices_equal(@n1.bytes[..], @n2.bytes[..], 0));
+    let key: |xchacha|::Key<'_> = |xchacha|::Key { bytes: @key_bytes };
+    mutable buf: [u8; 16] = [
+        0x58u8, 0x43u8, 0x68u8, 0x61u8, 0x43u8, 0x68u8, 0x61u8, 0x32u8, 0x30u8, 0x2du8, 0x50u8, 0x31u8, 0x33u8, 0x30u8, 0x35u8, 0x21u8
+    ];
+    let orig: [u8; 16] = buf;
+    mutable tag: |xchacha|::Tag = |xchacha|::Tag { .. };
+    require_true(|xchacha|::seal_in_place(@key, @n1, "aad", @mutable buf[..], @mutable tag) in |xchacha|::Status::Success);
+    require_true(!slices_equal(@buf[..], @orig[..], 0));
+    require_true(|xchacha|::open_in_place(@key, @n1, "aad", @mutable buf[..], @tag) in |xchacha|::Status::Success);
+    require_true(slices_equal(@buf[..], @orig[..], 0));
 }

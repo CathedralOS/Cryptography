@@ -338,13 +338,15 @@ and `linux_arm64`), writing the audit report to `build/constant-time-audit.txt`
 2. **Branchless straight-line secret & core routines:** fails on any unexpected
    conditional branch (`jcc` on x86-64 excluding Omega's exact 17-instruction
    fixed-size inline struct-copy sequence; `b.cond`/`cbz`/`cbnz`/`tbz`/`tbnz`
-   on ARM64) across 112 audited policy entries (114 compiled symbols) covering MAC
-   comparison (`equal32`, `equal64`), ChaCha20 portable and checked `asm machine`
-   SIMD (`block`, `block_simd`, `run_double_rounds`, `xor_bytes`, `xor_stream`),
+   on ARM64) across 117 audited policy entries (119 compiled symbols) covering MAC
+   comparison (`equal32`, `equal64`), ChaCha20/HChaCha20 portable and checked `asm machine`
+   SIMD (`block`, `hchacha20`, `block_simd`, `run_double_rounds`, `xor_bytes`,
+   `xor_bytes_in_place`, `xor_stream`), XChaCha20-Poly1305 (`open_secret`),
    Poly1305 (`absorb_block`, `finalize`), 4-block parallel bitsliced AES-256 and
    branchless GHASH (`pack_4blocks`, `unpack_4blocks`, `pack_rk_broadcast`,
    `shift_rows64`, `full_round64`, `encrypt_planes64`, `sbox_byte`, `sub_word4`,
    `expand_key`, `encrypt_block`, `gctr_quad_loop`, `gctr_tail_step`,
+   `gctr_quad_loop_in_place`, `gctr_tail_step_in_place`,
    `wipe_planes64`, `clmul64`, `absorb_padded`, `absorb_partial`,
    `compute_tag`), key/plaintext wipes including
    [`native/wipe.omg`](../native/wipe.omg) (`write_cell`, `wipe`,
@@ -365,7 +367,8 @@ and `linux_arm64`), writing the audit report to `build/constant-time-audit.txt`
    verification, KMAC256, and HKDF-SHA-256.
 3. **No secret-indexed memory accesses:** fails on any non-memcpy x86-64 SIB
    load/store or ARM64 register-offset `LDR`/`STR` in straight-line secret
-   arithmetic routines (`chacha20::{block,xor_stream}`, `chacha20_simd::block_simd`,
+   arithmetic routines (`chacha20::{block,hchacha20,xor_stream}`, `chacha20_simd::block_simd`,
+   `xchacha20_poly1305::open_secret`,
    `poly1305::{absorb_block,finalize}`, `aes256::{pack_4blocks,unpack_4blocks,shift_rows64,full_round64,encrypt_planes64,sbox_byte,sub_word4,encrypt_block,wipe_planes64}`,
    `ghash::clmul64`, `field::*`, `scalar::{shift_add_bit_mod_l,add_raw_mod_l}`,
    `x25519::ladder_step`, `ed25519::{point_add,point_double,point_add_niels,public_key_from_seed,sign_with_seed,sha512_two,sha512_three}`,
