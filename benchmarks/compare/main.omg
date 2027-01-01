@@ -18,7 +18,7 @@ machine main()
 machine rows(
     completed: u64
 )
-    requires completed <= 21
+    requires completed <= 25
     blocks?
     terminates?
 {
@@ -26,13 +26,13 @@ machine rows(
     let read: |console|::LineReadResult = blocks? |console|::Console::read_line(@mutable line[..]);
     let accepted: bool8 = match read {
         |console|::LineReadResult::LineComplete { count } -> validate(@line, count, completed),
-        |console|::LineReadResult::EndOfInput { count } -> count == 0 && completed == 21,
+        |console|::LineReadResult::EndOfInput { count } -> count == 0 && completed == 25,
         _ -> false
     };
     transition {
         !accepted -> fail("benchmark changed, malformed, or over 25 percent slower"),
-        completed < 21 -> blocks? rows(completed + 1),
-        _ -> |console|::Console::write_line("20 workloads within 25 percent of baseline")
+        completed < 25 -> blocks? rows(completed + 1),
+        _ -> |console|::Console::write_line("24 workloads within 25 percent of baseline")
     }
 }
 
@@ -42,7 +42,7 @@ machine validate(
     completed: u64
 ) -> bool8 {
     let accepted: bool8 = match {
-        length == 0 || length > 512 || completed >= 21 -> false,
+        length == 0 || length > 512 || completed >= 25 -> false,
         completed == 0 ->
             |slice|::bytes_equal(
                 @line[..length - 1],
@@ -106,7 +106,11 @@ machine known(
         17 -> |slice|::bytes_equal(prefix, "x25519,32,32"),
         18 -> |slice|::bytes_equal(prefix, "ed25519_sign,64,32"),
         19 -> |slice|::bytes_equal(prefix, "ml_kem768_encap,32,32"),
-        20 -> |slice|::bytes_equal(prefix, "ml_dsa65_verify,64,32"),
+        20 -> |slice|::bytes_equal(prefix, "ml_kem768_decap,32,32"),
+        21 -> |slice|::bytes_equal(prefix, "ml_dsa65_verify,64,32"),
+        22 -> |slice|::bytes_equal(prefix, "ml_dsa65_sign,64,8"),
+        23 -> |slice|::bytes_equal(prefix, "x25519_mlkem768_decap,32,32"),
+        24 -> |slice|::bytes_equal(prefix, "hpke_seal_open,1024,32"),
         _ -> false
     }
 }

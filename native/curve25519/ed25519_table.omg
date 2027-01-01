@@ -1,0 +1,1447 @@
+// Precomputed constant-time 2x4-way fixed-base Niels comb tables for Ed25519
+// basepoint B:
+//   - Low comb (lo_1..lo_15): nonzero linear combinations of B, 2^32 B, 2^64 B, 2^96 B.
+//   - High comb (hi_1..hi_15): nonzero linear combinations of 2^128 B, 2^160 B, 2^192 B, 2^224 B.
+//
+// Selection scans all 15 entries linearly with branchless `ct_select_niels`,
+// guaranteeing zero secret-dependent memory indexing and zero secret branches.
+use curve25519/field.omg as fe;
+use {omega}/language/core/proof/foundation.omg as proof;
+
+public data NielsPoint [copy] {
+    y_plus_x: |fe|::FieldElement;
+    y_minus_x: |fe|::FieldElement;
+    xy2d: |fe|::FieldElement;
+}
+
+public let reduced_niels(point: NielsPoint): |proof|::Strict<0> = |fe|::reduced_fe(point.y_plus_x) && |fe|::reduced_fe(point.y_minus_x) && |fe|::reduced_fe(point.xy2d);
+
+public machine niels_identity(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::one(),
+        y_minus_x: |fe|::one(),
+        xy2d: |fe|::zero()
+    }
+}
+
+machine ct_select_niels(
+    selector: u64,
+    when_one: NielsPoint,
+    when_zero: NielsPoint
+) -> NielsPoint
+    requires (selector == 0 || selector == 1) && reduced_niels(when_one) && reduced_niels(when_zero)
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::ct_select(selector, when_one.y_plus_x, when_zero.y_plus_x),
+        y_minus_x: |fe|::ct_select(selector, when_one.y_minus_x, when_zero.y_minus_x),
+        xy2d: |fe|::ct_select(selector, when_one.xy2d, when_zero.xy2d)
+    }
+}
+
+machine lo_1(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 25967493,
+            l1: 19198397,
+            l2: 29566455,
+            l3: 3660896,
+            l4: 54414519,
+            l5: 4014786,
+            l6: 27544626,
+            l7: 21800161,
+            l8: 61029707,
+            l9: 2047604
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 54563134,
+            l1: 934261,
+            l2: 64385954,
+            l3: 3049989,
+            l4: 66381436,
+            l5: 9406985,
+            l6: 12720692,
+            l7: 5043384,
+            l8: 19500929,
+            l9: 18085054
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 58370664,
+            l1: 4489569,
+            l2: 9688441,
+            l3: 18769238,
+            l4: 10184608,
+            l5: 21191052,
+            l6: 29287918,
+            l7: 11864899,
+            l8: 42594502,
+            l9: 29115885
+        }
+    }
+}
+
+machine lo_2(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 59098600,
+            l1: 23963614,
+            l2: 55988460,
+            l3: 6196037,
+            l4: 29344158,
+            l5: 20123547,
+            l6: 7585294,
+            l7: 30377806,
+            l8: 18549496,
+            l9: 15302069
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 34450527,
+            l1: 27383209,
+            l2: 59436070,
+            l3: 22502750,
+            l4: 6258877,
+            l5: 13504381,
+            l6: 10458790,
+            l7: 27135971,
+            l8: 58236621,
+            l9: 8424745
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 24687186,
+            l1: 8613276,
+            l2: 36441818,
+            l3: 30320886,
+            l4: 1863891,
+            l5: 31723888,
+            l6: 19206233,
+            l7: 7134917,
+            l8: 55824382,
+            l9: 32725512
+        }
+    }
+}
+
+machine lo_3(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 57448223,
+            l1: 22715689,
+            l2: 50966565,
+            l3: 16267727,
+            l4: 7582345,
+            l5: 16955408,
+            l6: 3546656,
+            l7: 14607610,
+            l8: 6304144,
+            l9: 33255539
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 62525738,
+            l1: 21392208,
+            l2: 56306176,
+            l3: 1930729,
+            l4: 61827125,
+            l5: 2946032,
+            l6: 56395295,
+            l7: 10403454,
+            l8: 28991693,
+            l9: 3638794
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 45482827,
+            l1: 30081930,
+            l2: 40394408,
+            l3: 11478023,
+            l4: 49624829,
+            l5: 13554278,
+            l6: 32061574,
+            l7: 10418824,
+            l8: 2736859,
+            l9: 20944681
+        }
+    }
+}
+
+machine lo_4(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 64091413,
+            l1: 10058205,
+            l2: 1980837,
+            l3: 3964243,
+            l4: 22160966,
+            l5: 12322533,
+            l6: 60677741,
+            l7: 20936246,
+            l8: 12228556,
+            l9: 26550755
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 32944382,
+            l1: 14922211,
+            l2: 44263970,
+            l3: 5188527,
+            l4: 21913450,
+            l5: 24834489,
+            l6: 4001464,
+            l7: 13238564,
+            l8: 60994061,
+            l9: 8653814
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 22865569,
+            l1: 28901697,
+            l2: 27603667,
+            l3: 21009037,
+            l4: 14348957,
+            l5: 8234005,
+            l6: 24808405,
+            l7: 5719875,
+            l8: 28483275,
+            l9: 2841751
+        }
+    }
+}
+
+machine lo_5(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 1989096,
+            l1: 24207704,
+            l2: 30146570,
+            l3: 22753856,
+            l4: 35540176,
+            l5: 4580428,
+            l6: 39151743,
+            l7: 31811522,
+            l8: 40141116,
+            l9: 10201955
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 8676004,
+            l1: 23997863,
+            l2: 60488046,
+            l3: 2834072,
+            l4: 12018111,
+            l5: 1262326,
+            l6: 12154436,
+            l7: 31848867,
+            l8: 24181778,
+            l9: 2479830
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 39561027,
+            l1: 29933814,
+            l2: 55430265,
+            l3: 694157,
+            l4: 1244790,
+            l5: 7563226,
+            l6: 63465557,
+            l7: 12404326,
+            l8: 7987052,
+            l9: 21830081
+        }
+    }
+}
+
+machine lo_6(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 54027644,
+            l1: 2510621,
+            l2: 58343774,
+            l3: 3815616,
+            l4: 44559657,
+            l5: 10404170,
+            l6: 49534367,
+            l7: 4426427,
+            l8: 56851587,
+            l9: 3046175
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 218707,
+            l1: 6283106,
+            l2: 13746525,
+            l3: 8677672,
+            l4: 6286828,
+            l5: 2002074,
+            l6: 8259358,
+            l7: 3370085,
+            l8: 31789026,
+            l9: 22087009
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 983366,
+            l1: 10588953,
+            l2: 35289450,
+            l3: 20024311,
+            l4: 38885513,
+            l5: 26590045,
+            l6: 58352138,
+            l7: 14841614,
+            l8: 55244791,
+            l9: 20663265
+        }
+    }
+}
+
+machine lo_7(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 13815207,
+            l1: 27391517,
+            l2: 56909782,
+            l3: 880959,
+            l4: 48238775,
+            l5: 9678284,
+            l6: 36353686,
+            l7: 16958124,
+            l8: 42875415,
+            l9: 4526260
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 66110932,
+            l1: 13459777,
+            l2: 58989016,
+            l3: 30190976,
+            l4: 65960443,
+            l5: 10563907,
+            l6: 55165423,
+            l7: 11755856,
+            l8: 35610508,
+            l9: 5970153
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 50255174,
+            l1: 26796853,
+            l2: 52550618,
+            l3: 5881880,
+            l4: 7010008,
+            l5: 6376867,
+            l6: 45583029,
+            l7: 30481432,
+            l8: 23719366,
+            l9: 1250593
+        }
+    }
+}
+
+machine lo_8(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 48083108,
+            l1: 1632004,
+            l2: 13466291,
+            l3: 25559332,
+            l4: 43468412,
+            l5: 16573536,
+            l6: 35094956,
+            l7: 30497327,
+            l8: 22208661,
+            l9: 2000468
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 3065054,
+            l1: 32141671,
+            l2: 41510189,
+            l3: 33192999,
+            l4: 49425798,
+            l5: 27851016,
+            l6: 58944651,
+            l7: 11248526,
+            l8: 63417650,
+            l9: 26140247
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 10379208,
+            l1: 27508878,
+            l2: 8877318,
+            l3: 1473647,
+            l4: 37817580,
+            l5: 21046851,
+            l6: 16690914,
+            l7: 2553332,
+            l8: 63976176,
+            l9: 16400288
+        }
+    }
+}
+
+machine lo_9(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 64201529,
+            l1: 33400453,
+            l2: 65263294,
+            l3: 2733312,
+            l4: 33651077,
+            l5: 16884257,
+            l6: 51754701,
+            l7: 20046108,
+            l8: 17010456,
+            l9: 2875593
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 32513649,
+            l1: 11510383,
+            l2: 27391896,
+            l3: 17701184,
+            l4: 27091943,
+            l5: 15952984,
+            l6: 45510502,
+            l7: 26746452,
+            l8: 65540010,
+            l9: 7569149
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 29340594,
+            l1: 27410126,
+            l2: 32517728,
+            l3: 28327427,
+            l4: 64114445,
+            l5: 28424835,
+            l6: 50618694,
+            l7: 21764020,
+            l8: 36060876,
+            l9: 10896258
+        }
+    }
+}
+
+machine lo_10(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 31213457,
+            l1: 3838038,
+            l2: 728981,
+            l3: 22829525,
+            l4: 4110582,
+            l5: 15308523,
+            l6: 27047847,
+            l7: 26081218,
+            l8: 62200118,
+            l9: 14578726
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 34910203,
+            l1: 427773,
+            l2: 39671500,
+            l3: 3213340,
+            l4: 34439970,
+            l5: 3445144,
+            l6: 60399147,
+            l7: 8751372,
+            l8: 50267292,
+            l9: 821545
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 62425460,
+            l1: 27167771,
+            l2: 53611460,
+            l3: 1211517,
+            l4: 49996094,
+            l5: 12942093,
+            l6: 14408844,
+            l7: 29240325,
+            l8: 65676119,
+            l9: 25271342
+        }
+    }
+}
+
+machine lo_11(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 187608,
+            l1: 6116923,
+            l2: 45488413,
+            l3: 23829008,
+            l4: 29596500,
+            l5: 25114572,
+            l6: 2310628,
+            l7: 11889498,
+            l8: 54271336,
+            l9: 11633706
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 17564239,
+            l1: 13434168,
+            l2: 14259576,
+            l3: 19085596,
+            l4: 20841767,
+            l5: 8122884,
+            l6: 42700327,
+            l7: 845685,
+            l8: 12482805,
+            l9: 20162660
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 49492575,
+            l1: 21929536,
+            l2: 62730673,
+            l3: 4586581,
+            l4: 22180597,
+            l5: 30513676,
+            l6: 13662984,
+            l7: 3118004,
+            l8: 25391816,
+            l9: 29765588
+        }
+    }
+}
+
+machine lo_12(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 58830135,
+            l1: 24804552,
+            l2: 34210872,
+            l3: 32885606,
+            l4: 51183776,
+            l5: 22064074,
+            l6: 57817240,
+            l7: 28770171,
+            l8: 49057737,
+            l9: 13027639
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 58117307,
+            l1: 25410378,
+            l2: 15639938,
+            l3: 22718145,
+            l4: 28792589,
+            l5: 31499753,
+            l6: 62982250,
+            l7: 11014116,
+            l8: 63723983,
+            l9: 1949457
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 56745857,
+            l1: 26768919,
+            l2: 12040126,
+            l3: 19559798,
+            l4: 65983999,
+            l5: 24967278,
+            l6: 59256692,
+            l7: 28486484,
+            l8: 57511228,
+            l9: 168226
+        }
+    }
+}
+
+machine lo_13(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 53039798,
+            l1: 17901989,
+            l2: 38767368,
+            l3: 29334994,
+            l4: 6863147,
+            l5: 31780213,
+            l6: 41941600,
+            l7: 21883738,
+            l8: 11790219,
+            l9: 19928713
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 53766702,
+            l1: 18181295,
+            l2: 7119433,
+            l3: 32098735,
+            l4: 54791824,
+            l5: 18126330,
+            l6: 56778341,
+            l7: 22913199,
+            l8: 58880347,
+            l9: 242753
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 18506018,
+            l1: 20368629,
+            l2: 6657045,
+            l3: 28357051,
+            l4: 14446358,
+            l5: 890017,
+            l6: 40599768,
+            l7: 8344006,
+            l8: 52932448,
+            l9: 22453666
+        }
+    }
+}
+
+machine lo_14(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 40147425,
+            l1: 6387244,
+            l2: 53662769,
+            l3: 4319066,
+            l4: 50786696,
+            l5: 32961092,
+            l6: 40720814,
+            l7: 495715,
+            l8: 49688754,
+            l9: 26369362
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 1983689,
+            l1: 16122798,
+            l2: 48321663,
+            l3: 25159645,
+            l4: 64958051,
+            l5: 33115990,
+            l6: 19862887,
+            l7: 9821845,
+            l8: 1124048,
+            l9: 27407718
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 12390398,
+            l1: 11002915,
+            l2: 54228598,
+            l3: 28390612,
+            l4: 65636606,
+            l5: 17726772,
+            l6: 11389947,
+            l7: 13244055,
+            l8: 33727006,
+            l9: 3475742
+        }
+    }
+}
+
+machine lo_15(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 19844825,
+            l1: 282124,
+            l2: 49525717,
+            l3: 11004018,
+            l4: 35104595,
+            l5: 30838396,
+            l6: 6105105,
+            l7: 31843425,
+            l8: 46098819,
+            l9: 14338444
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 8027505,
+            l1: 8191102,
+            l2: 48603957,
+            l3: 21218694,
+            l4: 25173493,
+            l5: 27630527,
+            l6: 15446144,
+            l7: 7483684,
+            l8: 36668423,
+            l9: 10009107
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 52974163,
+            l1: 29380020,
+            l2: 10246584,
+            l3: 18876937,
+            l4: 33553566,
+            l5: 19541497,
+            l6: 23366125,
+            l7: 15080531,
+            l8: 59138872,
+            l9: 7663472
+        }
+    }
+}
+
+machine hi_1(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 11374242,
+            l1: 12660715,
+            l2: 17861383,
+            l3: 21013599,
+            l4: 10935567,
+            l5: 1099227,
+            l6: 53222788,
+            l7: 24462691,
+            l8: 39381819,
+            l9: 11358503
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 54378055,
+            l1: 10311866,
+            l2: 1510375,
+            l3: 10778093,
+            l4: 64989409,
+            l5: 24408729,
+            l6: 32676002,
+            l7: 11149336,
+            l8: 40985213,
+            l9: 4985767
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 48012542,
+            l1: 341146,
+            l2: 60911379,
+            l3: 33315398,
+            l4: 15756972,
+            l5: 24757770,
+            l6: 66125820,
+            l7: 13794113,
+            l8: 47694557,
+            l9: 17933176
+        }
+    }
+}
+
+machine hi_2(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 5975889,
+            l1: 28311244,
+            l2: 47649501,
+            l3: 23872684,
+            l4: 55567586,
+            l5: 14015781,
+            l6: 43443107,
+            l7: 1228318,
+            l8: 17544096,
+            l9: 22960650
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 5811932,
+            l1: 31839139,
+            l2: 3442886,
+            l3: 31285122,
+            l4: 48741515,
+            l5: 25194890,
+            l6: 49064820,
+            l7: 18144304,
+            l8: 61543482,
+            l9: 12348899
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 35709185,
+            l1: 11407554,
+            l2: 25755363,
+            l3: 6891399,
+            l4: 63851926,
+            l5: 14872273,
+            l6: 42259511,
+            l7: 8141294,
+            l8: 56476330,
+            l9: 32968952
+        }
+    }
+}
+
+machine hi_3(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 58214225,
+            l1: 28090142,
+            l2: 55874388,
+            l3: 23215221,
+            l4: 13184944,
+            l5: 15468175,
+            l6: 42234677,
+            l7: 22019389,
+            l8: 58796190,
+            l9: 8914892
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 25352677,
+            l1: 29249479,
+            l2: 49746198,
+            l3: 11126140,
+            l4: 52252525,
+            l5: 26265721,
+            l6: 30978193,
+            l7: 27566974,
+            l8: 53699390,
+            l9: 5126350
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 60609043,
+            l1: 22531550,
+            l2: 2176726,
+            l3: 7930651,
+            l4: 10642246,
+            l5: 17635637,
+            l6: 42202976,
+            l7: 23298410,
+            l8: 44988693,
+            l9: 2613889
+        }
+    }
+}
+
+machine hi_4(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 793280,
+            l1: 24323954,
+            l2: 8836301,
+            l3: 27318725,
+            l4: 39747955,
+            l5: 31184838,
+            l6: 33152842,
+            l7: 28669181,
+            l8: 57202663,
+            l9: 32932579
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 5666214,
+            l1: 525582,
+            l2: 20782575,
+            l3: 25516013,
+            l4: 42570364,
+            l5: 14657739,
+            l6: 16099374,
+            l7: 1468826,
+            l8: 60937436,
+            l9: 18367850
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 62249590,
+            l1: 29775088,
+            l2: 64191105,
+            l3: 26806412,
+            l4: 7778749,
+            l5: 11688288,
+            l6: 36704511,
+            l7: 23683193,
+            l8: 65549940,
+            l9: 23690785
+        }
+    }
+}
+
+machine hi_5(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 40048095,
+            l1: 289603,
+            l2: 38929533,
+            l3: 3085685,
+            l4: 2987060,
+            l5: 22894700,
+            l6: 17280211,
+            l7: 29218551,
+            l8: 21357044,
+            l9: 1113015
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 50803223,
+            l1: 5373105,
+            l2: 37854936,
+            l3: 13606270,
+            l4: 51988196,
+            l5: 4323330,
+            l6: 65928888,
+            l7: 15189169,
+            l8: 43316304,
+            l9: 6091070
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 42858948,
+            l1: 8034340,
+            l2: 46507950,
+            l3: 3251098,
+            l4: 23984608,
+            l5: 9786034,
+            l6: 2664017,
+            l7: 9329462,
+            l8: 38376396,
+            l9: 7907776
+        }
+    }
+}
+
+machine hi_6(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 55136735,
+            l1: 32236107,
+            l2: 23965498,
+            l3: 28146999,
+            l4: 35815866,
+            l5: 12937444,
+            l6: 11214354,
+            l7: 27110150,
+            l8: 26929958,
+            l9: 26853864
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 7575265,
+            l1: 12859549,
+            l2: 16371074,
+            l3: 17983343,
+            l4: 3903489,
+            l5: 21357211,
+            l6: 45809942,
+            l7: 13177671,
+            l8: 4452559,
+            l9: 8467188
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 60703406,
+            l1: 18168333,
+            l2: 49055076,
+            l3: 6785379,
+            l4: 37954006,
+            l5: 31966950,
+            l6: 65628082,
+            l7: 10603915,
+            l8: 58521610,
+            l9: 10648060
+        }
+    }
+}
+
+machine hi_7(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 29959145,
+            l1: 7783040,
+            l2: 55196077,
+            l3: 6133603,
+            l4: 50485235,
+            l5: 22118467,
+            l6: 65256458,
+            l7: 17460602,
+            l8: 20671454,
+            l9: 3575026
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 10027981,
+            l1: 33473165,
+            l2: 18792055,
+            l3: 32191075,
+            l4: 887770,
+            l5: 24825486,
+            l6: 37318846,
+            l7: 6321899,
+            l8: 7087838,
+            l9: 4850888
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 19004215,
+            l1: 12247443,
+            l2: 60035536,
+            l3: 20887607,
+            l4: 31537578,
+            l5: 25621315,
+            l6: 36179132,
+            l7: 26433995,
+            l8: 12083746,
+            l9: 30566567
+        }
+    }
+}
+
+machine hi_8(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 20678527,
+            l1: 25178694,
+            l2: 34436965,
+            l3: 8849122,
+            l4: 62099106,
+            l5: 14574751,
+            l6: 31186971,
+            l7: 29580702,
+            l8: 9014761,
+            l9: 24975376
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 53464795,
+            l1: 23204192,
+            l2: 51146355,
+            l3: 5075807,
+            l4: 65594203,
+            l5: 22019831,
+            l6: 34006363,
+            l7: 9160279,
+            l8: 8473550,
+            l9: 30297594
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 24900749,
+            l1: 14435722,
+            l2: 17209120,
+            l3: 18261891,
+            l4: 44516588,
+            l5: 9878982,
+            l6: 59419555,
+            l7: 17218610,
+            l8: 42540382,
+            l9: 11788947
+        }
+    }
+}
+
+machine hi_9(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 30259825,
+            l1: 30779711,
+            l2: 53985555,
+            l3: 8688073,
+            l4: 57937048,
+            l5: 20966622,
+            l6: 42729958,
+            l7: 4613631,
+            l8: 22185259,
+            l9: 13902605
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 6816962,
+            l1: 11011331,
+            l2: 27349741,
+            l3: 1582473,
+            l4: 14618656,
+            l5: 17069055,
+            l6: 4133903,
+            l7: 31982085,
+            l8: 31310983,
+            l9: 16032835
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 927616,
+            l1: 22778787,
+            l2: 39173122,
+            l3: 28353499,
+            l4: 39475409,
+            l5: 33018403,
+            l6: 57990922,
+            l7: 24610490,
+            l8: 4666101,
+            l9: 32125837
+        }
+    }
+}
+
+machine hi_10(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 66969571,
+            l1: 643708,
+            l2: 25841378,
+            l3: 12307957,
+            l4: 2419788,
+            l5: 12211399,
+            l6: 19816669,
+            l7: 2041219,
+            l8: 64499410,
+            l9: 32705471
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 41712412,
+            l1: 25968536,
+            l2: 59113419,
+            l3: 7105559,
+            l4: 32880524,
+            l5: 1831828,
+            l6: 12638350,
+            l7: 1961327,
+            l8: 58283369,
+            l9: 29089364
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 11279773,
+            l1: 16069198,
+            l2: 18417199,
+            l3: 22979026,
+            l4: 4729994,
+            l5: 28985287,
+            l6: 28609810,
+            l7: 29735534,
+            l8: 45997689,
+            l9: 17906963
+        }
+    }
+}
+
+machine hi_11(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 36685687,
+            l1: 58224,
+            l2: 39571627,
+            l3: 11332355,
+            l4: 63394747,
+            l5: 21638,
+            l6: 8912371,
+            l7: 13639941,
+            l8: 2349604,
+            l9: 19458667
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 51714290,
+            l1: 31850315,
+            l2: 65174424,
+            l3: 30260401,
+            l4: 25588968,
+            l5: 10986424,
+            l6: 51201658,
+            l7: 3645437,
+            l8: 65734140,
+            l9: 14080695
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 12953259,
+            l1: 12282533,
+            l2: 8235082,
+            l3: 30741134,
+            l4: 64024866,
+            l5: 11431991,
+            l6: 55318778,
+            l7: 4587205,
+            l8: 31135835,
+            l9: 4028654
+        }
+    }
+}
+
+machine hi_12(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 22203410,
+            l1: 20864243,
+            l2: 37179870,
+            l3: 18356201,
+            l4: 49035203,
+            l5: 32799313,
+            l6: 40862007,
+            l7: 19024834,
+            l8: 51110045,
+            l9: 2496972
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 37710531,
+            l1: 20657333,
+            l2: 50112739,
+            l3: 8847415,
+            l4: 3433081,
+            l5: 5458189,
+            l6: 53078974,
+            l7: 27990202,
+            l8: 7807137,
+            l9: 4613398
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 2633923,
+            l1: 18196993,
+            l2: 27116210,
+            l3: 30893236,
+            l4: 19625874,
+            l5: 2041455,
+            l6: 39785205,
+            l7: 9978845,
+            l8: 5491542,
+            l9: 10673142
+        }
+    }
+}
+
+machine hi_13(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 19462251,
+            l1: 21423136,
+            l2: 63312668,
+            l3: 19871467,
+            l4: 10026063,
+            l5: 9025553,
+            l6: 23533771,
+            l7: 30579213,
+            l8: 8712766,
+            l9: 22858317
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 38229716,
+            l1: 32767302,
+            l2: 30548041,
+            l3: 5463105,
+            l4: 46170508,
+            l5: 7730483,
+            l6: 50037136,
+            l7: 29152954,
+            l8: 17271700,
+            l9: 13177895
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 34868896,
+            l1: 24340056,
+            l2: 64883950,
+            l3: 28947161,
+            l4: 56167245,
+            l5: 23448406,
+            l6: 8445215,
+            l7: 748547,
+            l8: 10287167,
+            l9: 11423316
+        }
+    }
+}
+
+machine hi_14(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 35621547,
+            l1: 20568612,
+            l2: 15902630,
+            l3: 18577266,
+            l4: 14490362,
+            l5: 33176823,
+            l6: 23647532,
+            l7: 5078464,
+            l8: 55422705,
+            l9: 13225864
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 56263629,
+            l1: 3316916,
+            l2: 21195496,
+            l3: 16780639,
+            l4: 3373061,
+            l5: 12720918,
+            l6: 20952438,
+            l7: 25460591,
+            l8: 20645002,
+            l9: 457908
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 30317234,
+            l1: 10677916,
+            l2: 37816201,
+            l3: 27111651,
+            l4: 64811194,
+            l5: 16376337,
+            l6: 47151836,
+            l7: 27143792,
+            l8: 54973200,
+            l9: 27838573
+        }
+    }
+}
+
+machine hi_15(
+) -> NielsPoint
+    ensures reduced_niels(result)
+    reaches none
+{
+    NielsPoint {
+        y_plus_x: |fe|::FieldElement {
+            l0: 26323164,
+            l1: 2342588,
+            l2: 45221071,
+            l3: 31930673,
+            l4: 61046579,
+            l5: 2107089,
+            l6: 38383957,
+            l7: 9036463,
+            l8: 47490513,
+            l9: 20499242
+        },
+        y_minus_x: |fe|::FieldElement {
+            l0: 37411664,
+            l1: 14829397,
+            l2: 62512531,
+            l3: 14220088,
+            l4: 37085895,
+            l5: 2955644,
+            l6: 12094100,
+            l7: 19860780,
+            l8: 61167418,
+            l9: 7047568
+        },
+        xy2d: |fe|::FieldElement {
+            l0: 63906868,
+            l1: 14413267,
+            l2: 55050540,
+            l3: 17136842,
+            l4: 58073208,
+            l5: 26329783,
+            l6: 9258159,
+            l7: 1399236,
+            l8: 30397584,
+            l9: 27869798
+        }
+    }
+}
+
+public machine select_lo(
+    mask: u64
+) -> NielsPoint
+    requires mask < 16u64
+    ensures reduced_niels(result)
+    reaches none
+{
+    let p0: NielsPoint = niels_identity();
+    let p1: NielsPoint = ct_select_niels((mask == 1u64) as u64, lo_1(), p0);
+    let p2: NielsPoint = ct_select_niels((mask == 2u64) as u64, lo_2(), p1);
+    let p3: NielsPoint = ct_select_niels((mask == 3u64) as u64, lo_3(), p2);
+    let p4: NielsPoint = ct_select_niels((mask == 4u64) as u64, lo_4(), p3);
+    let p5: NielsPoint = ct_select_niels((mask == 5u64) as u64, lo_5(), p4);
+    let p6: NielsPoint = ct_select_niels((mask == 6u64) as u64, lo_6(), p5);
+    let p7: NielsPoint = ct_select_niels((mask == 7u64) as u64, lo_7(), p6);
+    let p8: NielsPoint = ct_select_niels((mask == 8u64) as u64, lo_8(), p7);
+    let p9: NielsPoint = ct_select_niels((mask == 9u64) as u64, lo_9(), p8);
+    let p10: NielsPoint = ct_select_niels((mask == 10u64) as u64, lo_10(), p9);
+    let p11: NielsPoint = ct_select_niels((mask == 11u64) as u64, lo_11(), p10);
+    let p12: NielsPoint = ct_select_niels((mask == 12u64) as u64, lo_12(), p11);
+    let p13: NielsPoint = ct_select_niels((mask == 13u64) as u64, lo_13(), p12);
+    let p14: NielsPoint = ct_select_niels((mask == 14u64) as u64, lo_14(), p13);
+    let p15: NielsPoint = ct_select_niels((mask == 15u64) as u64, lo_15(), p14);
+    p15
+}
+
+public machine select_hi(
+    mask: u64
+) -> NielsPoint
+    requires mask < 16u64
+    ensures reduced_niels(result)
+    reaches none
+{
+    let p0: NielsPoint = niels_identity();
+    let p1: NielsPoint = ct_select_niels((mask == 1u64) as u64, hi_1(), p0);
+    let p2: NielsPoint = ct_select_niels((mask == 2u64) as u64, hi_2(), p1);
+    let p3: NielsPoint = ct_select_niels((mask == 3u64) as u64, hi_3(), p2);
+    let p4: NielsPoint = ct_select_niels((mask == 4u64) as u64, hi_4(), p3);
+    let p5: NielsPoint = ct_select_niels((mask == 5u64) as u64, hi_5(), p4);
+    let p6: NielsPoint = ct_select_niels((mask == 6u64) as u64, hi_6(), p5);
+    let p7: NielsPoint = ct_select_niels((mask == 7u64) as u64, hi_7(), p6);
+    let p8: NielsPoint = ct_select_niels((mask == 8u64) as u64, hi_8(), p7);
+    let p9: NielsPoint = ct_select_niels((mask == 9u64) as u64, hi_9(), p8);
+    let p10: NielsPoint = ct_select_niels((mask == 10u64) as u64, hi_10(), p9);
+    let p11: NielsPoint = ct_select_niels((mask == 11u64) as u64, hi_11(), p10);
+    let p12: NielsPoint = ct_select_niels((mask == 12u64) as u64, hi_12(), p11);
+    let p13: NielsPoint = ct_select_niels((mask == 13u64) as u64, hi_13(), p12);
+    let p14: NielsPoint = ct_select_niels((mask == 14u64) as u64, hi_14(), p13);
+    let p15: NielsPoint = ct_select_niels((mask == 15u64) as u64, hi_15(), p14);
+    p15
+}

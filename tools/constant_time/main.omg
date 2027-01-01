@@ -7,7 +7,7 @@
 //      branches/calls (`call`/`jmp` r/m, `br`/`blr`) across the entire emitted `.text`
 //      of all 14 native crypto binaries.
 //   3. Enforces per-symbol conditional-branch and register-indexed memory
-//      budgets across all 106 secret-touching and core routines on x86-64 and ARM64.
+//      budgets across all 112 secret-touching and core routines on x86-64 and ARM64.
 
 use arm64.omg;
 use elf64.omg;
@@ -707,7 +707,7 @@ machine audit_native_aead(
     let s19: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::gctr_quad_loop", 3u64, 3u64, false, s18);
     let s20: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::gctr_tail_step", 1u64, 1u64, false, s19);
     let s20b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::wipe_planes64", 0u64, 0u64, true, s20);
-    let s21: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::mul_byte", 0u64, 0u64, true, s20b);
+    let s21: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::clmul64", 0u64, 0u64, true, s20b);
     let s21b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::absorb_padded", 2u64, 2u64, false, s21);
     let s21c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::absorb_partial", 1u64, 2u64, false, s21b);
     let s22: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::compute_tag", 0u64, 0u64, false, s21c);
@@ -740,9 +740,15 @@ machine audit_curve25519(
     let s10b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/x25519.omg::scalarmult", 2u64, 7u64, false, s10);
     let s11: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/x25519.omg::erase_key", 1u64, 2u64, false, s10b);
     let s12: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::point_add", 0u64, 0u64, true, s11);
-    let s12b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::scalar_mul_loop", 1u64, 13u64, false, s12);
-    let s12c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::public_key_from_seed", 1u64, 3u64, true, s12b);
-    let s12d: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::sign_with_seed", 2u64, 6u64, true, s12c);
+    let s12a: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::point_double", 0u64, 0u64, true, s12);
+    let s12aa: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::point_add_niels", 0u64, 0u64, true, s12a);
+    let s12b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::scalar_mul_loop", 1u64, 12u64, false, s12aa);
+    let s12bb: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::scalar_mul_base_loop", 2u64, 14u64, false, s12b);
+    let s12bc: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519_table.omg::ct_select_niels", 0u64, 0u64, true, s12bb);
+    let s12bd: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519_table.omg::select_lo", 0u64, 0u64, true, s12bc);
+    let s12be: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519_table.omg::select_hi", 0u64, 0u64, true, s12bd);
+    let s12c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::public_key_from_seed", 1u64, 2u64, true, s12be);
+    let s12d: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::sign_with_seed", 2u64, 4u64, true, s12c);
     let s13: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::sha512_two", 0u64, 0u64, true, s12d);
     let s14: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::sha512_three", 0u64, 0u64, true, s13);
     check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::erase_seed", 1u64, 2u64, false, s14)
@@ -976,7 +982,7 @@ machine run_all_suites()
         true -> c0.checked_symbols + c1.checked_symbols + c2.checked_symbols + c3.checked_symbols + c4.checked_symbols + c5.checked_symbols + c6.checked_symbols,
         false -> 0u64
     };
-    transition all_ok && total == 106u64 {
+    transition all_ok && total == 112u64 {
         false -> fail_with("CONSTANT-TIME GATE FAILED"),
         true -> report_passed(total)
     }

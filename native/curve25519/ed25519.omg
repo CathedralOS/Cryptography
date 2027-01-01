@@ -3,6 +3,7 @@
 // mod L, proved SHA-512, complete extended twisted Edwards point arithmetic,
 // strict canonical point and scalar decoding, and linear non-copyable
 // AccessPlan-enforced SigningKey lifecycle with proved seed zeroization.
+use curve25519/ed25519_table.omg as tbl;
 use curve25519/field.omg as fe;
 use curve25519/scalar.omg as sc;
 use hash/sha512.omg;
@@ -200,6 +201,8 @@ public machine point_add(
     }
 }
 
+// Dedicated extended twisted Edwards doubling (Hisil-Wong-Carter-Dawson 2008,
+// a = -1): 4 squarings + 4 multiplications, avoiding the const_d2 multiply.
 public machine point_double(
     p: ExtendedPoint
 ) -> ExtendedPoint
@@ -207,7 +210,46 @@ public machine point_double(
     ensures reduced_point(result)
     reaches none
 {
-    point_add(p, p)
+    let a: |fe|::FieldElement = |fe|::sq(p.x);
+    let b: |fe|::FieldElement = |fe|::sq(p.y);
+    let zz: |fe|::FieldElement = |fe|::sq(p.z);
+    let c: |fe|::FieldElement = |fe|::add(zz, zz);
+    let h: |fe|::FieldElement = |fe|::add(a, b);
+    let xy_sq: |fe|::FieldElement = |fe|::sq(|fe|::add(p.x, p.y));
+    let e: |fe|::FieldElement = |fe|::sub(h, xy_sq);
+    let g: |fe|::FieldElement = |fe|::sub(a, b);
+    let f: |fe|::FieldElement = |fe|::add(c, g);
+    ExtendedPoint {
+        x: |fe|::mul(e, f),
+        y: |fe|::mul(g, h),
+        z: |fe|::mul(f, g),
+        t: |fe|::mul(e, h)
+    }
+}
+
+// Mixed extended + precomputed affine Niels point addition (7 multiplications).
+machine point_add_niels(
+    p: ExtendedPoint,
+    n: |tbl|::NielsPoint
+) -> ExtendedPoint
+    requires reduced_point(p) && |tbl|::reduced_niels(n)
+    ensures reduced_point(result)
+    reaches none
+{
+    let a: |fe|::FieldElement = |fe|::mul(|fe|::sub(p.y, p.x), n.y_minus_x);
+    let b: |fe|::FieldElement = |fe|::mul(|fe|::add(p.y, p.x), n.y_plus_x);
+    let c: |fe|::FieldElement = |fe|::mul(p.t, n.xy2d);
+    let d: |fe|::FieldElement = |fe|::add(p.z, p.z);
+    let e: |fe|::FieldElement = |fe|::sub(b, a);
+    let f: |fe|::FieldElement = |fe|::sub(d, c);
+    let g: |fe|::FieldElement = |fe|::add(d, c);
+    let h: |fe|::FieldElement = |fe|::add(b, a);
+    ExtendedPoint {
+        x: |fe|::mul(e, f),
+        y: |fe|::mul(g, h),
+        z: |fe|::mul(f, g),
+        t: |fe|::mul(e, h)
+    }
 }
 
 public machine point_neg(
@@ -298,13 +340,83 @@ public machine scalar_mul(
     scalar_mul_loop(scalar, point, identity(), 256)
 }
 
+// Constant-time 2x4-way fixed-base comb scalar multiplication by basepoint B:
+// 31 doublings + 64 mixed Niels additions with branchless full-table linear
+// selection (zero secret-dependent indexing, zero secret branches).
+machine comb_mask4_lo(
+    scalar: @[u8; 32],
+    bit_offset: u64
+) -> u64
+    requires bit_offset < 32
+    ensures result < 16u64
+    reaches none
+{
+    let b0: u64 = scalar_bit_256(scalar, bit_offset);
+    let b1: u64 = scalar_bit_256(scalar, bit_offset + 32u64);
+    let b2: u64 = scalar_bit_256(scalar, bit_offset + 64u64);
+    let b3: u64 = scalar_bit_256(scalar, bit_offset + 96u64);
+    b0 | (b1 << 1u64) | (b2 << 2u64) | (b3 << 3u64)
+}
+
+machine comb_mask4_hi(
+    scalar: @[u8; 32],
+    bit_offset: u64
+) -> u64
+    requires bit_offset < 32
+    ensures result < 16u64
+    reaches none
+{
+    let b0: u64 = scalar_bit_256(scalar, bit_offset + 128u64);
+    let b1: u64 = scalar_bit_256(scalar, bit_offset + 160u64);
+    let b2: u64 = scalar_bit_256(scalar, bit_offset + 192u64);
+    let b3: u64 = scalar_bit_256(scalar, bit_offset + 224u64);
+    b0 | (b1 << 1u64) | (b2 << 2u64) | (b3 << 3u64)
+}
+
+machine scalar_mul_base_loop(
+    scalar: @[u8; 32],
+    acc: ExtendedPoint,
+    remaining: u64
+) -> ExtendedPoint
+    requires remaining <= 32u64 && reduced_point(acc)
+    ensures reduced_point(result)
+    terminates by remaining
+    reaches none
+{
+    transition remaining == 0u64 {
+        true -> acc,
+        false -> step(scalar, acc, remaining)
+    }
+
+    machine step(
+        scalar: @[u8; 32],
+        acc: ExtendedPoint,
+        remaining: u64
+    ) -> ExtendedPoint
+        requires remaining > 0u64 && remaining <= 32u64 && reduced_point(acc)
+        ensures reduced_point(result)
+        terminates by remaining
+    {
+        let bit_offset: u64 = remaining - 1u64;
+        let doubled: ExtendedPoint = match remaining == 32u64 {
+            true -> acc,
+            false -> point_double(acc)
+        };
+        let lo_mask: u64 = comb_mask4_lo(scalar, bit_offset);
+        let hi_mask: u64 = comb_mask4_hi(scalar, bit_offset);
+        let with_lo: ExtendedPoint = point_add_niels(doubled, |tbl|::select_lo(lo_mask));
+        let next_acc: ExtendedPoint = point_add_niels(with_lo, |tbl|::select_hi(hi_mask));
+        scalar_mul_base_loop(scalar, next_acc, bit_offset)
+    }
+}
+
 public machine scalar_mul_base(
     scalar: @[u8; 32]
 ) -> ExtendedPoint
     ensures reduced_point(result)
     reaches none
 {
-    scalar_mul(scalar, basepoint())
+    scalar_mul_base_loop(scalar, identity(), 32u64)
 }
 
 // RFC 8032 section 5.1.2 canonical 32-byte point encoding.
