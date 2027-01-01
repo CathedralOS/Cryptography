@@ -2,6 +2,7 @@
 // final read. This covers only the supplied storage on normal return.
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/secret.omg;
 use {omega}/language/core/types/reflect.omg;
 
 data ByteCell {
@@ -103,5 +104,44 @@ machine wipe_remaining(
         let index: u64 = remaining - 1u64;
         erase_byte(@mutable bytes[index]);
         wipe_remaining(bytes, index)
+    }
+}
+
+// Secret-typed zeroization over `@mutable [Secret<u8>]` without declassifying
+// the buffer. Writes secret zero across every element on normal return.
+public machine wipe_secret(
+    bytes: @mutable [|secret|::Secret<u8>]
+)
+    reaches none
+{
+    let length: u64 = bytes.length;
+    wipe_secret_remaining(bytes, length)
+}
+
+machine wipe_secret_remaining(
+    bytes: @mutable [|secret|::Secret<u8>],
+    remaining: u64
+)
+    requires remaining <= bytes.length
+    reaches none
+    terminates by remaining
+{
+    transition remaining > 0u64 {
+        false -> {},
+        true -> wipe_secret_last(bytes, remaining)
+    }
+
+    machine wipe_secret_last(
+        bytes: @mutable [|secret|::Secret<u8>],
+        remaining: u64
+    )
+        requires remaining > 0u64
+        requires remaining <= bytes.length
+        reaches none
+        terminates by remaining
+    {
+        let index: u64 = remaining - 1u64;
+        bytes[index] = 0u8 as |secret|::Secret<u8>;
+        wipe_secret_remaining(bytes, index)
     }
 }

@@ -3,7 +3,7 @@
 Start with the [checked properties](verification.md#what-omega-checks).
 These examples explain why the SHA-2 implementation uses direct byte
 observations, fixed output positions and a separate executable model.
-The library and CI use [Omega d3136856884](https://github.com/CathedralOS/Omega/tree/d313685688405b600c43936259b9811905fe0c43).
+The library and CI use [Omega ecdf4ae3398](https://github.com/CathedralOS/Omega/tree/ecdf4ae33982a7c0780e039916d7f1af86f4ddbd).
 Recheck the examples when evaluating a newer compiler.
 
 ## Observing a byte
@@ -326,15 +326,16 @@ encoding is statically proved canonical without runtime range branches or
   `make verify-constant-time` (run inside `make qualify` and CI) builds the
   pure-Omega ELF64/x86-64/ARM64 decoder with `--every-validator` on both
   targets (zero Python, zero `objdump`, zero dynamic linkage) and audits all
-  12 native crypto executables (`comparison`, `native_aead`, `curve25519`,
-  `pq`, `native_vectors`, and `hpke` on both `linux_x86_64` and `linux_arm64`)
-  for zero whole-binary `div`/`idiv`/`udiv`/`sdiv` while enforcing tight
-  per-symbol branch and register-indexed memory budgets across 81 secret and
-  core policy entries (83 compiled symbols) — including all 12 4-block
-  bitsliced AES-256 routines, `chacha20_simd::block_simd`, 100% of ML-KEM-768
-  and ML-DSA-65 NTT/INTT/basemul loops (`ml_kem768::block_loop`,
+  14 native crypto executables (`comparison`, `native_aead`, `curve25519`,
+  `pq`, `native_vectors`, `hpke`, and `secret_vectors` on both `linux_x86_64`
+  and `linux_arm64`) for zero whole-binary `div`/`idiv`/`udiv`/`sdiv` while
+  enforcing tight per-symbol branch and register-indexed memory budgets across
+  94 secret and core policy entries (96 compiled symbols) — including all 12
+  4-block bitsliced AES-256 routines, `chacha20_simd::block_simd`, 100% of
+  ML-KEM-768 and ML-DSA-65 NTT/INTT/basemul loops (`ml_kem768::block_loop`,
   `ml_kem768::pair_loop`, `ml_dsa65::block_loop`), `x25519_mlkem768.omg`,
-  `hpke.omg`, and `wipe.omg::write_cell` / `wipe.omg::wipe`.
+  `hpke.omg`, `secret.omg`, all opt-in `*_secret` routines, and
+  `wipe.omg::write_cell` / `wipe.omg::wipe` / `wipe.omg::wipe_secret_remaining`.
 - **Observable erasure boundary ([`native/wipe.omg`](../native/wipe.omg)):**
   All nine linear key/context handle `close` consumers (`aead/session.omg`,
   `aead/aes256_gcm_session.omg`, `curve25519/x25519.omg`,
@@ -349,7 +350,8 @@ encoding is statically proved canonical without runtime range branches or
   be elided on normal return. The ordinary zero loop remains alongside `wipe`
   where functional zero postconditions are proved; compiler spills, register
   copies, and abnormal exits remain outside its scope.
-- **Upstream compiler fixes landed (included in pinned `d3136856884`):**
+- **Upstream compiler fixes landed (included in pinned `ecdf4ae3398`):**
+  - [Omega #30622](https://github.com/CathedralOS/Omega/issues/30622) (spec [PR #30769](https://github.com/CathedralOS/Omega/pull/30769), implementation `#30770`–`#30775`, [PR #30907](https://github.com/CathedralOS/Omega/pull/30907), [PR #30965](https://github.com/CathedralOS/Omega/pull/30965)) — First-class constant-time secret handling (`Classified<T, S>`, `Secret<T>`, `select`, `Declassification` reach, Format 341 Psi secret carriers, data-oblivious x86-64/ARM64 lowering with DIT/DOIT gating, `--every-validator` parity, and secret fixed-array / borrowed primitive carrier coexistence).
   - [Omega PR #30635](https://github.com/CathedralOS/Omega/pull/30635) — Fixed `FactTransportAccounting` false `SilentSubstitution` rejections on widened integer constants and inlined exact-operation machine namespaces.
   - [Omega #30623](https://github.com/CathedralOS/Omega/issues/30623) ([PR #30651](https://github.com/CathedralOS/Omega/pull/30651), [PR #30657](https://github.com/CathedralOS/Omega/pull/30657)) — Enabled observable `FieldAccess::External` writes over checked scalar recasts (`native/wipe.omg`).
   - [Omega #30625](https://github.com/CathedralOS/Omega/issues/30625) ([PR #30708](https://github.com/CathedralOS/Omega/pull/30708)) — Single-step dynamic `@mutable [u8]` scalar store readback and disjoint-slot preservation.
@@ -359,6 +361,5 @@ encoding is statically proved canonical without runtime range branches or
   - [Omega PR #30739](https://github.com/CathedralOS/Omega/pull/30739) — Propagated proved callee indexed `ensures` postconditions across forwarded `@mutable [u8]` slice calls (`Stored::ViewPayload`).
   - [Omega PR #30750](https://github.com/CathedralOS/Omega/pull/30750) — Canonicalized exact forwarded incoming-view loop element cells in Stage 06 so tail-recursive dynamic `@mutable [u8]` zeroization loops (`clear_slice_witnessed`) verify for arbitrary slice lengths.
 - **Remaining open upstream Omega specification gaps:**
-  1. [Omega #30622](https://github.com/CathedralOS/Omega/issues/30622) — First-class constant-time secret tainting and non-interference.
-  2. [Omega #30624](https://github.com/CathedralOS/Omega/issues/30624) — Recursive pure specification functions in executable contracts (closed-form SHA-2 rounds and whole-message streaming chunk invariance).
-  3. [Omega #30626](https://github.com/CathedralOS/Omega/issues/30626) — Checked `asm machine` cryptographic ISA catalog (AES-NI / PMULL / SHA2 / ADCS).
+  1. [Omega #30624](https://github.com/CathedralOS/Omega/issues/30624) — Recursive pure specification functions in executable contracts (closed-form SHA-2 rounds and whole-message streaming chunk invariance).
+  2. [Omega #30626](https://github.com/CathedralOS/Omega/issues/30626) — Checked `asm machine` cryptographic ISA catalog (AES-NI / PMULL / SHA2 / ADCS).

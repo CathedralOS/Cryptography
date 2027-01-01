@@ -4,9 +4,11 @@
 // and linear AccessPlan-enforced SecretKey lifecycle with proved key wipe.
 use curve25519/field.omg as fe;
 use mac/comparison.omg;
+use secret.omg as ct_secret;
 use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/secret.omg;
 use {omega}/language/core/types/reflect.omg;
 
 public data Status [copy] {
@@ -36,7 +38,16 @@ SecretKeyAccess satisfies |layout|::AccessPolicy {
         reaches none
     {
         mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(start)] });
-        |access|::allow_readers(@mutable plan, schema, [|reflect|::callable(public_key), |reflect|::callable(exchange), |reflect|::callable(close)]);
+        |access|::allow_readers(
+            @mutable plan,
+            schema,
+            [
+                |reflect|::callable(public_key),
+                |reflect|::callable(exchange),
+                |reflect|::callable(exchange_secret),
+                |reflect|::callable(close)
+            ]
+        );
         |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
         plan
     }
@@ -367,4 +378,43 @@ public machine diffie_hellman(
         $shared_out = SharedSecret { bytes: $raw };
         Status::Success
     }
+}
+
+// Opt-in first-class secret all-zero check over 32 secret bytes (`reaches none`).
+public machine is_all_zero32_secret(
+    bytes: @[|secret|::Secret<u8>; 32]
+) -> |secret|::Secret<bool8>
+    reaches none
+{
+    |ct_secret|::is_all_zero::<|secret|::Secrecy::Secret>(@bytes[..])
+}
+
+// Opt-in first-class secret contributory X25519 Diffie-Hellman (`reaches none`):
+// keeps the 32-byte shared secret sealed as `[Secret<u8>; 32]`, branchlessly
+// zeroes `shared_out` on a low-order peer point, and returns `ok: Secret<bool8>`.
+public machine diffie_hellman_secret(
+    scalar: @[u8; 32],
+    peer_public: @[u8; 32],
+    shared_out: @mutable [|secret|::Secret<u8>; 32]
+) -> |secret|::Secret<bool8>
+    reaches none
+{
+    mutable raw: [u8; 32] = scalarmult(scalar, peer_public);
+    mutable zeros: [u8; 32];
+    let is_zero: |secret|::Secret<bool8> = |ct_secret|::is_all_zero_secret(@raw[..]);
+    let ok: |secret|::Secret<bool8> = !is_zero;
+    |ct_secret|::select_secret32(ok, @raw, @zeros, shared_out);
+    |wipe|::wipe(@mutable raw[..]);
+    ok
+}
+
+// Opt-in first-class secret key agreement from a linear `SecretKey<'s>` (`reaches none`).
+public machine exchange_secret<'s>(
+    key: @SecretKey<'s>,
+    peer: @PublicKey,
+    shared_out: @mutable [|secret|::Secret<u8>; 32]
+) -> |secret|::Secret<bool8>
+    reaches none
+{
+    diffie_hellman_secret(@$key.secret, @peer.bytes, shared_out)
 }
