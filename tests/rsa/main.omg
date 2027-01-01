@@ -1,0 +1,210 @@
+// Pure-Omega RSA-2048, RSA-3072, and RSA-4096 verification tests against independent OpenSSL 3
+// RSASSA-PSS (SHA-256 & SHA-384) and RSASSA-PKCS1-v1_5 (SHA-256 & SHA-384) signatures plus
+// adversarial/Bleichenbacher/non-canonical DER and signature-range refusal checks.
+use {crypto_native}/rsa/verify.omg as rsa;
+use {omega}/language/core/collections/slice.omg;
+
+const MSG: [u8; 38] = "omega-rsa-verification-test-message-v1";
+const BAD_MSG: [u8; 38] = "omega-rsa-verification-test-message-v2";
+
+const N_2048_HEX: [u8; 512] = "a7a68dcb4c6ce9196e1096bed884a30459239b2c78a2d670ccbafca6b2ab0c714895d888aea580dc0650c62ef48a0522d2b116f0ef10b2c6e595b537b8dc5a52db3624606ba615e960c972386c1e3371adee6c7b0e75f8463d38d4a7ae8d770b5c8e73589900808b55a6c8099ca434b2190bc67027ca607afca182efd75c52d97788e6ed5a1f9c5efe8c3e84fbc2d5d076911f2eedab44026a8ff36aa0a5f58df805ce82e29c013b75134ae5ad7161e7303a01e72315750aed41f987d5097ec001079c9d117f69f9b058178e056751f8746e5f68c926dc91ec5e7985bde306af0e3fd379d7d605e4e74868673d9caf4d5b930778ea05b5ecae103b037c503389";
+const PSS256_2048_HEX: [u8; 512] = "0f718f485bc804ac5c314371cc3aa114ab137885bd05034849f09be7219dfeecf4f38ad3785bbbba4c0c04e27b9df49f7043fdd112680f12a1fd1b9bc21dee941c6902906b33b0caaf394702b765fa608ff94b61aaf161e2b69e4a86bedf6bb2adc45e1e786dc789e977ecc83112e959b4073ee1623bc337eed7f5df2d2cf0f3c13df9e7a19faaf68b261de49ac9c90b00b7f98e85c497cec33c3631588c83b953d63c20470ec13ff9a6d7a11ae5531e946fc9b1eec9e5cf12853149f48b18edce7413dbd424496a53b5c299eeb76a945fc33500ef28591570cec9c4728fada7797fac68af394cae6f47576d83fad1e50e0e8897caa97946fb5bea9b18131ae3";
+const PSS384_2048_HEX: [u8; 512] = "7713adb81ecfda568c41cf589fca94ee59b97044c9c467622de83df432208b3d809b972e154dde41064a3de20f78e7a663c1bc82b920f73a39305ce9b70801db5bff39469e60e96bcffcaf8fea100aeb7a0df32ad52d5a1cd381376aa2102ecd3dc7866f42028df55479affdac3006b89ba0d1f7b3e70ca13998c38e971a389604250b1abc0f9d4e95d2bc0fa94005d2c69e16e76d26236ec3b664fb34fbbf0ecfdf17bb72ac7f4b218cb882d948578ac5c5a24811ce851180494218ab278758bfbf4dc29119953457bfbd2e77a8a53b1b504870765875b3395d628e2fa70512a074ab2bc882c2fa97d89375b580d96d260dcf6e07456c4591dd5916aa62bc92";
+const PKCS256_2048_HEX: [u8; 512] = "1e0d0eaf511467470c06a05e96d69033c40293eac32bb0abae114c639499bb587056af52fc4115556c8fea0903cfb1f6e67f93df59a46e8d7862e4da87e0e3695db548f631886261b938459803d5feff495b87b3345c92876f5c7763b06825ee4a6631ecd2ce79e9b47e75db11d4aff201aea1b5b2c80aca3e93c41d0eedda7057d999b8b1484953967c826dbb2f86eadd323afa6f2aa881810d6a8c7e26895b6449c4ab5a76f7e889a852dfe50f37c0f25cebd5feb5d4d177a0dfd207f0b6fc56cb6f169c38c6481a24266b65b2cc63526827d10748285cf2ad4525fcd3c473c47f5978298f91a81518114bd2132f9ed48ce3aef3e0283a9e14a63d40740594";
+const PKCS384_2048_HEX: [u8; 512] = "439011300bb2e4183bd009bd8ca4dceeecde0d55bdb6f8a3a7e15f62e173324a6b36860a55990d9b886223c6f532e7714cb33cbd58aca50cbb99870a8538321cbeca1a527d0dab6a82bd067b62a90ae855307781989bf69b6b88d77a948229d0cc1e6738c5229523da1f08f95965199f2d4c9e9ed28d19e520270b50ce226232ab98093eb1e46ea821fc728af639f1366c1f141bc6848d82c5b4597b2dc0247722252ee370b116ed88900c2a5773d85b0480bafedd672159af5f77d4f91702da1fb69cbc17e2a001b7dd1bcd91103ea15decd4561ed28824e870fe8ae8419439b3cc7739047153e05f469f0dfc982e1aa60be3e0a9be1f2d44082c5135a21ad7";
+
+const N_3072_HEX: [u8; 768] = "c2548ddf596312c25d33d1e79946ea81776b734e751430fcfa977cf59d33cdc5e7fcfb26aaf8bf22ea10ca00c9ab89204c7b900da913da88c2567375ea5cd4271d8c70b31ac158e57f82166bce84d31926577827329b985e3403a1c22c662bab8b7dd615d91e9dd0acdac75032efceffa873f398ce872c80ee3bc22c3be8504be0eadcd4a9909035dbb6cc4d1efa98cf87479a5cbf443aceac826e9dffcdd37c444b838d20adf60ef608468627791e31952703902148fc81afa49d5895c8ef8f5169a964e0c11c247b46017decae1185747b88ee6683b6b2ea613a3fbad7bc6fa27be1a64fd7f8bf4c95006864821bf494bf0e6c26d7a0db62089599fa7b8732d2760b7b6c4cb8a14c54fce362074053f76533ce313a13611308a7b522b35c64f28e38fca5ec35dc3e8e827b2c925f8209817b60bf88534687a1adf0669f0073bd267391e825f47be4bad647cdbbd2a1c562029c49007804606bf998e95f92c9885d49a51ae2c6021cbf549b2aeda9e16ea4ca7543c804e8b8cfe9bb852da113";
+const PSS256_3072_HEX: [u8; 768] = "40aa834060e7ba5758bd99faefd28df2578d254a7c8a23d45773e5df90dea22ab1b0ef4e458594e38b29e9156b382f2c0c986345959c14f5dc8d6ea0268ae8591d5953c916a68b002e7c29d01f115a8a41182d66670216111d2cc7a7e6bb52ae4793a5225491542e6bb3b375cd913486904947e12885305b0dcb95ea223cae4b5676f198e2ec952fd2377c3fbe53e236b7e99f4dcc8d4aa195ac8569e9c6b0aca43a1c008cc9cdc50a8e4ffc58c0f0e5b729e9983b10fe6e00d9d70f9beb083bf2ea9d33f2acba7985209d53ca97e2f6d3c21f6b5d46f1091ee9206e0583dd04fd7392eaffcc493038ee5a64637106cc682ea070cd3c9798f7155dbe9a56dab2d1a2404f442df1b00fa64d02b41118a3c6079049cee9175d1d58afe677a8582fd222e0091b2369f554b3c4b83cb0e15aaf36a5a288ef25a8a7c2b1b2c08a9caab48f292bc8a75439d82886226cc1830af4ffe8c5fb4860e4715dd004f5f6692ef00fd1eeb57f801a7f366bf142c8fec9be790d9d2f4457b7cacdc673805a75fc";
+const PKCS384_3072_HEX: [u8; 768] = "4c62146aed9bb81fc9a2190068e3c8d220e0b7f0ea76bb77ec873f007d379c0129df37af822419f07c210cdef03202b344076b85f7406eb4140b5b694961914e1fcc78744788e09c5d025b6a65abf9400f3c1a714ae9d756182e60d6aaa02e0ad3d29258c9591ea12ee47de9466473bdbd98f3b5262c22940ddbc88daf80848bbd1930722d6498b27ad53f66c51239ec05968f064b2cbdf16f25e407e41c7535e3987cb2714ac8d07d0dcbc124a72c999a3813f5e02f552f7599dd279ff29a014ba618045a19bfdfa4526c47db0e0987e1b58173babd14eb5be3561684c577739d2e5731d67efa949ab6af31226060d7d4d9eab9daed5f914da1ad210f7f67d0e6fa187eea2328c2cb7affa261344feb195983fd0e2bc1480563e6cc433ec4578cb10d7496a32483177a4f6cf13736a572349ee25d658fed38846f5308668f253de5b11452f019e9a7b275d07896cbea12cf93d8774c865cdf10906b470920d13bf79ba7eeb733f92f11396cef650915bd3fe3a57ff8791f125d24e2693a63e8";
+
+const N_4096_HEX: [u8; 1024] = "eabe399ac8e1da3c0bfd8c0ac995dca93aadc19163bfa58ce282e38199866b5706dea44e32ec8cecf4dce673de6b80532aacd751c74b34d6ec145fbe8c11f62de66e425046ef221ecb4bc519c97909a6cccc92abb706c89d0bba844cb5df331e4e60a3c387210995df6c936bad95542c27c53b3d16ea02129272121623fc7e11300143f0d652ce9d223f7590cda63b93da9dad7213ba81c5321b163838c11dac19789dc996d38b4ca0c5703571179cf124d0661a9756f9626a3b42fc7cf6d9706206207f56d8a014db924a553c813ba6d102c347dab8b8ef95a868941fe36984f648ab2a5cf3860e75553b33b79c9e99ab7f47b23cd6ab098460ea3e64cc1873800bd924dc4a662d15470758b0c21a45bef154233cb72d717b103949f421cb073bff0e0fddd6a1d617d5bddde5f11629d7ccca68d738800024ff4db230c30e369f3b5233d56d0a07407f07ef569cf24d209411c01eb7debb2ec1478e651cc1c4008995e6c7fb4163a260a4782de3f256e2e47f0240221e57a240c8a3b7c2d147b0908bca93ba9047af1d0b67d267a4f7854e4e06e9304ecc8c152d3acf2e7cbc5b042ada02721e9cfa3e452540eb34d9a5b65aa92acfe5e751d1d8ff1ee93820bf282c998c588ba07c8f3a93b7fad572de31daec8624c5b0b6d8b6997bd6a7651588808a3cdee7b281258596c8ec3de1d2da8e9a878ca742d81c5d829d9eb265";
+const PSS256_4096_HEX: [u8; 1024] = "37add2e2d53fc3689c0b6aa1e5aed6508e8722db4116ebd8fa1840724351a93e200436179c1745e74a3f8bcc2a6a01586282e8f2d4779dec087a2c8b3e507ae5f6a7eb86ca0a385dc34bfb876483e2562e9c0c28e3bed49767b544cb697cf6b24274b7383c1d60d5ea79a1ad8afcaac3d6ba20da3e5917ff000a94171b0218853e0ce2c2974e0d87d8b52d4756d815ff4903c9040dc20dbde6e6ae82bfa97b0212df1a55ce9c28a9d93d945673212f04b4923f89f2d8984b93fba46badd737dec94b342298bd7526d67e48d5eb82c343e5890db98c411c815aef4be4c4714f08fe1d1a4f42d89b6a0efa255d884d3dff13b90b4350019d069f126e26771052e65326b7ac5446c0056471825e6a5e09e2292ef9024316c3e10c56aabf4b5ef275a5781f5406bc8af15275907af080514239e0a3151cbe36d381b5721967c7ab61661fe8214695e9f498071e40f54e01ce59aad290ace90f96d7f4c62584f21638e464a8107cee2b038792cde7946a2f68f6e8639f4c36465df3c0f25dcbd864a80ad14db9e05809f79b032c71c707531c65341ccbe9f64fbde18339da3947d02b1c281d706db594f1153f299a9b7fcc110073b1f67d0c83bfdfdbb9278646f0b46ed33c345506dfa919c767a4d7dfd82caf653353e08293c968b4ad006b8a1ef1f7020ebadaf8f2ebf1e5c94737706db6d12befedbf9a944e2143019730b0d1ff";
+const PSS384_4096_HEX: [u8; 1024] = "81586d5c70b7f28931af682fb980ca40f828e4a21edfa799aa69b541f3b0eec66fa5644a94bbe907d017aecbdfa64a9add8fcb894fab5b96356bf34518db289d332752d3a60146d7f694f037064815c54b307e918594f282f81bf36caab5556f090bfd69b0a622639b8ebb99c352dfc0d735f60e87549efc193d712dab2bc5a1b38ba79b7da7712023fb21a5195ff706e249685fc8f6109bb47b9ad05d700cd1d6134fc489a3dc093906026fa3639429d3132d627a89821bfea5939be6410de7469dc990b7c04139141c06afc5043d8a5a54df79bf9938770b2101657ead5bdfb8bcf1f9b22faf8d3107314eff08752dd2f980204863773b23dc33dff943dc708fcb3c01f4b0469a0f8339c79a7dceb813b5feed8e2731458ed975d928f7beff035444a07edea57174a50b0839345ef1ec82fe4610093e62b10e3d7f02518307cbad9dc54be81eef2dbdd0f012ae8e115dd747ca515f4e700e76fce883c4a2e9ae3df18b60c8028ce7fc0550630631f5bab9bae9a5e3047af40ecbbcea68dff756edfd6bc43ff2b5058d8572cc012eed68539bc261aa198c49a9b55dfef0dfaaa8f4715f873e67d5a658147fd80e1cecf3ec3aefb7a4c943cd0a898184cd2c4ff685e00586d985aee7fd2cad5326a557a1a11380e968de03a1e2f7f03ffb679be328bafe4169dda834b720b5f1d7f5baafc99cf88c49b470ffa52b0eee16c87d";
+const PKCS256_4096_HEX: [u8; 1024] = "93f0333b2dcd62f6ff51717f8fc9b17c1840212896aa7e2493f45a8890b862daaf7f403b726b6c650030477c1b0185126f73c55cabacc3a69f3147467ff28de69cc04c4a26414c476d5d7212171d7ecbf5195fcce767e93b8b5547fd201b7da112a1bf4c7c2a4300128f88cbc22c1fb4148ba87ac1fc8eac3e3c3330c38512593d42af9e9af8eae4fe4aac9000ea107b563ac18f99c9e3cf7fd1df86e3013c27eeeaf2eb38abd7bc19ff9c5368a1b14f5a423c84ed0e66f80cda58a5fd9894bd20f6f5a8d47558bdc73fd9ef27b3c4fa48d328e1afd645a10cd6f9e41d80ec1264af500d57ea93270e63ca04956183a9a991bd39e92f87c658995d462c3d67a9222f85ff8841440b0efaf0fab24491addbdb55e6f36db26fb1d97d7bb208d3b5fce3937f7560723120e4b09129aa9065121a39b2062ae601ca786de99992aca32d9b088f8db93fe1d2ebb961258d01073fd29a2d2ebd20149acef0af67ff4f6605d5ebc4abe6fd288f63cff2ca47b17c9a48ddcc9859f43496182125b7b307a79893d6299e5024a8f4d117e63d0e3e8969271b2581dde2facde46598a311643ca144976a653f8a2ce44905b2bc088634626b435d43c0c797934fa1aad9cde71199a5767d1941a28bda3303a0e8468567ab4c287cc5dbd6520b520bd5112d1e76c61892c8db3d922b8ed45f2833b1bcd809165e23849b20f451071cd595149f60";
+const PKCS384_4096_HEX: [u8; 1024] = "7216562f593bd92f36b29f9006795f458ef3c0cf51c5ad491ae2e866b093dae87680ed4c62796b97f70ff604960e55f1e63ff467d68e5e3760c57a18c4d3083ecaa479edf350f97e0b795334a10028fc20038d5063970eefd25dae71100b27a76ecfe404ef177d9cde5ae889bd2289b51f8ec5d53d67535529b70b83800021ef0eea32979fcbb8e2cf3097bc3e5b48d46061f08d54c65c97a80fc0c780b4c5bee8b905760be48ffd2fc3b1ea8437e5eab78f57f46aaa08d0c038c8266a14351872dfdb8156e24709d3216b3ed5cc9d519ed37349a17402880e41926a8fd6fbd8616a455cabcf1d32dc642bf55409852b15f73d1248afd3cfc7463145566efca722ee5e35735cf5a833d15a4dd3fea11763f54c939847919dbc7292c6efb4ff42ccf7c21885eb1ddca0e87d56d0286c62df72dd69235b80e40aaedf680afea693ceca81147765d887c3600d3cac7c00d616e079658c8e713b824273aee0b4cff053851a2bbeaddced22bc4c41125289c1666f7fa2895455422b32e6f0c3ac895a9f5ca9bde80b6964da907bcf5cf841027e8f28ee0a278b2899e9f27b027008790f23e36af4d7c658123006dad93d872d64547ae6315bb48c01cc64dd91959c6a8c92d781c44a2aa09cd8956e8671d81a72a472e091d7f236f688c15d37397a306a65873b4e44c1a37655ea6902bc4ca3c8bf4707b964a38daebfe33e73ec50cc";
+
+machine check(
+    cond: bool8
+)
+    crashes? Trap
+{
+    transition cond {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+machine hex_nibble(
+    ch: u8
+) -> u8
+    ensures result <= 15u8
+{
+    transition {
+        ch >= 48u8 && ch <= 57u8 -> ch - 48u8,
+        ch >= 97u8 && ch <= 102u8 -> ch - 87u8,
+        ch >= 65u8 && ch <= 70u8 -> ch - 55u8,
+        _ -> 0u8
+    }
+}
+
+machine decode_hex(
+    hex: @[u8],
+    out: @mutable [u8]
+)
+    requires hex.length == out.length * 2 && out.length <= 512
+{
+    walk(hex, out, 0);
+
+    machine walk(
+        src: @[u8],
+        dst: @mutable [u8],
+        i: u64
+    )
+        requires src.length == dst.length * 2 && i <= dst.length && dst.length <= 512
+        terminates by dst.length - i
+    {
+        let p: u64 = i * 2;
+        match i < dst.length && p + 1 < src.length {
+            true -> {
+                let hi: u8 = hex_nibble(src[p]);
+                let lo: u8 = hex_nibble(src[p + 1]);
+                dst[i] = (hi << 4u8) | lo;
+            },
+            false -> {}
+        };
+        transition i == dst.length {
+            true -> {},
+            false -> walk(src, dst, i + 1)
+        }
+    }
+}
+
+machine test_rsa_2048()
+    crashes? Trap
+{
+    mutable n: [u8; 256];
+    mutable pss256: [u8; 256];
+    mutable pss384: [u8; 256];
+    mutable pkcs256: [u8; 256];
+    mutable pkcs384: [u8; 256];
+    decode_hex(@N_2048_HEX[..], @mutable n[..]);
+    decode_hex(@PSS256_2048_HEX[..], @mutable pss256[..]);
+    decode_hex(@PSS384_2048_HEX[..], @mutable pss384[..]);
+    decode_hex(@PKCS256_2048_HEX[..], @mutable pkcs256[..]);
+    decode_hex(@PKCS384_2048_HEX[..], @mutable pkcs384[..]);
+
+    let key: |rsa|::PublicKey = |rsa|::parse_public_key(@n[..], 65537u64);
+    check(key.valid && key.mod_n.bit_len == 2048 && key.mod_n.byte_len == 256);
+
+    // DER positive INTEGER form (leading 0x00 sign byte because n[0] = 0xa7 >= 0x80).
+    mutable n_der: [u8; 257];
+    n_der[0] = 0x00u8;
+    _ = |slice|::copy_range::<u8>(@n[..], @mutable n_der[..], 0, 1, 256);
+    let e_der: [u8; 3] = [0x01u8, 0x00u8, 0x01u8];
+    let key_der: |rsa|::PublicKey = |rsa|::parse_public_key_der(@n_der[..], @e_der[..]);
+    check(key_der.valid && key_der.exponent == 65537u64 && key_der.mod_n.bit_len == 2048);
+
+    // Valid OpenSSL 3 signatures (all 4 schemes).
+    check(|rsa|::verify_pss_sha256(@key, @MSG[..], @pss256[..]));
+    check(|rsa|::verify_pss_sha384(@key, @MSG[..], @pss384[..]));
+    check(|rsa|::verify_pkcs1v15_sha256(@key, @MSG[..], @pkcs256[..]));
+    check(|rsa|::verify_pkcs1v15_sha384(@key, @MSG[..], @pkcs384[..]));
+    check(|rsa|::verify_pss_sha256(@key_der, @MSG[..], @pss256[..]));
+
+    // Wrong message refused across all 4 schemes.
+    check(!|rsa|::verify_pss_sha256(@key, @BAD_MSG[..], @pss256[..]));
+    check(!|rsa|::verify_pss_sha384(@key, @BAD_MSG[..], @pss384[..]));
+    check(!|rsa|::verify_pkcs1v15_sha256(@key, @BAD_MSG[..], @pkcs256[..]));
+    check(!|rsa|::verify_pkcs1v15_sha384(@key, @BAD_MSG[..], @pkcs384[..]));
+
+    // Cross-scheme confusion refused.
+    check(!|rsa|::verify_pss_sha384(@key, @MSG[..], @pss256[..]));
+    check(!|rsa|::verify_pss_sha256(@key, @MSG[..], @pss384[..]));
+    check(!|rsa|::verify_pkcs1v15_sha256(@key, @MSG[..], @pss256[..]));
+    check(!|rsa|::verify_pss_sha256(@key, @MSG[..], @pkcs256[..]));
+    check(!|rsa|::verify_pkcs1v15_sha384(@key, @MSG[..], @pkcs256[..]));
+    check(!|rsa|::verify_pkcs1v15_sha256(@key, @MSG[..], @pkcs384[..]));
+
+    // 1-bit signature tamper refused.
+    pss256[128] = pss256[128] ^ 0x01u8;
+    check(!|rsa|::verify_pss_sha256(@key, @MSG[..], @pss256[..]));
+    pkcs256[255] = pkcs256[255] ^ 0x80u8;
+    check(!|rsa|::verify_pkcs1v15_sha256(@key, @MSG[..], @pkcs256[..]));
+
+    // Non-canonical signature >= n and wrong-length signatures refused.
+    check(!|rsa|::verify_pss_sha256(@key, @MSG[..], @n[..]));
+    check(!|rsa|::verify_pkcs1v15_sha256(@key, @MSG[..], @n[..]));
+    check(!|rsa|::verify_pss_sha256(@key, @MSG[..], @pss384[0..255]));
+    check(!|rsa|::verify_pkcs1v15_sha256(@key, @MSG[..], @n_der[..]));
+
+    // Invalid keys and non-minimal DER refused.
+    check(!|rsa|::parse_public_key(@n[..], 1u64).valid);
+    check(!|rsa|::parse_public_key(@n[..], 65536u64).valid);
+    check(!|rsa|::parse_public_key(@n[0..255], 65537u64).valid);
+    // Negative DER (MSB set without leading 0x00) refused.
+    check(!|rsa|::parse_public_key_der(@n[..], @e_der[..]).valid);
+    // Non-minimal leading 0x00 in exponent refused.
+    let bad_e_der: [u8; 4] = [0x00u8, 0x01u8, 0x00u8, 0x01u8];
+    check(!|rsa|::parse_public_key_der(@n_der[..], @bad_e_der[..]).valid);
+    // Even modulus refused.
+    n[255] = n[255] & 0xfeu8;
+    check(!|rsa|::parse_public_key(@n[..], 65537u64).valid);
+}
+
+machine test_rsa_3072()
+    crashes? Trap
+{
+    mutable n: [u8; 384];
+    mutable pss256: [u8; 384];
+    mutable pkcs384: [u8; 384];
+    decode_hex(@N_3072_HEX[..], @mutable n[..]);
+    decode_hex(@PSS256_3072_HEX[..], @mutable pss256[..]);
+    decode_hex(@PKCS384_3072_HEX[..], @mutable pkcs384[..]);
+
+    let key: |rsa|::PublicKey = |rsa|::parse_public_key(@n[..], 65537u64);
+    check(key.valid && key.mod_n.bit_len == 3072 && key.mod_n.byte_len == 384);
+    check(|rsa|::verify_pss_sha256(@key, @MSG[..], @pss256[..]));
+    check(|rsa|::verify_pkcs1v15_sha384(@key, @MSG[..], @pkcs384[..]));
+    check(!|rsa|::verify_pss_sha256(@key, @BAD_MSG[..], @pss256[..]));
+    check(!|rsa|::verify_pkcs1v15_sha384(@key, @BAD_MSG[..], @pkcs384[..]));
+}
+
+machine test_rsa_4096()
+    crashes? Trap
+{
+    mutable n: [u8; 512];
+    mutable pss256: [u8; 512];
+    mutable pss384: [u8; 512];
+    mutable pkcs256: [u8; 512];
+    mutable pkcs384: [u8; 512];
+    decode_hex(@N_4096_HEX[..], @mutable n[..]);
+    decode_hex(@PSS256_4096_HEX[..], @mutable pss256[..]);
+    decode_hex(@PSS384_4096_HEX[..], @mutable pss384[..]);
+    decode_hex(@PKCS256_4096_HEX[..], @mutable pkcs256[..]);
+    decode_hex(@PKCS384_4096_HEX[..], @mutable pkcs384[..]);
+
+    let key: |rsa|::PublicKey = |rsa|::parse_public_key(@n[..], 65537u64);
+    check(key.valid && key.mod_n.bit_len == 4096 && key.mod_n.byte_len == 512);
+    check(|rsa|::verify_pss_sha256(@key, @MSG[..], @pss256[..]));
+    check(|rsa|::verify_pss_sha384(@key, @MSG[..], @pss384[..]));
+    check(|rsa|::verify_pkcs1v15_sha256(@key, @MSG[..], @pkcs256[..]));
+    check(|rsa|::verify_pkcs1v15_sha384(@key, @MSG[..], @pkcs384[..]));
+    check(!|rsa|::verify_pss_sha256(@key, @BAD_MSG[..], @pss256[..]));
+    check(!|rsa|::verify_pkcs1v15_sha384(@key, @BAD_MSG[..], @pkcs384[..]));
+    pss384[0] = pss384[0] ^ 0x01u8;
+    check(!|rsa|::verify_pss_sha384(@key, @MSG[..], @pss384[..]));
+}
+
+public machine main()
+    crashes? Trap
+{
+    test_rsa_2048();
+    test_rsa_3072();
+    test_rsa_4096();
+}

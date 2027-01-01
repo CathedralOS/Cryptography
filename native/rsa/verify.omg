@@ -1,0 +1,548 @@
+// Pure-Omega RFC 8017 RSASSA-PSS & RSASSA-PKCS1-v1_5 public-key verification
+// (SHA-256 and SHA-384, RSA-2048..RSA-4096, reaches none, zero FFI, zero allocation).
+//   - RSASSA-PKCS1-v1_5 (§8.2.2): full-width canonical EM construction + constant-time compare
+//     (immune to Bleichenbacher e=3 / trailing-garbage / missing-NULL DigestInfo attacks).
+//   - RSASSA-PSS (§8.1.2 / RFC 8446 §4.2.3): MGF1-SHA256 / MGF1-SHA384, exact emBits = modBits - 1
+//     leading-zero check, 0xbc trailer, exact salt_len == hLen (32B / 48B), constant-time H compare.
+use rsa/bigint.omg as big;
+use hash/sha256.omg;
+use hash/sha512.omg;
+use {omega}/language/core/collections/slice.omg;
+
+// RFC 8017 §9.2 DER DigestInfo prefixes (19 bytes each, including mandatory ASN.1 NULL parameter).
+const DIGEST_INFO_SHA256: [u8; 19] = [
+    0x30u8, 0x31u8, 0x30u8, 0x0du8, 0x06u8, 0x09u8, 0x60u8, 0x86u8, 0x48u8, 0x01u8, 0x65u8, 0x03u8, 0x04u8, 0x02u8, 0x01u8, 0x05u8, 0x00u8, 0x04u8, 0x20u8
+];
+
+const DIGEST_INFO_SHA384: [u8; 19] = [
+    0x30u8, 0x41u8, 0x30u8, 0x0du8, 0x06u8, 0x09u8, 0x60u8, 0x86u8, 0x48u8, 0x01u8, 0x65u8, 0x03u8, 0x04u8, 0x02u8, 0x02u8, 0x05u8, 0x00u8, 0x04u8, 0x30u8
+];
+
+public data PublicKey [copy]
+    requires !self.valid || (self.mod_n.valid && self.exponent >= 3u64 && (self.exponent & 1u64) == 1u64)
+{
+    valid: bool8;
+    mod_n: |big|::Modulus;
+    exponent: u64;
+}
+
+// Parse a validated RSA public key from canonical big-endian modulus bytes (`256..=512` bytes,
+// MSB != 0, odd) and odd public exponent `e >= 3`.
+public machine parse_public_key(
+    n_be: @[u8],
+    exponent: u64
+) -> PublicKey
+    ensures !result.valid || (result.mod_n.valid && result.mod_n.byte_len == n_be.length && result.exponent == exponent && result.exponent >= 3u64)
+    reaches none
+{
+    let exp_ok: bool8 = exponent >= 3u64 && (exponent & 1u64) == 1u64;
+    let m: |big|::Modulus = match exp_ok {
+        true -> |big|::parse_modulus(n_be),
+        false -> |big|::Modulus { .. }
+    };
+    transition !(exp_ok && m.valid) {
+        true -> PublicKey { .. },
+        false -> PublicKey { valid: true, mod_n: m, exponent: exponent }
+    }
+}
+
+// Parse a validated RSA public key from ASN.1 DER INTEGER value slices `(n_der, e_der)`,
+// enforcing minimal positive DER INTEGER encoding (optional single leading `0x00` only when
+// the next byte has bit 7 set).
+public machine parse_public_key_der(
+    n_der: @[u8],
+    e_der: @[u8]
+) -> PublicKey
+    reaches none
+{
+    let n_start: u64 = strip_der_sign(n_der);
+    let e_start: u64 = strip_der_sign(e_der);
+    let n_ok: bool8 = n_start < n_der.length && (n_der.length - n_start) >= |big|::MIN_MOD_BYTES && (n_der.length - n_start) <= |big|::MAX_MOD_BYTES;
+    let e_ok: bool8 = e_start < e_der.length && (e_der.length - e_start) >= 1 && (e_der.length - e_start) <= 8;
+    transition !(n_ok && e_ok) {
+        true -> PublicKey { .. },
+        false -> finish_der(@n_der[n_start..n_der.length], @e_der[e_start..e_der.length])
+    }
+
+    // Returns start index of canonical unsigned bytes, or `src.length` on non-minimal/negative DER.
+    machine strip_der_sign(
+        src: @[u8]
+    ) -> u64
+        ensures result <= src.length
+    {
+        let neg: bool8 = src.length == 0 || (src[0] & 0x80u8) != 0u8;
+        let has_lead_zero: bool8 = !neg && src[0] == 0u8;
+        let minimal_zero: bool8 = has_lead_zero && src.length >= 2 && (src[1] & 0x80u8) != 0u8;
+        transition {
+            neg -> src.length,
+            has_lead_zero && minimal_zero -> 1,
+            has_lead_zero -> src.length,
+            _ -> 0
+        }
+    }
+
+    machine parse_be_u64(
+        src: @[u8],
+        i: u64,
+        acc: u64
+    ) -> u64
+        requires i <= src.length && src.length <= 8
+        terminates by src.length - i
+    {
+        let next_acc: u64 = match i < src.length {
+            true -> (acc <<% 8u64) | (src[i] as u64),
+            false -> acc
+        };
+        transition i == src.length {
+            true -> next_acc,
+            false -> parse_be_u64(src, i + 1, next_acc)
+        }
+    }
+
+    machine finish_der(
+        n_bytes: @[u8],
+        e_bytes: @[u8]
+    ) -> PublicKey
+        requires e_bytes.length >= 1 && e_bytes.length <= 8
+    {
+        let exp: u64 = parse_be_u64(e_bytes, 0, 0u64);
+        parse_public_key(n_bytes, exp)
+    }
+}
+
+machine ct_bytes_equal(
+    a: @[u8],
+    b: @[u8]
+) -> bool8
+    reaches none
+{
+    transition a.length != b.length {
+        true -> false,
+        false -> walk(a, b, 0, 0u8)
+    }
+
+    machine walk(
+        x: @[u8],
+        y: @[u8],
+        i: u64,
+        diff: u8
+    ) -> bool8
+        requires x.length == y.length && i <= x.length
+        terminates by x.length - i
+    {
+        let next_diff: u8 = match i < x.length {
+            true -> diff | (x[i] ^ y[i]),
+            false -> diff
+        };
+        transition i == x.length {
+            true -> next_diff == 0u8,
+            false -> walk(x, y, i + 1, next_diff)
+        }
+    }
+}
+
+// RSA public verification primitive (RSAVP1): validates `sig.length == k` and `0 <= sig < n`,
+// computes `em = to_be_bytes(sig^e mod n, k)` into `em_out`.
+machine rsavp1(
+    key: @PublicKey,
+    sig: @[u8],
+    em_out: @mutable [u8; 512]
+) -> bool8
+    requires key.valid
+    reaches none
+{
+    let k: u64 = key.mod_n.byte_len;
+    transition sig.length != k || k < |big|::MIN_MOD_BYTES || k > |big|::MAX_MOD_BYTES {
+        true -> false,
+        false -> run_vp1(key, sig, em_out, k)
+    }
+
+    machine run_vp1(
+        pk: @PublicKey,
+        s_bytes: @[u8],
+        dst: @mutable [u8; 512],
+        k: u64
+    ) -> bool8
+        requires pk.valid && s_bytes.length == k && k >= |big|::MIN_MOD_BYTES && k <= |big|::MAX_MOD_BYTES
+    {
+        let s_int: |big|::BigUint = |big|::from_be_bytes(s_bytes);
+        let in_range: bool8 = |big|::limbs_lt(@s_int, @pk.mod_n.n, pk.mod_n.limb_count);
+        transition !in_range {
+            true -> false,
+            false -> finish_vp1(pk, @s_int, dst, k)
+        }
+    }
+
+    machine finish_vp1(
+        pk: @PublicKey,
+        s_int: @|big|::BigUint,
+        dst: @mutable [u8; 512],
+        k: u64
+    ) -> bool8
+        requires pk.valid && k >= |big|::MIN_MOD_BYTES && k <= |big|::MAX_MOD_BYTES
+    {
+        let m_int: |big|::BigUint = |big|::mod_pow_u64(s_int, pk.exponent, @pk.mod_n);
+        |big|::to_be_bytes(@m_int, k, @mutable dst[..]);
+        true
+    }
+}
+
+// =========================================================================
+// RFC 8017 §8.2.2 RSASSA-PKCS1-v1_5 Verification (SHA-256 and SHA-384)
+// =========================================================================
+
+machine verify_pkcs1v15_common(
+    key: @PublicKey,
+    prefix: @[u8; 19],
+    digest: @[u8],
+    sig: @[u8]
+) -> bool8
+    requires digest.length == 32 || digest.length == 48
+    reaches none
+{
+    transition !key.valid {
+        true -> false,
+        false -> run_check(key, prefix, digest, sig)
+    }
+
+    machine run_check(
+        pk: @PublicKey,
+        pfx: @[u8; 19],
+        dig: @[u8],
+        s: @[u8]
+    ) -> bool8
+        requires pk.valid && (dig.length == 32 || dig.length == 48)
+    {
+        let k: u64 = pk.mod_n.byte_len;
+        let t_len: u64 = 19 + dig.length;
+        // RFC 8017 §9.2: k >= tLen + 11 (always true for k >= 256, tLen <= 67).
+        mutable em: [u8; 512];
+        let vp_ok: bool8 = rsavp1(pk, s, @mutable em);
+        mutable expected: [u8; 512];
+        let ps_len: u64 = k - t_len - 3;
+        expected[0] = 0x00u8;
+        expected[1] = 0x01u8;
+        fill_ff(@mutable expected, 2, 2 + ps_len);
+        expected[2 + ps_len] = 0x00u8;
+        _ = |slice|::copy_range::<u8>(@pfx[..], @mutable expected[..], 0, 3 + ps_len, 19);
+        _ = |slice|::copy_range::<u8>(dig, @mutable expected[..], 0, 22 + ps_len, dig.length);
+        vp_ok && ct_bytes_equal(@em[0..k], @expected[0..k])
+    }
+
+    machine fill_ff(
+        dst: @mutable [u8; 512],
+        i: u64,
+        end: u64
+    )
+        requires i <= end && end <= 512
+        terminates by end - i
+    {
+        match i < end {
+            true -> {
+                dst[i] = 0xffu8;
+            },
+            false -> {}
+        };
+        transition i == end {
+            true -> {},
+            false -> fill_ff(dst, i + 1, end)
+        }
+    }
+}
+
+public machine verify_pkcs1v15_digest_sha256(
+    key: @PublicKey,
+    digest: @[u8; 32],
+    sig: @[u8]
+) -> bool8
+    reaches none
+{
+    verify_pkcs1v15_common(key, @DIGEST_INFO_SHA256, @digest[..], sig)
+}
+
+public machine verify_pkcs1v15_sha256(
+    key: @PublicKey,
+    message: @[u8],
+    sig: @[u8]
+) -> bool8
+    requires message.length in |sha256|::InputLength
+    reaches none
+{
+    let dig: [u8; 32] = |sha256|::digest(message);
+    verify_pkcs1v15_common(key, @DIGEST_INFO_SHA256, @dig[..], sig)
+}
+
+public machine verify_pkcs1v15_digest_sha384(
+    key: @PublicKey,
+    digest: @[u8; 48],
+    sig: @[u8]
+) -> bool8
+    reaches none
+{
+    verify_pkcs1v15_common(key, @DIGEST_INFO_SHA384, @digest[..], sig)
+}
+
+public machine verify_pkcs1v15_sha384(
+    key: @PublicKey,
+    message: @[u8],
+    sig: @[u8]
+) -> bool8
+    reaches none
+{
+    let d: |sha512|::Digest = |sha512|::hash(|sha512|::Variant::Sha384, message);
+    verify_pkcs1v15_common(key, @DIGEST_INFO_SHA384, @d.bytes[0..48], sig)
+}
+
+// =========================================================================
+// RFC 8017 §8.1.2 RSASSA-PSS Verification (MGF1-SHA256 and MGF1-SHA384)
+// =========================================================================
+
+// RFC 8017 §B.2.1 MGF1 XORed directly into `db[0..db_len]` for SHA-256 (`is_sha384 = false`)
+// or SHA-384 (`is_sha384 = true`).
+machine mgf1_xor(
+    seed: @[u8],
+    is_sha384: bool8,
+    db: @mutable [u8],
+    db_len: u64
+)
+    requires (seed.length == 32 && !is_sha384) || (seed.length == 48 && is_sha384)
+    requires db_len <= db.length && db_len <= 512
+    reaches none
+{
+    walk(seed, is_sha384, db, db_len, 0, 0u32);
+
+    machine walk(
+        sd: @[u8],
+        use384: bool8,
+        out: @mutable [u8],
+        len: u64,
+        pos: u64,
+        ctr: u32
+    )
+        requires (sd.length == 32 && !use384) || (sd.length == 48 && use384)
+        requires pos <= len && len <= out.length && len <= 512
+        terminates by len - pos
+    {
+        transition pos == len {
+            true -> {},
+            false -> step_block(sd, use384, out, len, pos, ctr)
+        }
+    }
+
+    machine step_block(
+        sd: @[u8],
+        use384: bool8,
+        out: @mutable [u8],
+        len: u64,
+        pos: u64,
+        ctr: u32
+    )
+        requires (sd.length == 32 && !use384) || (sd.length == 48 && use384)
+        requires pos < len && len <= out.length && len <= 512
+        terminates by len - pos
+    {
+        let hlen: u64 = sd.length;
+        mutable buf: [u8; 52];
+        _ = |slice|::copy_range::<u8>(sd, @mutable buf[..], 0, 0, hlen);
+        buf[hlen] = ((ctr >> 24u32) & 0xffu32) as u8;
+        buf[hlen + 1] = ((ctr >> 16u32) & 0xffu32) as u8;
+        buf[hlen + 2] = ((ctr >> 8u32) & 0xffu32) as u8;
+        buf[hlen + 3] = (ctr & 0xffu32) as u8;
+
+        mutable block: [u8; 48];
+        match use384 {
+            true -> {
+                let d: |sha512|::Digest = |sha512|::hash(|sha512|::Variant::Sha384, @buf[0..52]);
+                _ = |slice|::copy_range::<u8>(@d.bytes[0..48], @mutable block[..], 0, 0, 48);
+            },
+            false -> {
+                let d: [u8; 32] = |sha256|::digest(@buf[0..36]);
+                _ = |slice|::copy_range::<u8>(@d[..], @mutable block[..], 0, 0, 32);
+            }
+        };
+        let rem: u64 = len - pos;
+        let take: u64 = match rem < hlen {
+            true -> rem,
+            false -> hlen
+        };
+        xor_chunk(@block, out, pos, take, 0);
+        walk(sd, use384, out, len, pos + take, ctr +% 1u32)
+    }
+
+    machine xor_chunk(
+        blk: @[u8; 48],
+        out: @mutable [u8],
+        base: u64,
+        count: u64,
+        i: u64
+    )
+        requires i <= count && count <= 48 && base <= out.length && count <= out.length - base
+        terminates by count - i
+    {
+        match i < count {
+            true -> {
+                out[base + i] = out[base + i] ^ blk[i];
+            },
+            false -> {}
+        };
+        transition i == count {
+            true -> {},
+            false -> xor_chunk(blk, out, base, count, i + 1)
+        }
+    }
+}
+
+machine verify_pss_common(
+    key: @PublicKey,
+    m_hash: @[u8],
+    is_sha384: bool8,
+    sig: @[u8]
+) -> bool8
+    requires (m_hash.length == 32 && !is_sha384) || (m_hash.length == 48 && is_sha384)
+    reaches none
+{
+    transition !key.valid {
+        true -> false,
+        false -> run_pss(key, m_hash, is_sha384, sig)
+    }
+
+    machine run_pss(
+        pk: @PublicKey,
+        mh: @[u8],
+        use384: bool8,
+        s: @[u8]
+    ) -> bool8
+        requires pk.valid && ((mh.length == 32 && !use384) || (mh.length == 48 && use384))
+    {
+        let k: u64 = pk.mod_n.byte_len;
+        let hlen: u64 = mh.length;
+        // RFC 8017 §8.1.2: emBits = modBits - 1; emLen = ceil(emBits / 8).
+        let em_bits: u64 = pk.mod_n.bit_len - 1;
+        let em_len: u64 = (em_bits + 7) / 8;
+        mutable em_raw: [u8; 512];
+        let vp_ok: bool8 = rsavp1(pk, s, @mutable em_raw);
+        // When modBits % 8 == 1, em_len == k - 1 and em_raw[0] MUST be 0x00!
+        let lead_ok: bool8 = em_len == k || (em_len + 1 == k && em_raw[0] == 0x00u8);
+        let em_off: u64 = match em_len + 1 == k {
+            true -> 1,
+            false -> 0
+        };
+        transition !(vp_ok && lead_ok && em_off <= 1 && em_len <= 512 && em_len >= 2 * hlen + 2 && em_off + em_len <= 512 && em_bits <= em_len * 8
+                && em_len * 8 - em_bits <= 7) {
+            true -> false,
+            false -> check_em(@em_raw, em_off, em_len, em_bits, mh, use384)
+        }
+    }
+
+    machine check_em(
+        em_raw: @[u8; 512],
+        em_off: u64,
+        em_len: u64,
+        em_bits: u64,
+        mh: @[u8],
+        use384: bool8
+    ) -> bool8
+        requires ((mh.length == 32 && !use384) || (mh.length == 48 && use384))
+        requires em_off <= 1 && em_len <= 512 && em_len >= 2 * mh.length + 2 && em_off + em_len <= 512 && em_bits <= em_len * 8 && em_len * 8 - em_bits <= 7
+    {
+        let em: @[u8] = @em_raw[em_off..(em_off + em_len)];
+        let hlen: u64 = mh.length;
+        let db_len: u64 = em_len - hlen - 1;
+        let zero_bits: u64 = (em_len * 8) - em_bits;
+        let top_mask: u8 = match zero_bits == 0 {
+            true -> 0u8,
+            false -> ((0xffu64 << (8 - zero_bits)) & 0xffu64) as u8
+        };
+        let clear_mask: u8 = ((0xffu64 >> zero_bits) & 0xffu64) as u8;
+        let trailer_ok: bool8 = em[em_len - 1] == 0xbcu8;
+        let top_ok: bool8 = (em[0] & top_mask) == 0u8;
+
+        mutable db: [u8; 512];
+        _ = |slice|::copy_range::<u8>(@em[0..db_len], @mutable db[..], 0, 0, db_len);
+        let h_slice: @[u8] = @em[db_len..(db_len + hlen)];
+        mgf1_xor(h_slice, use384, @mutable db[..], db_len);
+        db[0] = db[0] & clear_mask;
+
+        // Enforce exact RFC 8446 §4.2.3 salt length (sLen == hLen):
+        // DB = 0x00*(db_len - hlen - 1) || 0x01 || salt(hlen)
+        let ps_len: u64 = db_len - hlen - 1;
+        let ps_zero_ok: bool8 = all_zero(@db[0..ps_len], 0);
+        let sep_ok: bool8 = db[ps_len] == 0x01u8;
+
+        // M' = 0x00*8 || mHash(hlen) || salt(hlen) -> 8 + 2*hlen bytes (72B for SHA-256, 104B for SHA-384)
+        mutable m_prime: [u8; 104];
+        _ = |slice|::copy_range::<u8>(mh, @mutable m_prime[..], 0, 8, hlen);
+        _ = |slice|::copy_range::<u8>(@db[(ps_len + 1)..db_len], @mutable m_prime[..], 0, 8 + hlen, hlen);
+
+        mutable h_prime: [u8; 48];
+        match use384 {
+            true -> {
+                let d: |sha512|::Digest = |sha512|::hash(|sha512|::Variant::Sha384, @m_prime[0..104]);
+                _ = |slice|::copy_range::<u8>(@d.bytes[0..48], @mutable h_prime[..], 0, 0, 48);
+            },
+            false -> {
+                let d: [u8; 32] = |sha256|::digest(@m_prime[0..72]);
+                _ = |slice|::copy_range::<u8>(@d[..], @mutable h_prime[..], 0, 0, 32);
+            }
+        };
+        trailer_ok && top_ok && ps_zero_ok && sep_ok && ct_bytes_equal(h_slice, @h_prime[0..hlen])
+    }
+
+    machine all_zero(
+        src: @[u8],
+        i: u64
+    ) -> bool8
+        requires i <= src.length
+        terminates by src.length - i
+    {
+        let nz: bool8 = i < src.length && src[i] != 0u8;
+        transition {
+            i == src.length -> true,
+            nz -> false,
+            _ -> all_zero(src, i + 1)
+        }
+    }
+}
+
+public machine verify_pss_digest_sha256(
+    key: @PublicKey,
+    digest: @[u8; 32],
+    sig: @[u8]
+) -> bool8
+    reaches none
+{
+    verify_pss_common(key, @digest[..], false, sig)
+}
+
+public machine verify_pss_sha256(
+    key: @PublicKey,
+    message: @[u8],
+    sig: @[u8]
+) -> bool8
+    requires message.length in |sha256|::InputLength
+    reaches none
+{
+    let dig: [u8; 32] = |sha256|::digest(message);
+    verify_pss_common(key, @dig[..], false, sig)
+}
+
+public machine verify_pss_digest_sha384(
+    key: @PublicKey,
+    digest: @[u8; 48],
+    sig: @[u8]
+) -> bool8
+    reaches none
+{
+    verify_pss_common(key, @digest[..], true, sig)
+}
+
+public machine verify_pss_sha384(
+    key: @PublicKey,
+    message: @[u8],
+    sig: @[u8]
+) -> bool8
+    reaches none
+{
+    let d: |sha512|::Digest = |sha512|::hash(|sha512|::Variant::Sha384, message);
+    verify_pss_common(key, @d.bytes[0..48], true, sig)
+}
