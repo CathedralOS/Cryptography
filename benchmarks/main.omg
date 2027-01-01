@@ -10,6 +10,8 @@ use {crypto_native}/curve25519/x25519.omg;
 use {crypto_native}/curve25519/ed25519.omg;
 use {crypto_native}/pq/ml_kem768.omg;
 use {crypto_native}/pq/ml_dsa65.omg;
+use {crypto_native}/pq/x25519_mlkem768.omg as hybrid_kem;
+use {crypto_native}/hpke/hpke.omg;
 use {omega}/language/core/collections/slice.omg;
 use {system}/time/time_host.omg;
 use {system}/console/console.omg;
@@ -26,16 +28,27 @@ data Operation [copy] {
     case X25519;
     case Ed25519Sign;
     case MlKem768Encap;
+    case MlKem768Decap;
     case MlDsa65Verify;
+    case MlDsa65Sign;
+    case X25519MlKem768Decap;
+    case HpkeSealOpen;
 }
 
 data BenchFixtures {
     key32: [u8; 32];
+    seed_z: [u8; 32];
     peer32: [u8; 32];
     nonce12: [u8; 12];
     kem_ek: |ml_kem768|::EncapsulationKey;
+    kem_dk_bytes: [u8; 2400];
+    kem_ct: |ml_kem768|::Ciphertext;
     dsa_pk: |ml_dsa65|::PublicKey;
+    dsa_sk_bytes: [u8; 4032];
     dsa_sig: |ml_dsa65|::Signature;
+    hybrid_server_share: |hybrid_kem|::ServerShare;
+    hpke_sk_r: [u8; 32];
+    hpke_pk_r: |x25519|::PublicKey;
 }
 
 machine main()
@@ -44,26 +57,39 @@ machine main()
     check_median();
     mutable data: [u8; 65536];
     |slice|::fill_bytes(@mutable data[..], 97);
-    let fixtures: BenchFixtures = build_fixtures(@data[..64]);
+    mutable hybrid_sk_buf: [u8; 2432];
+    mutable hybrid_share: |hybrid_kem|::ClientShare = |hybrid_kem|::ClientShare { .. };
+    mutable key32: [u8; 32];
+    |slice|::fill_bytes(@mutable key32[..], 0x42u8);
+    mutable seed_z: [u8; 32];
+    |slice|::fill_bytes(@mutable seed_z[..], 0x5au8);
+    let hybrid_dk: |hybrid_kem|::DecapsulationKey<'_> = |hybrid_kem|::generate(@key32, @seed_z, @key32, @mutable hybrid_sk_buf, @mutable hybrid_share);
+    let fixtures: BenchFixtures = build_fixtures(@data[..64], @hybrid_dk);
     |console|::Console::write_line("algorithm,bytes_per_call,calls,ticks,ticks_per_second,checksum");
     // Fixed workload checksums detect workload drift independently of clock
     // rate and elapsed time, and verify cross-architecture equivalence.
-    measure_hash(Operation::Sha256, "sha256", @data, @fixtures, [6418468, 345795, 17411]);
-    measure_hash(Operation::Sha512, "sha512", @data, @fixtures, [5533632, 490802, 15244]);
-    measure_hash(Operation::Sha3, "sha3_256", @data, @fixtures, [5952946, 481020, 18381]);
-    measure_hash(Operation::Hmac, "hmac_sha256", @data, @fixtures, [7046578, 574749, 16546]);
-    run(Operation::ChaCha20Block, "chacha20_block", @data[..64], @fixtures, 50000, 6419318);
-    run(Operation::ChaCha20SimdBlock, "chacha20_simd_block", @data[..64], @fixtures, 50000, 6419318);
-    run(Operation::ChaCha20Poly1305, "chacha20_poly1305", @data[..1024], @fixtures, 2048, 275836);
-    run(Operation::Aes256Gcm, "aes256_gcm", @data[..1024], @fixtures, 256, 29479);
-    run(Operation::X25519, "x25519", @data[..32], @fixtures, 32, 5257);
-    run(Operation::Ed25519Sign, "ed25519_sign", @data[..64], @fixtures, 32, 5724);
-    run(Operation::MlKem768Encap, "ml_kem768_encap", @data[..32], @fixtures, 32, 4853);
-    run(Operation::MlDsa65Verify, "ml_dsa65_verify", @data[..64], @fixtures, 32, 40);
+    measure_hash(Operation::Sha256, "sha256", @data, @fixtures, @hybrid_dk, [6418468, 345795, 17411]);
+    measure_hash(Operation::Sha512, "sha512", @data, @fixtures, @hybrid_dk, [5533632, 490802, 15244]);
+    measure_hash(Operation::Sha3, "sha3_256", @data, @fixtures, @hybrid_dk, [5952946, 481020, 18381]);
+    measure_hash(Operation::Hmac, "hmac_sha256", @data, @fixtures, @hybrid_dk, [7046578, 574749, 16546]);
+    run(Operation::ChaCha20Block, "chacha20_block", @data[..64], @fixtures, @hybrid_dk, 50000, 6419318);
+    run(Operation::ChaCha20SimdBlock, "chacha20_simd_block", @data[..64], @fixtures, @hybrid_dk, 50000, 6419318);
+    run(Operation::ChaCha20Poly1305, "chacha20_poly1305", @data[..1024], @fixtures, @hybrid_dk, 2048, 275836);
+    run(Operation::Aes256Gcm, "aes256_gcm", @data[..1024], @fixtures, @hybrid_dk, 256, 29479);
+    run(Operation::X25519, "x25519", @data[..32], @fixtures, @hybrid_dk, 32, 5257);
+    run(Operation::Ed25519Sign, "ed25519_sign", @data[..64], @fixtures, @hybrid_dk, 32, 5724);
+    run(Operation::MlKem768Encap, "ml_kem768_encap", @data[..32], @fixtures, @hybrid_dk, 32, 4853);
+    run(Operation::MlKem768Decap, "ml_kem768_decap", @data[..32], @fixtures, @hybrid_dk, 32, 4853);
+    run(Operation::MlDsa65Verify, "ml_dsa65_verify", @data[..64], @fixtures, @hybrid_dk, 32, 40);
+    run(Operation::MlDsa65Sign, "ml_dsa65_sign", @data[..64], @fixtures, @hybrid_dk, 8, 2568);
+    run(Operation::X25519MlKem768Decap, "x25519_mlkem768_decap", @data[..32], @fixtures, @hybrid_dk, 32, 4690);
+    run(Operation::HpkeSealOpen, "hpke_seal_open", @data[..1024], @fixtures, @hybrid_dk, 32, 4455);
+    |hybrid_kem|::close(move hybrid_dk);
 }
 
-machine build_fixtures(
-    message64: @[u8]
+machine build_fixtures<'s>(
+    message64: @[u8],
+    hybrid_dk: @|hybrid_kem|::DecapsulationKey<'s>
 ) -> BenchFixtures
     requires message64.length == 64
     crashes? Trap
@@ -76,25 +102,42 @@ machine build_fixtures(
     |slice|::fill_bytes(@mutable nonce12[..], 0x11u8);
     let peer32: [u8; 32] = |x25519|::scalarmult_base(@seed_z);
 
-    mutable kem_dk_buf: [u8; 2400];
-    mutable kem_ek: |ml_kem768|::EncapsulationKey;
-    let kem_dk: |ml_kem768|::DecapsulationKey<'_> = |ml_kem768|::generate(@mutable kem_dk_buf, @key32, @seed_z, @mutable kem_ek);
-    |ml_kem768|::close(move kem_dk);
+    mutable kem_dk_bytes: [u8; 2400];
+    mutable kem_ek_bytes: [u8; 1184];
+    |ml_kem768|::keygen_internal(@key32, @seed_z, @mutable kem_ek_bytes, @mutable kem_dk_bytes);
+    let kem_ek: |ml_kem768|::EncapsulationKey = |ml_kem768|::EncapsulationKey { bytes: kem_ek_bytes };
+    let kem_enc: |ml_kem768|::EncapResult = |ml_kem768|::encapsulate_deterministic(@kem_ek, @key32);
 
-    mutable dsa_sk_buf: [u8; 4032];
-    mutable dsa_pk: |ml_dsa65|::PublicKey;
-    let dsa_sk: |ml_dsa65|::SigningKey<'_> = |ml_dsa65|::generate(@mutable dsa_sk_buf, @key32, @mutable dsa_pk);
-    let signed: |ml_dsa65|::SignResult = |ml_dsa65|::sign_deterministic(@dsa_sk, message64, "");
-    |ml_dsa65|::close(move dsa_sk);
+    mutable dsa_sk_bytes: [u8; 4032];
+    mutable dsa_pk_bytes: [u8; 1952];
+    |ml_dsa65|::keygen_internal(@key32, @mutable dsa_pk_bytes, @mutable dsa_sk_bytes);
+    let dsa_pk: |ml_dsa65|::PublicKey = |ml_dsa65|::PublicKey { bytes: dsa_pk_bytes };
+    mutable zero_rnd: [u8; 32];
+    let signed: |ml_dsa65|::SignResult = |ml_dsa65|::sign_pure(@dsa_sk_bytes, message64, "", @zero_rnd);
 
-    transition signed.status in |ml_dsa65|::Status::Success {
-        true -> BenchFixtures {
+    let hybrid_share: |hybrid_kem|::ClientShare = |hybrid_kem|::client_share(hybrid_dk);
+    let hybrid_enc: |hybrid_kem|::EncapResult = |hybrid_kem|::encapsulate_deterministic(@hybrid_share, @key32, @seed_z);
+    mutable hpke_sk_r: [u8; 32];
+    mutable hpke_pk_r: |x25519|::PublicKey = |x25519|::PublicKey { .. };
+    |hpke|::derive_keypair(@seed_z, @mutable hpke_sk_r, @mutable hpke_pk_r);
+
+    let ok: bool8 = (kem_enc.status in |ml_kem768|::Status::Success) && (signed.status in |ml_dsa65|::Status::Success) && (hybrid_enc.status in |hybrid_kem|::Status::Success);
+    transition ok {
+        true ->
+            BenchFixtures {
                 key32: key32,
+                seed_z: seed_z,
                 peer32: peer32,
                 nonce12: nonce12,
                 kem_ek: kem_ek,
+                kem_dk_bytes: kem_dk_bytes,
+                kem_ct: kem_enc.ciphertext,
                 dsa_pk: dsa_pk,
-                dsa_sig: signed.signature
+                dsa_sk_bytes: dsa_sk_bytes,
+                dsa_sig: signed.signature,
+                hybrid_server_share: hybrid_enc.server_share,
+                hpke_sk_r: hpke_sk_r,
+                hpke_pk_r: hpke_pk_r
             },
         false -> {
             crash Trap;
@@ -118,18 +161,19 @@ machine check_median()
     }
 }
 
-machine measure_hash(
+machine measure_hash<'s>(
     op: Operation,
     name: @[u8],
     data: @[u8; 65536],
     fixtures: @BenchFixtures,
+    hybrid_dk: @|hybrid_kem|::DecapsulationKey<'s>,
     expected: [u64; 3]
 )
     crashes? Trap
 {
-    run(op, name, @data[..32], fixtures, 50000, expected[0]);
-    run(op, name, @data[..1024], fixtures, 4096, expected[1]);
-    run(op, name, @data[..], fixtures, 128, expected[2]);
+    run(op, name, @data[..32], fixtures, hybrid_dk, 50000, expected[0]);
+    run(op, name, @data[..1024], fixtures, hybrid_dk, 4096, expected[1]);
+    run(op, name, @data[..], fixtures, hybrid_dk, 128, expected[2]);
 }
 
 data TrialResult [copy] {
@@ -137,11 +181,12 @@ data TrialResult [copy] {
     checksum: u64;
 }
 
-machine run(
+machine run<'s>(
     op: Operation,
     name: @[u8],
     input: @[u8],
     fixtures: @BenchFixtures,
+    hybrid_dk: @|hybrid_kem|::DecapsulationKey<'s>,
     calls: u64,
     expected: u64
 )
@@ -149,11 +194,11 @@ machine run(
     crashes? Trap
 {
     let hz: u64 = |time_host|::TimeHost::monotonic_ticks_per_second();
-    let r0: TrialResult = trial(op, input, fixtures, calls, expected);
-    let r1: TrialResult = trial(op, input, fixtures, calls, expected);
-    let r2: TrialResult = trial(op, input, fixtures, calls, expected);
-    let r3: TrialResult = trial(op, input, fixtures, calls, expected);
-    let r4: TrialResult = trial(op, input, fixtures, calls, expected);
+    let r0: TrialResult = trial(op, input, fixtures, hybrid_dk, calls, expected);
+    let r1: TrialResult = trial(op, input, fixtures, hybrid_dk, calls, expected);
+    let r2: TrialResult = trial(op, input, fixtures, hybrid_dk, calls, expected);
+    let r3: TrialResult = trial(op, input, fixtures, hybrid_dk, calls, expected);
+    let r4: TrialResult = trial(op, input, fixtures, hybrid_dk, calls, expected);
     let samples: [u64; 5] = [r0.ticks, r1.ticks, r2.ticks, r3.ticks, r4.ticks];
     let ticks: u64 = median(@samples, 0);
     transition {
@@ -164,10 +209,11 @@ machine run(
     }
 }
 
-machine trial(
+machine trial<'s>(
     op: Operation,
     input: @[u8],
     fixtures: @BenchFixtures,
+    hybrid_dk: @|hybrid_kem|::DecapsulationKey<'s>,
     calls: u64,
     expected: u64
 ) -> TrialResult
@@ -175,9 +221,9 @@ machine trial(
     ensures result.ticks > 0
     crashes? Trap
 {
-    let warm: u64 = loop_calls(op, input, fixtures, 8, 0);
+    let warm: u64 = loop_calls(op, input, fixtures, hybrid_dk, 8, 0);
     let before: u64 = |time_host|::TimeHost::monotonic_ticks();
-    let checksum: u64 = loop_calls(op, input, fixtures, calls, warm);
+    let checksum: u64 = loop_calls(op, input, fixtures, hybrid_dk, calls, warm);
     let after: u64 = |time_host|::TimeHost::monotonic_ticks();
     transition {
         after > before && checksum == expected -> TrialResult { ticks: after - before, checksum: checksum },
@@ -261,10 +307,11 @@ machine eval_aes_gcm(
     ct[index] ^ tag.bytes[index % 16]
 }
 
-machine eval_op(
+machine eval_op<'s>(
     op: Operation,
     input: @[u8],
     fixtures: @BenchFixtures,
+    hybrid_dk: @|hybrid_kem|::DecapsulationKey<'s>,
     left: u64,
     index: u64
 ) -> u8
@@ -283,9 +330,127 @@ machine eval_op(
         Operation::X25519 -> |x25519|::scalarmult(@fixtures.key32, @fixtures.peer32)[index],
         Operation::Ed25519Sign -> |ed25519|::sign_with_seed(@fixtures.key32, input)[index],
         Operation::MlKem768Encap -> |ml_kem768|::encapsulate_deterministic(@fixtures.kem_ek, @fixtures.key32).shared_secret.bytes[index],
-        Operation::MlDsa65Verify -> eval_ml_dsa_verify(input, fixtures)
+        Operation::MlKem768Decap -> |ml_kem768|::decapsulate_raw(@fixtures.kem_dk_bytes, @fixtures.kem_ct).bytes[index],
+        Operation::MlDsa65Verify -> eval_ml_dsa_verify(input, fixtures),
+        Operation::MlDsa65Sign -> eval_ml_dsa_sign(input, fixtures, index),
+        Operation::X25519MlKem768Decap -> eval_hybrid_decap(hybrid_dk, fixtures, index),
+        Operation::HpkeSealOpen -> eval_hpke_checked(input, fixtures, index)
     };
     byte
+}
+
+machine eval_ml_dsa_sign(
+    input: @[u8],
+    fixtures: @BenchFixtures,
+    index: u64
+) -> u8
+    requires index < 32
+    reaches none
+{
+    mutable zero_rnd: [u8; 32];
+    |ml_dsa65|::sign_pure(@fixtures.dsa_sk_bytes, input, "", @zero_rnd).signature.bytes[index]
+}
+
+machine eval_hybrid_decap<'s>(
+    hybrid_dk: @|hybrid_kem|::DecapsulationKey<'s>,
+    fixtures: @BenchFixtures,
+    index: u64
+) -> u8
+    requires index < 32
+    reaches none
+{
+    mutable ss: |hybrid_kem|::SharedSecret = |hybrid_kem|::SharedSecret { .. };
+    _ = |hybrid_kem|::decapsulate(hybrid_dk, @fixtures.hybrid_server_share, @mutable ss);
+    ss.bytes[index] ^ ss.bytes[index + 32u64]
+}
+
+machine eval_hpke_checked(
+    input: @[u8],
+    fixtures: @BenchFixtures,
+    index: u64
+) -> u8
+    requires input.length >= 32 && input.length <= 65536 && index < 32
+    reaches none
+{
+    mutable sender_buf: [u8; 76];
+    mutable recip_buf: [u8; 76];
+    transition input.length <= 1024 {
+        true -> eval_hpke_seal_open(input, fixtures, index, @mutable sender_buf, @mutable recip_buf),
+        false -> 0u8
+    }
+}
+
+machine eval_hpke_seal_open<'s, 'r>(
+    input: @[u8],
+    fixtures: @BenchFixtures,
+    index: u64,
+    sender_buf: @'s mutable [u8; 76],
+    recip_buf: @'r mutable [u8; 76]
+) -> u8
+    requires input.length >= 32 && input.length <= 1024 && index < 32
+    reaches none
+{
+    mutable enc: |hpke|::EncapsulatedKey = |hpke|::EncapsulatedKey { .. };
+    let sender_res: |hpke|::SenderSetupOutcome<'s> = |hpke|::setup_base_sender_deterministic(
+        |hpke|::AeadId::Aes256Gcm,
+        @fixtures.hpke_pk_r,
+        "bench",
+        @fixtures.key32,
+        @mutable enc,
+        sender_buf
+    );
+    mutable out: u8 = 0u8;
+    match move sender_res {
+        |hpke|::SenderSetupOutcome::Ready { context as sender } -> {
+            out = hpke_with_sender(move sender, @enc, input, fixtures, index, recip_buf);
+        },
+        |hpke|::SenderSetupOutcome::LowOrderPeerKey -> {}
+    };
+    out
+
+    machine hpke_with_sender<'a, 'b>(
+        sender: |hpke|::SenderContext<'a>,
+        enc: @|hpke|::EncapsulatedKey,
+        input: @[u8],
+        fixtures: @BenchFixtures,
+        index: u64,
+        recip_buf: @'b mutable [u8; 76]
+    ) -> u8
+        requires input.length >= 32 && input.length <= 1024 && index < 32
+        reaches none
+    {
+        mutable s_ctx: |hpke|::SenderContext<'a> = move sender;
+        mutable ct: [u8; 1024];
+        mutable tag: |hpke|::Tag;
+        _ = |hpke|::sender_seal(@mutable s_ctx, @input[..32], input, @mutable ct[..input.length], @mutable tag);
+        |hpke|::close_sender(move s_ctx);
+        let recip_res: |hpke|::RecipientSetupOutcome<'b> = |hpke|::setup_base_recipient(|hpke|::AeadId::Aes256Gcm, enc, @fixtures.hpke_sk_r, "bench", recip_buf);
+        mutable r_out: u8 = 0u8;
+        match move recip_res {
+            |hpke|::RecipientSetupOutcome::Ready { context as recipient } -> {
+                r_out = hpke_with_recipient(move recipient, input, @ct, @tag, index);
+            },
+            |hpke|::RecipientSetupOutcome::LowOrderPeerKey -> {}
+        };
+        r_out
+    }
+
+    machine hpke_with_recipient<'b>(
+        recipient: |hpke|::RecipientContext<'b>,
+        input: @[u8],
+        ct: @[u8; 1024],
+        tag: @|hpke|::Tag,
+        index: u64
+    ) -> u8
+        requires input.length >= 32 && input.length <= 1024 && index < 32
+        reaches none
+    {
+        mutable r_ctx: |hpke|::RecipientContext<'b> = move recipient;
+        mutable pt: [u8; 1024];
+        _ = |hpke|::recipient_open(@mutable r_ctx, @input[..32], @ct[..input.length], tag, @mutable pt[..input.length]);
+        |hpke|::close_recipient(move r_ctx);
+        pt[index] ^ tag.bytes[index % 16]
+    }
 }
 
 machine eval_chacha_aead_checked(
@@ -329,10 +494,11 @@ machine eval_ml_dsa_verify(
     }
 }
 
-machine loop_calls(
+machine loop_calls<'s>(
     op: Operation,
     input: @[u8],
     fixtures: @BenchFixtures,
+    hybrid_dk: @|hybrid_kem|::DecapsulationKey<'s>,
     left: u64,
     checksum: u64
 ) -> u64
@@ -340,14 +506,15 @@ machine loop_calls(
     terminates by left
 {
     transition {
-        left > 0 -> step(op, input, fixtures, left, checksum),
+        left > 0 -> step(op, input, fixtures, hybrid_dk, left, checksum),
         _ -> checksum
     }
 
-    machine step(
+    machine step<'s>(
         op: Operation,
         input: @[u8],
         fixtures: @BenchFixtures,
+        hybrid_dk: @|hybrid_kem|::DecapsulationKey<'s>,
         left: u64,
         checksum: u64
     ) -> u64
@@ -355,8 +522,8 @@ machine loop_calls(
         terminates by left
     {
         let index: u64 = left % 32;
-        let byte: u8 = eval_op(op, input, fixtures, left, index);
-        loop_calls(op, input, fixtures, left - 1, checksum +% (byte as u64))
+        let byte: u8 = eval_op(op, input, fixtures, hybrid_dk, left, index);
+        loop_calls(op, input, fixtures, hybrid_dk, left - 1, checksum +% (byte as u64))
     }
 }
 

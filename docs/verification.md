@@ -338,20 +338,22 @@ and `linux_arm64`), writing the audit report to `build/constant-time-audit.txt`
 2. **Branchless straight-line secret & core routines:** fails on any unexpected
    conditional branch (`jcc` on x86-64 excluding Omega's exact 17-instruction
    fixed-size inline struct-copy sequence; `b.cond`/`cbz`/`cbnz`/`tbz`/`tbnz`
-   on ARM64) across 106 audited policy entries (108 compiled symbols) covering MAC
+   on ARM64) across 112 audited policy entries (114 compiled symbols) covering MAC
    comparison (`equal32`, `equal64`), ChaCha20 portable and checked `asm machine`
    SIMD (`block`, `block_simd`, `run_double_rounds`, `xor_bytes`, `xor_stream`),
    Poly1305 (`absorb_block`, `finalize`), 4-block parallel bitsliced AES-256 and
    branchless GHASH (`pack_4blocks`, `unpack_4blocks`, `pack_rk_broadcast`,
    `shift_rows64`, `full_round64`, `encrypt_planes64`, `sbox_byte`, `sub_word4`,
    `expand_key`, `encrypt_block`, `gctr_quad_loop`, `gctr_tail_step`,
-   `wipe_planes64`, `mul_byte`, `absorb_padded`, `absorb_partial`,
+   `wipe_planes64`, `clmul64`, `absorb_padded`, `absorb_partial`,
    `compute_tag`), key/plaintext wipes including
    [`native/wipe.omg`](../native/wipe.omg) (`write_cell`, `wipe`,
    `wipe_secret_remaining`), Field25519 (`sub`, `mul`, `canonicalize_witnessed`,
-   `canonicalize`, `to_bytes`), Ed25519 scalars, point addition, key derivation,
-   and signing (`shift_add_bit_mod_l`, `add_raw_mod_l`, `reduce64_to_bytes`,
-   `muladd_bytes`, `point_add`, `scalar_mul_loop`, `public_key_from_seed`,
+   `canonicalize`, `to_bytes`), Ed25519 scalars, point arithmetic, fixed-base
+   2x4-way Niels comb tables, key derivation, and signing (`shift_add_bit_mod_l`,
+   `add_raw_mod_l`, `reduce64_to_bytes`, `muladd_bytes`, `point_add`,
+   `point_double`, `point_add_niels`, `ct_select_niels`, `select_lo`, `select_hi`,
+   `scalar_mul_loop`, `scalar_mul_base_loop`, `public_key_from_seed`,
    `sign_with_seed`, `sha512_two`, `sha512_three`), X25519 (`ladder_step`,
    `scalarmult`), 100% of ML-KEM-768 and ML-DSA-65 NTT/INTT/basemul
    (`block_loop`, `pair_loop`), polynomial, norm, encoding, implicit-rejection,
@@ -365,8 +367,9 @@ and `linux_arm64`), writing the audit report to `build/constant-time-audit.txt`
    load/store or ARM64 register-offset `LDR`/`STR` in straight-line secret
    arithmetic routines (`chacha20::{block,xor_stream}`, `chacha20_simd::block_simd`,
    `poly1305::{absorb_block,finalize}`, `aes256::{pack_4blocks,unpack_4blocks,shift_rows64,full_round64,encrypt_planes64,sbox_byte,sub_word4,encrypt_block,wipe_planes64}`,
-   `ghash::mul_byte`, `field::*`, `scalar::{shift_add_bit_mod_l,add_raw_mod_l}`,
-   `x25519::ladder_step`, `ed25519::{point_add,public_key_from_seed,sign_with_seed,sha512_two,sha512_three}`,
+   `ghash::clmul64`, `field::*`, `scalar::{shift_add_bit_mod_l,add_raw_mod_l}`,
+   `x25519::ladder_step`, `ed25519::{point_add,point_double,point_add_niels,public_key_from_seed,sign_with_seed,sha512_two,sha512_three}`,
+   `ed25519_table::{ct_select_niels,select_lo,select_hi}`,
    and `wipe::{write_cell,wipe,wipe_secret_remaining}`).
 
 [`native/aead/chacha20_simd.omg`](../native/aead/chacha20_simd.omg) is also
@@ -383,9 +386,10 @@ divisions, and zero register-indexed memory accesses on both architectures.
 is the median of five trials. Every batch begins with eight warm-up calls
 outside the timed region. The timed calls use a monotonic clock. The checksum
 includes warm-up results and must match the pinned cross-architecture reference
-for each of the 20 workloads (12 SHA-2/SHA-3/HMAC rows plus `chacha20_block`,
+for each of the 24 workloads (12 SHA-2/SHA-3/HMAC rows plus `chacha20_block`,
 `chacha20_simd_block`, `chacha20_poly1305`, `aes256_gcm`, `x25519`,
-`ed25519_sign`, `ml_kem768_encap`, and `ml_dsa65_verify`). On Linux x86-64,
+`ed25519_sign`, `ml_kem768_encap`, `ml_kem768_decap`, `ml_dsa65_verify`,
+`ml_dsa65_sign`, `x25519_mlkem768_decap`, and `hpke_seal_open`). On Linux x86-64,
 `chacha20_simd_block` (SSE2) runs ~3.4× faster than portable `chacha20_block`
 while matching the exact same checksum (`6419318`).
 
@@ -398,7 +402,7 @@ compiler. Shared CI runners establish no absolute performance guarantee.
 On a stable host, save `build/benchmarks/results.csv` before changing
 the implementation, run `make benchmark` again, then run
 `make compare-benchmarks BASELINE=before.csv`. The [Omega checker](../benchmarks/compare/main.omg)
-requires all 20 workloads in order, matching clock frequencies, and matching checksums.
+requires all 24 workloads in order, matching clock frequencies, and matching checksums.
 The target joins each pair with a pipe character to preserve the boundary
 between CSV rows. Each side must contain exactly six fields.
 It prints the offending pair and exits unsuccessfully if a batch median
@@ -408,7 +412,7 @@ the parser on its own report and tests the threshold with synthetic rows.
 Only comparing separate reports measures a change.
 
 Each target validates its own timed report before CI compares workloads.
-Both x86-64 and ARM64 run all 20 workloads with the same algorithm names, byte
+Both x86-64 and ARM64 run all 24 workloads with the same algorithm names, byte
 counts, call counts, and checksums. CI compares those four columns and retains
 the timings and CPU descriptions in the `platform-benchmarks` artifact.
 
