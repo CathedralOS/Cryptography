@@ -3,12 +3,12 @@
 Start with the [checked properties](verification.md#what-omega-checks).
 These examples explain why the SHA-2 implementation uses direct byte
 observations, fixed output positions and a separate executable model.
-The library and CI use [Omega e721410a29a](https://github.com/CathedralOS/Omega/tree/e721410a29aefc1cb673fc643f1cc3872dabc81d).
+The library and CI use [Omega 8e2992f8d01](https://github.com/CathedralOS/Omega/tree/8e2992f8d01e7fd2354aea6206c631e20e266b02).
 Recheck the examples when evaluating a newer compiler.
 
 ## Observing a byte
 
-The core [little-endian load](https://github.com/CathedralOS/Omega/blob/e721410a29aefc1cb673fc643f1cc3872dabc81d/source/library/core/collections/byte_observation.omg)
+The core [little-endian load](https://github.com/CathedralOS/Omega/blob/8e2992f8d01e7fd2354aea6206c631e20e266b02/source/library/core/collections/byte_observation.omg)
 requires space for eight bytes. Its declaration supplies no postcondition
 relating the returned bits to indexed input bytes. The following goal
 produced an incomplete proof diagnostic (code 36) on the pinned compiler.
@@ -212,7 +212,7 @@ refused the view with `UnsupportedOperationInScalarFunction`. The same
 shape reproduced with a linear record containing a fixed byte array and
 a counter, without a hash. Keeping the shared view in the borrowed
 helper works on both supported targets. The
-[native view rules](https://github.com/CathedralOS/Omega/blob/ecdf4ae33982a7c0780e039916d7f1af86f4ddbd/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
+[native view rules](https://github.com/CathedralOS/Omega/blob/8e2992f8d01e7fd2354aea6206c631e20e266b02/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
 require a compiler to reject placements it cannot realize. Recheck
 native builds as well as contracts when moving these calls.
 
@@ -350,7 +350,12 @@ encoding is statically proved canonical without runtime range branches or
   be elided on normal return. The ordinary zero loop remains alongside `wipe`
   where functional zero postconditions are proved; compiler spills, register
   copies, and abnormal exits remain outside its scope.
-- **Upstream compiler fixes landed (included in pinned `ecdf4ae3398`):**
+- **Upstream compiler fixes landed (included in pinned `8e2992f8d01`):**
+  - [Omega PR #31153](https://github.com/CathedralOS/Omega/pull/31153) — Restored Stage 05 admission of non-kernel contract predicates and scalar helpers while preserving `#31129`'s executable machine refusal and non-exportability checks.
+  - [Omega PR #31149](https://github.com/CathedralOS/Omega/pull/31149) — Ratified checked target timing-state specification (`PSTATE.DIT` / `sb` on AArch64 EL0 and platform-admitted DOITM on x86-64; compiler lowering tracked in [Omega #31016](https://github.com/CathedralOS/Omega/issues/31016)).
+  - [Omega PR #31142](https://github.com/CathedralOS/Omega/pull/31142) — Admitted DOIT/DIT-safe packed SIMD operations on `Secret` lanes (`chacha20_simd::block_simd_secret` and `hchacha20_simd_secret`).
+  - [Omega PR #31116](https://github.com/CathedralOS/Omega/pull/31116) + [Omega PR #31018](https://github.com/CathedralOS/Omega/pull/31018) — Admitted `LayoutStorage` + `AccessPolicy` (`FieldAccess::External`) on refined `data` types with `requires` clauses and fixed Psi typed-view alignment checks, enabling direct `CoeffQ::Observable` wiping in `ml_kem768.omg` and `ml_dsa65.omg`.
+  - [Omega PR #31113](https://github.com/CathedralOS/Omega/pull/31113) — Fixed `FactTransportAccounting` false rejections on widened arithmetic paths.
   - [Omega #30622](https://github.com/CathedralOS/Omega/issues/30622) (spec [PR #30769](https://github.com/CathedralOS/Omega/pull/30769), implementation `#30770`–`#30775`, [PR #30907](https://github.com/CathedralOS/Omega/pull/30907), [PR #30965](https://github.com/CathedralOS/Omega/pull/30965)) — First-class constant-time secret handling (`Classified<T, S>`, `Secret<T>`, `select`, `Declassification` reach, Format 341 Psi secret carriers, data-oblivious x86-64/ARM64 lowering with DIT/DOIT gating, `--every-validator` parity, and secret fixed-array / borrowed primitive carrier coexistence).
   - [Omega PR #30635](https://github.com/CathedralOS/Omega/pull/30635) — Fixed `FactTransportAccounting` false `SilentSubstitution` rejections on widened integer constants and inlined exact-operation machine namespaces.
   - [Omega #30623](https://github.com/CathedralOS/Omega/issues/30623) ([PR #30651](https://github.com/CathedralOS/Omega/pull/30651), [PR #30657](https://github.com/CathedralOS/Omega/pull/30657)) — Enabled observable `FieldAccess::External` writes over checked scalar recasts (`native/wipe.omg`).

@@ -10,6 +10,7 @@
 // cryptographic primitives.
 use {crypto_native}/aead/aes256.omg;
 use {crypto_native}/aead/chacha20.omg;
+use {crypto_native}/aead/chacha20_simd.omg;
 use {crypto_native}/aead/ghash.omg;
 use {crypto_native}/aead/poly1305.omg;
 use {crypto_native}/curve25519/x25519.omg;
@@ -32,6 +33,7 @@ data TargetOp [copy] {
     case Equal32;
     case ChaCha20Block;
     case ChaCha20BlockSecret;
+    case ChaCha20SimdBlockSecret;
     case Aes256Block;
     case Aes256BlockSecret;
     case GhashMul;
@@ -255,6 +257,7 @@ machine batch_count(
         TargetOp::Equal32 -> 512u64,
         TargetOp::ChaCha20Block -> 128u64,
         TargetOp::ChaCha20BlockSecret -> 128u64,
+        TargetOp::ChaCha20SimdBlockSecret -> 128u64,
         TargetOp::Aes256Block -> 64u64,
         TargetOp::Aes256BlockSecret -> 64u64,
         TargetOp::GhashMul -> 256u64,
@@ -290,6 +293,13 @@ machine run_once(
             mutable ks: [|secret|::Secret<u8>; 32];
             classify32(secret_bytes, @mutable ks, 0u64);
             mutable out: [|secret|::Secret<u8>; 64] = |chacha20|::block_secret(@ks, (acc & 0xFFFFu64) as u32, nonce12);
+            |wipe|::wipe_secret(@mutable out[..]);
+            acc +% 1u64
+        },
+        TargetOp::ChaCha20SimdBlockSecret -> {
+            mutable ks: [|secret|::Secret<u8>; 32];
+            classify32(secret_bytes, @mutable ks, 0u64);
+            mutable out: [|secret|::Secret<u8>; 64] = |chacha20_simd|::block_simd_secret(@ks, (acc & 0xFFFFu64) as u32, nonce12);
             |wipe|::wipe_secret(@mutable out[..]);
             acc +% 1u64
         },
@@ -760,6 +770,7 @@ public machine main()
     let r1: bool8 = run_check("secret::equal32_secret", TargetOp::Equal32, false, @mutable rng, @mutable sink);
     let r2: bool8 = run_check("chacha20::block", TargetOp::ChaCha20Block, false, @mutable rng, @mutable sink);
     let r3: bool8 = run_check("chacha20::block_secret", TargetOp::ChaCha20BlockSecret, false, @mutable rng, @mutable sink);
+    let r3b: bool8 = run_check("chacha20_simd::block_simd_secret", TargetOp::ChaCha20SimdBlockSecret, false, @mutable rng, @mutable sink);
     let r4: bool8 = run_check("aes256::encrypt_block", TargetOp::Aes256Block, false, @mutable rng, @mutable sink);
     let r5: bool8 = run_check("aes256::encrypt_block_secret", TargetOp::Aes256BlockSecret, false, @mutable rng, @mutable sink);
     let r6: bool8 = run_check("ghash::gf128_mul", TargetOp::GhashMul, false, @mutable rng, @mutable sink);
@@ -768,7 +779,7 @@ public machine main()
     let r9: bool8 = run_check("x25519::scalarmult", TargetOp::X25519Ladder, false, @mutable rng, @mutable sink);
     let r10: bool8 = run_check("x25519::scalarmult_secret", TargetOp::X25519LadderSecret, false, @mutable rng, @mutable sink);
 
-    let all_ok: bool8 = neg_ok && r1 && r2 && r3 && r4 && r5 && r6 && r7 && r8 && r9 && r10;
+    let all_ok: bool8 = neg_ok && r1 && r2 && r3 && r3b && r4 && r5 && r6 && r7 && r8 && r9 && r10;
     transition all_ok {
         true -> pass_audit(),
         false -> fail_audit()
@@ -777,7 +788,7 @@ public machine main()
     machine pass_audit()
         reaches |process|::StandardOutput
     {
-        |console|::Console::write_line("timing audit passed: negative control caught leak and all 10 primitives satisfied |t| < 4.50");
+        |console|::Console::write_line("timing audit passed: negative control caught leak and all 11 primitives satisfied |t| < 4.50");
     }
 
     machine fail_audit()

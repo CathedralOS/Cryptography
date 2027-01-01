@@ -538,8 +538,9 @@ machine classify_key32(
 }
 
 // End-to-end `Secret<u8>` key open (`reaches none`): derives Poly1305 OTK via
-// `chacha20::block_secret`, authenticates via `poly1305::aead_tag_secret`,
-// compares tags in `Secret<bool8>`, and decrypts via `chacha20::block_secret`.
+// 4-lane checked SIMD `chacha20_simd::block_simd_secret`, authenticates via
+// `poly1305::aead_tag_secret`, compares tags in `Secret<bool8>`, and decrypts
+// via `chacha20_simd::block_simd_secret`.
 public machine open_secret_key(
     key: @[|secret|::Secret<u8>; 32],
     nonce: @Nonce,
@@ -575,7 +576,7 @@ machine open_secret_key_valid(
     requires ciphertext.length in |chacha20|::EncryptLength && plaintext.length == ciphertext.length
     reaches none
 {
-    mutable block0: [|secret|::Secret<u8>; 64] = |chacha20|::block_secret(key, 0u32, @nonce.bytes);
+    mutable block0: [|secret|::Secret<u8>; 64] = |chacha20_simd|::block_simd_secret(key, 0u32, @nonce.bytes);
     mutable otk: [|secret|::Secret<u8>; 32] = [
         block0[0],
         block0[1],
@@ -654,7 +655,7 @@ machine decrypt_secret_blocks(
         requires embed(counter) * 64 + embed(ciphertext.length - offset) <= 274877906944
         terminates by ciphertext.length - offset
     {
-        mutable keystream: [|secret|::Secret<u8>; 64] = |chacha20|::block_secret(key, counter, nonce);
+        mutable keystream: [|secret|::Secret<u8>; 64] = |chacha20_simd|::block_simd_secret(key, counter, nonce);
         let remaining: u64 = ciphertext.length - offset;
         let chunk: u64 = match remaining > 64u64 {
             true -> 64u64,

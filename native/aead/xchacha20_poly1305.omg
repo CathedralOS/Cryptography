@@ -3,6 +3,7 @@
 // derivation and RFC 8439 ChaCha20-Poly1305. Every derived 32-byte subkey is
 // observably wiped via `native/wipe.omg` before returning.
 use aead/chacha20.omg;
+use aead/chacha20_simd.omg;
 use aead/chacha20_poly1305.omg as inner;
 use wipe.omg;
 use {omega}/language/core/secret.omg;
@@ -239,7 +240,7 @@ public machine open_secret<'s>(
         key.bytes[30] as |secret|::Secret<u8>,
         key.bytes[31] as |secret|::Secret<u8>
     ];
-    mutable subkey: [|secret|::Secret<u8>; 32] = |chacha20|::hchacha20_secret(@key_sec, @prefix);
+    mutable subkey: [|secret|::Secret<u8>; 32] = |chacha20_simd|::hchacha20_simd_secret(@key_sec, @prefix);
     let sub_nonce: |inner|::Nonce = inner_nonce12(nonce);
     let inner_tag: |inner|::Tag = |inner|::Tag { bytes: tag.bytes };
     let ok: |secret|::Secret<bool8> = |inner|::open_secret_key(@subkey, @sub_nonce, aad, ciphertext, @inner_tag, plaintext);

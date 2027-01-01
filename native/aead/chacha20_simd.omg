@@ -1,10 +1,12 @@
 // Pure-Omega (`reaches none`) checked `asm machine` 4-lane SIMD ChaCha20 block
 // function (RFC 8439 Section 2.3) with formally proved per-lane algebraic
 // postconditions on every SIMD instruction, quarter-round half, diagonal
-// shuffle, state feed-forward, and little-endian byte serialization.
+// shuffle, state feed-forward, and little-endian byte serialization, plus
+// end-to-end `Secret<u32>` 4-lane SIMD `block_simd_secret` and `hchacha20_simd_secret`.
 // Lowers to verified SSE2 instructions on `linux_x86_64`, verified NEON
 // instructions on `linux_arm64`, and catalog semantics under Psi, with zero
 // conditional branches and zero `div`/`idiv`/`udiv`/`sdiv` instructions.
+use {omega}/language/core/secret.omg;
 
 asm machine vpaddd_row(
     destination: @write [u32; 4],
@@ -642,5 +644,516 @@ public machine block_simd(
         bytes3[13u64],
         bytes3[14u64],
         bytes3[15u64]
+    ]
+}
+
+// ============================================================================
+// End-to-end `Secret<u32>` 4-lane checked SIMD ChaCha20 & HChaCha20
+// ============================================================================
+// Uses checked `asm machine` packed integer operations (`vpaddd`, `vpxor_u32x4`,
+// `vpor_u32x4`, `vpslld`, `vpsrld`, `vpshufd`) directly over `[Secret<u32>; 4]`
+// lanes under x86-64 DOIT and AArch64 DIT (`reaches none`, zero branches).
+
+asm machine vpaddd_row_secret(
+    destination: @write [|secret|::Secret<u32>; 4],
+    left: @[|secret|::Secret<u32>; 4],
+    right: @[|secret|::Secret<u32>; 4]
+)
+    reaches none
+{
+    vpaddd $destination, left, right;
+    ret;
+}
+
+asm machine vpxor_row_secret(
+    destination: @write [|secret|::Secret<u32>; 4],
+    left: @[|secret|::Secret<u32>; 4],
+    right: @[|secret|::Secret<u32>; 4]
+)
+    reaches none
+{
+    vpxor_u32x4 $destination, left, right;
+    ret;
+}
+
+asm machine vpor_row_secret(
+    destination: @write [|secret|::Secret<u32>; 4],
+    left: @[|secret|::Secret<u32>; 4],
+    right: @[|secret|::Secret<u32>; 4]
+)
+    reaches none
+{
+    vpor_u32x4 $destination, left, right;
+    ret;
+}
+
+asm machine vpslld_row_16_secret(
+    destination: @write [|secret|::Secret<u32>; 4],
+    source: @[|secret|::Secret<u32>; 4]
+)
+    reaches none
+{
+    vpslld $destination, source, 16;
+    ret;
+}
+
+asm machine vpsrld_row_16_secret(
+    destination: @write [|secret|::Secret<u32>; 4],
+    source: @[|secret|::Secret<u32>; 4]
+)
+    reaches none
+{
+    vpsrld $destination, source, 16;
+    ret;
+}
+
+asm machine vpslld_row_12_secret(
+    destination: @write [|secret|::Secret<u32>; 4],
+    source: @[|secret|::Secret<u32>; 4]
+)
+    reaches none
+{
+    vpslld $destination, source, 12;
+    ret;
+}
+
+asm machine vpsrld_row_20_secret(
+    destination: @write [|secret|::Secret<u32>; 4],
+    source: @[|secret|::Secret<u32>; 4]
+)
+    reaches none
+{
+    vpsrld $destination, source, 20;
+    ret;
+}
+
+asm machine vpslld_row_8_secret(
+    destination: @write [|secret|::Secret<u32>; 4],
+    source: @[|secret|::Secret<u32>; 4]
+)
+    reaches none
+{
+    vpslld $destination, source, 8;
+    ret;
+}
+
+asm machine vpsrld_row_24_secret(
+    destination: @write [|secret|::Secret<u32>; 4],
+    source: @[|secret|::Secret<u32>; 4]
+)
+    reaches none
+{
+    vpsrld $destination, source, 24;
+    ret;
+}
+
+asm machine vpslld_row_7_secret(
+    destination: @write [|secret|::Secret<u32>; 4],
+    source: @[|secret|::Secret<u32>; 4]
+)
+    reaches none
+{
+    vpslld $destination, source, 7;
+    ret;
+}
+
+asm machine vpsrld_row_25_secret(
+    destination: @write [|secret|::Secret<u32>; 4],
+    source: @[|secret|::Secret<u32>; 4]
+)
+    reaches none
+{
+    vpsrld $destination, source, 25;
+    ret;
+}
+
+asm machine vpshufd_rot1_secret(
+    destination: @write [|secret|::Secret<u32>; 4],
+    source: @[|secret|::Secret<u32>; 4]
+)
+    reaches none
+{
+    vpshufd $destination, source, 57;
+    ret;
+}
+
+asm machine vpshufd_rot2_secret(
+    destination: @write [|secret|::Secret<u32>; 4],
+    source: @[|secret|::Secret<u32>; 4]
+)
+    reaches none
+{
+    vpshufd $destination, source, 78;
+    ret;
+}
+
+asm machine vpshufd_rot3_secret(
+    destination: @write [|secret|::Secret<u32>; 4],
+    source: @[|secret|::Secret<u32>; 4]
+)
+    reaches none
+{
+    vpshufd $destination, source, 147;
+    ret;
+}
+
+data SecretSimdState [copy] {
+    row0: [|secret|::Secret<u32>; 4];
+    row1: [|secret|::Secret<u32>; 4];
+    row2: [|secret|::Secret<u32>; 4];
+    row3: [|secret|::Secret<u32>; 4];
+}
+
+machine rotl_row_16_secret(
+    source: @[|secret|::Secret<u32>; 4]
+) -> [|secret|::Secret<u32>; 4]
+    reaches none
+{
+    mutable left: [|secret|::Secret<u32>; 4];
+    mutable right: [|secret|::Secret<u32>; 4];
+    mutable out: [|secret|::Secret<u32>; 4];
+    vpslld_row_16_secret(@write left, source);
+    vpsrld_row_16_secret(@write right, source);
+    vpor_row_secret(@write out, @left, @right);
+    out
+}
+
+machine rotl_row_12_secret(
+    source: @[|secret|::Secret<u32>; 4]
+) -> [|secret|::Secret<u32>; 4]
+    reaches none
+{
+    mutable left: [|secret|::Secret<u32>; 4];
+    mutable right: [|secret|::Secret<u32>; 4];
+    mutable out: [|secret|::Secret<u32>; 4];
+    vpslld_row_12_secret(@write left, source);
+    vpsrld_row_20_secret(@write right, source);
+    vpor_row_secret(@write out, @left, @right);
+    out
+}
+
+machine rotl_row_8_secret(
+    source: @[|secret|::Secret<u32>; 4]
+) -> [|secret|::Secret<u32>; 4]
+    reaches none
+{
+    mutable left: [|secret|::Secret<u32>; 4];
+    mutable right: [|secret|::Secret<u32>; 4];
+    mutable out: [|secret|::Secret<u32>; 4];
+    vpslld_row_8_secret(@write left, source);
+    vpsrld_row_24_secret(@write right, source);
+    vpor_row_secret(@write out, @left, @right);
+    out
+}
+
+machine rotl_row_7_secret(
+    source: @[|secret|::Secret<u32>; 4]
+) -> [|secret|::Secret<u32>; 4]
+    reaches none
+{
+    mutable left: [|secret|::Secret<u32>; 4];
+    mutable right: [|secret|::Secret<u32>; 4];
+    mutable out: [|secret|::Secret<u32>; 4];
+    vpslld_row_7_secret(@write left, source);
+    vpsrld_row_25_secret(@write right, source);
+    vpor_row_secret(@write out, @left, @right);
+    out
+}
+
+machine simd_quarter_half_16_12_secret(
+    state: @SecretSimdState
+) -> SecretSimdState
+    reaches none
+{
+    mutable a1: [|secret|::Secret<u32>; 4];
+    vpaddd_row_secret(@write a1, @state.row0, @state.row1);
+    mutable d_xor1: [|secret|::Secret<u32>; 4];
+    vpxor_row_secret(@write d_xor1, @state.row3, @a1);
+    let d1: [|secret|::Secret<u32>; 4] = rotl_row_16_secret(@d_xor1);
+
+    mutable c1: [|secret|::Secret<u32>; 4];
+    vpaddd_row_secret(@write c1, @state.row2, @d1);
+    mutable b_xor1: [|secret|::Secret<u32>; 4];
+    vpxor_row_secret(@write b_xor1, @state.row1, @c1);
+    let b1: [|secret|::Secret<u32>; 4] = rotl_row_12_secret(@b_xor1);
+
+    SecretSimdState { row0: a1, row1: b1, row2: c1, row3: d1 }
+}
+
+machine simd_quarter_half_8_7_secret(
+    state: @SecretSimdState
+) -> SecretSimdState
+    reaches none
+{
+    mutable a2: [|secret|::Secret<u32>; 4];
+    vpaddd_row_secret(@write a2, @state.row0, @state.row1);
+    mutable d_xor2: [|secret|::Secret<u32>; 4];
+    vpxor_row_secret(@write d_xor2, @state.row3, @a2);
+    let d2: [|secret|::Secret<u32>; 4] = rotl_row_8_secret(@d_xor2);
+
+    mutable c2: [|secret|::Secret<u32>; 4];
+    vpaddd_row_secret(@write c2, @state.row2, @d2);
+    mutable b_xor2: [|secret|::Secret<u32>; 4];
+    vpxor_row_secret(@write b_xor2, @state.row1, @c2);
+    let b2: [|secret|::Secret<u32>; 4] = rotl_row_7_secret(@b_xor2);
+
+    SecretSimdState { row0: a2, row1: b2, row2: c2, row3: d2 }
+}
+
+machine simd_double_round_secret(
+    state: @SecretSimdState
+) -> SecretSimdState
+    reaches none
+{
+    let col1: SecretSimdState = simd_quarter_half_16_12_secret(state);
+    let col: SecretSimdState = simd_quarter_half_8_7_secret(@col1);
+
+    mutable diag_r1: [|secret|::Secret<u32>; 4];
+    mutable diag_r2: [|secret|::Secret<u32>; 4];
+    mutable diag_r3: [|secret|::Secret<u32>; 4];
+    vpshufd_rot1_secret(@write diag_r1, @col.row1);
+    vpshufd_rot2_secret(@write diag_r2, @col.row2);
+    vpshufd_rot3_secret(@write diag_r3, @col.row3);
+    let diag_in: SecretSimdState = SecretSimdState { row0: col.row0, row1: diag_r1, row2: diag_r2, row3: diag_r3 };
+
+    let diag1: SecretSimdState = simd_quarter_half_16_12_secret(@diag_in);
+    let diag: SecretSimdState = simd_quarter_half_8_7_secret(@diag1);
+
+    mutable un_r1: [|secret|::Secret<u32>; 4];
+    mutable un_r2: [|secret|::Secret<u32>; 4];
+    mutable un_r3: [|secret|::Secret<u32>; 4];
+    vpshufd_rot3_secret(@write un_r1, @diag.row1);
+    vpshufd_rot2_secret(@write un_r2, @diag.row2);
+    vpshufd_rot1_secret(@write un_r3, @diag.row3);
+    SecretSimdState { row0: diag.row0, row1: un_r1, row2: un_r2, row3: un_r3 }
+}
+
+machine load_le32_secret(
+    b0: |secret|::Secret<u8>,
+    b1: |secret|::Secret<u8>,
+    b2: |secret|::Secret<u8>,
+    b3: |secret|::Secret<u8>
+) -> |secret|::Secret<u32>
+    reaches none
+{
+    let w0: |secret|::Secret<u32> = b0 as |secret|::Secret<u32>;
+    let w1: |secret|::Secret<u32> = (b1 as |secret|::Secret<u32>) <<% 8u32;
+    let w2: |secret|::Secret<u32> = (b2 as |secret|::Secret<u32>) <<% 16u32;
+    let w3: |secret|::Secret<u32> = (b3 as |secret|::Secret<u32>) <<% 24u32;
+    w0 | w1 | w2 | w3
+}
+
+machine add_initial_simd_secret(
+    working: @SecretSimdState,
+    initial: @SecretSimdState
+) -> SecretSimdState
+    reaches none
+{
+    mutable out0: [|secret|::Secret<u32>; 4];
+    mutable out1: [|secret|::Secret<u32>; 4];
+    mutable out2: [|secret|::Secret<u32>; 4];
+    mutable out3: [|secret|::Secret<u32>; 4];
+    vpaddd_row_secret(@write out0, @working.row0, @initial.row0);
+    vpaddd_row_secret(@write out1, @working.row1, @initial.row1);
+    vpaddd_row_secret(@write out2, @working.row2, @initial.row2);
+    vpaddd_row_secret(@write out3, @working.row3, @initial.row3);
+    SecretSimdState { row0: out0, row1: out1, row2: out2, row3: out3 }
+}
+
+machine run_20_rounds_simd_secret(
+    initial: @SecretSimdState
+) -> SecretSimdState
+    reaches none
+{
+    let s1: SecretSimdState = simd_double_round_secret(initial);
+    let s2: SecretSimdState = simd_double_round_secret(@s1);
+    let s3: SecretSimdState = simd_double_round_secret(@s2);
+    let s4: SecretSimdState = simd_double_round_secret(@s3);
+    let s5: SecretSimdState = simd_double_round_secret(@s4);
+    let s6: SecretSimdState = simd_double_round_secret(@s5);
+    let s7: SecretSimdState = simd_double_round_secret(@s6);
+    let s8: SecretSimdState = simd_double_round_secret(@s7);
+    let s9: SecretSimdState = simd_double_round_secret(@s8);
+    simd_double_round_secret(@s9)
+}
+
+// Compute one 64-byte ChaCha20 keystream block strictly in `Secret<u32>` via
+// checked 4-lane SIMD `asm machine` ops (SSE2 on x86-64, NEON on ARM64,
+// catalog semantics in Psi; straight-line, zero branches, zero divisions).
+public machine block_simd_secret(
+    key: @[|secret|::Secret<u8>; 32],
+    counter: u32,
+    nonce: @[u8; 12]
+) -> [|secret|::Secret<u8>; 64]
+    reaches none
+{
+    let initial: SecretSimdState = SecretSimdState {
+        row0: [
+            0x61707865u32 as |secret|::Secret<u32>,
+            0x3320646eu32 as |secret|::Secret<u32>,
+            0x79622d32u32 as |secret|::Secret<u32>,
+            0x6b206574u32 as |secret|::Secret<u32>
+        ],
+        row1: [
+            load_le32_secret(key[0u64], key[1u64], key[2u64], key[3u64]),
+            load_le32_secret(key[4u64], key[5u64], key[6u64], key[7u64]),
+            load_le32_secret(key[8u64], key[9u64], key[10u64], key[11u64]),
+            load_le32_secret(key[12u64], key[13u64], key[14u64], key[15u64])
+        ],
+        row2: [
+            load_le32_secret(key[16u64], key[17u64], key[18u64], key[19u64]),
+            load_le32_secret(key[20u64], key[21u64], key[22u64], key[23u64]),
+            load_le32_secret(key[24u64], key[25u64], key[26u64], key[27u64]),
+            load_le32_secret(key[28u64], key[29u64], key[30u64], key[31u64])
+        ],
+        row3: [
+            counter as |secret|::Secret<u32>,
+            load_le32_bytes(nonce[0u64], nonce[1u64], nonce[2u64], nonce[3u64]) as |secret|::Secret<u32>,
+            load_le32_bytes(nonce[4u64], nonce[5u64], nonce[6u64], nonce[7u64]) as |secret|::Secret<u32>,
+            load_le32_bytes(nonce[8u64], nonce[9u64], nonce[10u64], nonce[11u64]) as |secret|::Secret<u32>
+        ]
+    };
+
+    let s10: SecretSimdState = run_20_rounds_simd_secret(@initial);
+    let f: SecretSimdState = add_initial_simd_secret(@s10, @initial);
+    let m255: |secret|::Secret<u32> = 255u32 as |secret|::Secret<u32>;
+    [
+        (f.row0[0u64] & m255) as |secret|::Secret<u8>,
+        ((f.row0[0u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[0u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[0u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row0[1u64] & m255) as |secret|::Secret<u8>,
+        ((f.row0[1u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[1u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[1u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row0[2u64] & m255) as |secret|::Secret<u8>,
+        ((f.row0[2u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[2u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[2u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row0[3u64] & m255) as |secret|::Secret<u8>,
+        ((f.row0[3u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[3u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[3u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row1[0u64] & m255) as |secret|::Secret<u8>,
+        ((f.row1[0u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row1[0u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row1[0u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row1[1u64] & m255) as |secret|::Secret<u8>,
+        ((f.row1[1u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row1[1u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row1[1u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row1[2u64] & m255) as |secret|::Secret<u8>,
+        ((f.row1[2u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row1[2u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row1[2u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row1[3u64] & m255) as |secret|::Secret<u8>,
+        ((f.row1[3u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row1[3u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row1[3u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row2[0u64] & m255) as |secret|::Secret<u8>,
+        ((f.row2[0u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row2[0u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row2[0u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row2[1u64] & m255) as |secret|::Secret<u8>,
+        ((f.row2[1u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row2[1u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row2[1u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row2[2u64] & m255) as |secret|::Secret<u8>,
+        ((f.row2[2u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row2[2u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row2[2u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row2[3u64] & m255) as |secret|::Secret<u8>,
+        ((f.row2[3u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row2[3u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row2[3u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row3[0u64] & m255) as |secret|::Secret<u8>,
+        ((f.row3[0u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[0u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[0u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row3[1u64] & m255) as |secret|::Secret<u8>,
+        ((f.row3[1u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[1u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[1u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row3[2u64] & m255) as |secret|::Secret<u8>,
+        ((f.row3[2u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[2u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[2u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row3[3u64] & m255) as |secret|::Secret<u8>,
+        ((f.row3[3u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[3u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[3u64] >> 24u32) & m255) as |secret|::Secret<u8>
+    ]
+}
+
+// Compute 32-byte HChaCha20 subkey strictly in `Secret<u32>` via checked
+// 4-lane SIMD `asm machine` ops (draft-irtf-cfrg-xchacha Section 2.2).
+public machine hchacha20_simd_secret(
+    key: @[|secret|::Secret<u8>; 32],
+    nonce16: @[u8; 16]
+) -> [|secret|::Secret<u8>; 32]
+    reaches none
+{
+    let initial: SecretSimdState = SecretSimdState {
+        row0: [
+            0x61707865u32 as |secret|::Secret<u32>,
+            0x3320646eu32 as |secret|::Secret<u32>,
+            0x79622d32u32 as |secret|::Secret<u32>,
+            0x6b206574u32 as |secret|::Secret<u32>
+        ],
+        row1: [
+            load_le32_secret(key[0u64], key[1u64], key[2u64], key[3u64]),
+            load_le32_secret(key[4u64], key[5u64], key[6u64], key[7u64]),
+            load_le32_secret(key[8u64], key[9u64], key[10u64], key[11u64]),
+            load_le32_secret(key[12u64], key[13u64], key[14u64], key[15u64])
+        ],
+        row2: [
+            load_le32_secret(key[16u64], key[17u64], key[18u64], key[19u64]),
+            load_le32_secret(key[20u64], key[21u64], key[22u64], key[23u64]),
+            load_le32_secret(key[24u64], key[25u64], key[26u64], key[27u64]),
+            load_le32_secret(key[28u64], key[29u64], key[30u64], key[31u64])
+        ],
+        row3: [
+            load_le32_bytes(nonce16[0u64], nonce16[1u64], nonce16[2u64], nonce16[3u64]) as |secret|::Secret<u32>,
+            load_le32_bytes(nonce16[4u64], nonce16[5u64], nonce16[6u64], nonce16[7u64]) as |secret|::Secret<u32>,
+            load_le32_bytes(nonce16[8u64], nonce16[9u64], nonce16[10u64], nonce16[11u64]) as |secret|::Secret<u32>,
+            load_le32_bytes(nonce16[12u64], nonce16[13u64], nonce16[14u64], nonce16[15u64]) as |secret|::Secret<u32>
+        ]
+    };
+
+    let f: SecretSimdState = run_20_rounds_simd_secret(@initial);
+    let m255: |secret|::Secret<u32> = 255u32 as |secret|::Secret<u32>;
+    [
+        (f.row0[0u64] & m255) as |secret|::Secret<u8>,
+        ((f.row0[0u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[0u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[0u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row0[1u64] & m255) as |secret|::Secret<u8>,
+        ((f.row0[1u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[1u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[1u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row0[2u64] & m255) as |secret|::Secret<u8>,
+        ((f.row0[2u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[2u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[2u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row0[3u64] & m255) as |secret|::Secret<u8>,
+        ((f.row0[3u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[3u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row0[3u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row3[0u64] & m255) as |secret|::Secret<u8>,
+        ((f.row3[0u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[0u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[0u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row3[1u64] & m255) as |secret|::Secret<u8>,
+        ((f.row3[1u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[1u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[1u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row3[2u64] & m255) as |secret|::Secret<u8>,
+        ((f.row3[2u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[2u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[2u64] >> 24u32) & m255) as |secret|::Secret<u8>,
+        (f.row3[3u64] & m255) as |secret|::Secret<u8>,
+        ((f.row3[3u64] >> 8u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[3u64] >> 16u32) & m255) as |secret|::Secret<u8>,
+        ((f.row3[3u64] >> 24u32) & m255) as |secret|::Secret<u8>
     ]
 }

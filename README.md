@@ -154,7 +154,7 @@ Requires Linux x86-64 and `libcrypto.so.3` with versioned `OPENSSL_3.0.0` symbol
 
 ## Verification and benchmarks
 
-Toolchain: [Omega `e721410a29a`](https://github.com/CathedralOS/Omega/tree/e721410a29aefc1cb673fc643f1cc3872dabc81d) with its matching core library, GNU Make 4.2+, and GNU `timeout`. From a sibling Omega checkout built with `cargo build --locked --release -p omega`:
+Toolchain: [Omega `8e2992f8d01`](https://github.com/CathedralOS/Omega/tree/8e2992f8d01e7fd2354aea6206c631e20e266b02) with its matching core library, GNU Make 4.2+, and GNU `timeout`. From a sibling Omega checkout built with `cargo build --locked --release -p omega`:
 
 ```console
 export OMEGA_LIBRARY_ROOT="$PWD/../Omega/source/library"
@@ -171,8 +171,8 @@ make -j2 qualify
 | `make verify-rejections` | All 88 `tests/compile_fail/` misuse cases (including 10 P-256 ECDH/ECDSA and 4 `Secret<T>` non-interference rejections) and exact diagnostic checks |
 | `make verify-faults` | Isolated Omega fault providers testing OpenSSL wrapper error paths without `libcrypto` |
 | `make verify-comparison` | Byte-for-byte hash check of reviewed constant-time MAC comparison binaries on x86-64 and ARM64 |
-| `make verify-constant-time` | Pure-Omega binary disassembly gate across 16 x86-64 + ARM64 binaries (148 policy entries, 0 divisions, 0 indirect branches) |
-| `make verify-timing-check` | Pure-Omega `dudect`-style Welch *t*-test empirical timing audit (`tools/timing_check/`) with leaky negative control and 10 primitives (`|t| < 4.50`) |
+| `make verify-constant-time` | Pure-Omega binary disassembly gate across 16 x86-64 + ARM64 binaries (152 policy entries, 0 divisions, 0 indirect branches) |
+| `make verify-timing-check` | Pure-Omega `dudect`-style Welch *t*-test empirical timing audit (`tools/timing_check/`) with leaky negative control and 11 primitives (`|t| < 4.50`) |
 | `make fuzz` | Pure-Omega deterministic seeded property & adversarial fuzz suite (`tests/fuzz/`) covering hashes, MACs, AEADs, Curve25519, ML-KEM-768, and ML-DSA-65 |
 | `make benchmark` | 20 deterministic checksum-pinned workloads (SHA-2/3, HMAC, ChaCha20 portable vs. SIMD, AEAD, Curve25519, PQ) |
 | `make compare-benchmarks BASELINE=before.csv` | Pure-Omega comparator checking workload identity, checksums, and 25% regression ceiling |

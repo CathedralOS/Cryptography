@@ -57,6 +57,52 @@ public data CoeffQ [copy]
     value: u16;
 }
 
+CoeffQLayout satisfies |layout|::Layout<CoeffQ> {
+    machine plan(
+        schema: |layout|::Schema,
+        target: |layout|::LayoutTarget
+    ) -> |layout|::LayoutPlan
+        reaches none
+    {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry {
+            key: schema.fields[0].key,
+            representation: |layout|::FieldPlan::At { offset: 0 }
+        };
+        |layout|::LayoutPlan {
+            entries: entries,
+            entry_count: 1,
+            size_fixed: 2,
+            size_is_dynamic: false,
+            align: 2
+        }
+    }
+}
+
+CoeffQAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(CoeffQ::value),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        plan
+    }
+}
+
+data CoeffQStorage = |layout|::LayoutStorage<CoeffQ, CoeffQLayout>;
+
+domain CoeffQ::Observable access CoeffQAccess;
+
 public data Poly [copy] {
     coeffs: [CoeffQ; 256];
 }
@@ -65,42 +111,47 @@ data PolyVec [copy] {
     polys: [Poly; 3];
 }
 
+machine erase_coeff(
+    coeff: @mutable CoeffQ
+)
+    reaches none
+{
+    let view: @mutable CoeffQStorage in CoeffQ::Observable = |access|::view_mut::<CoeffQ, CoeffQStorage in CoeffQ::Observable>(coeff);
+    |layout|::write::<|layout|::Accessor<u16>, u16>(@mutable view.value, 0u16);
+}
+
 machine wipe_poly(
     poly: @mutable Poly
 )
     reaches none
 {
-    let acc: u16 = wipe_poly_loop(poly, 256u64, 0u16);
-    mutable fence: u8 = ((acc | (acc >> 8u16)) & 0xFFu16) as u8;
-    |wipe|::erase_byte(@mutable fence);
+    wipe_poly_loop(poly, 256u64);
 }
 
 machine wipe_poly_loop(
     poly: @mutable Poly,
-    remaining: u64,
-    acc: u16
-) -> u16
+    remaining: u64
+)
     requires remaining <= 256u64
     terminates by remaining
     reaches none
 {
     transition remaining > 0u64 {
-        false -> acc,
-        true -> step(poly, remaining, acc)
+        false -> {},
+        true -> step(poly, remaining)
     }
 
     machine step(
         poly: @mutable Poly,
-        remaining: u64,
-        acc: u16
-    ) -> u16
+        remaining: u64
+    )
         requires remaining > 0u64 && remaining <= 256u64
         terminates by remaining
         reaches none
     {
         let idx: u64 = remaining - 1u64;
-        poly.coeffs[idx] = CoeffQ { value: 0u16 };
-        wipe_poly_loop(poly, idx, acc | poly.coeffs[idx].value)
+        erase_coeff(@mutable poly.coeffs[idx]);
+        wipe_poly_loop(poly, idx)
     }
 }
 
