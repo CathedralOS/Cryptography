@@ -16,6 +16,9 @@ use {crypto_native}/hash/sha512.omg;
 use {crypto_native}/mac/hmac_sha256.omg as hmac256;
 use {crypto_native}/mac/hmac_sha512.omg as hmac512;
 use {crypto_native}/mac/kmac256.omg as kmac;
+use {crypto_native}/p256/ecdh.omg as p256_ecdh;
+use {crypto_native}/p256/ecdsa.omg as p256_ecdsa;
+use {crypto_native}/p256/scalar.omg as p256_scalar;
 use {crypto_native}/pq/ml_dsa65.omg;
 use {crypto_native}/pq/ml_kem768.omg;
 use {crypto_native}/secret.omg as ct_secret;
@@ -877,4 +880,157 @@ public machine main()
     fuzz_ed25519(@mutable rng, 0u64, 12u64);
     fuzz_ml_kem768(@mutable rng, 0u64, 6u64);
     fuzz_ml_dsa65(@mutable rng, 0u64, 3u64);
+    fuzz_p256(@mutable rng, 0u64, 4u64);
+}
+
+machine fuzz_p256(
+    rng: @mutable Rng,
+    trial: u64,
+    limit: u64
+)
+    requires trial <= limit
+    terminates by limit - trial
+    crashes? Trap
+    reaches |secret|::Declassification
+{
+    transition trial == limit {
+        true -> {},
+        false -> step(rng, trial, limit)
+    }
+
+    machine step(
+        rng: @mutable Rng,
+        trial: u64,
+        limit: u64
+    )
+        requires trial < limit
+        terminates by limit - trial
+        crashes? Trap
+        reaches |secret|::Declassification
+    {
+        mutable sk_a: [u8; 32];
+        mutable sk_b: [u8; 32];
+        mutable msg_buf: [u8; 96];
+        rng_fill(rng, @mutable sk_a[..], 0u64);
+        rng_fill(rng, @mutable sk_b[..], 0u64);
+        // Clamp top byte <= 0xFE and bottom byte |= 1 so 1 <= sk < n deterministically.
+        sk_a[0] = sk_a[0] & 0x7Fu8;
+        sk_a[31] = sk_a[31] | 0x01u8;
+        sk_b[0] = sk_b[0] & 0x7Fu8;
+        sk_b[31] = sk_b[31] | 0x01u8;
+        assert_true(|p256_scalar|::is_valid_nonzero_bytes(@sk_a));
+        assert_true(|p256_scalar|::is_valid_nonzero_bytes(@sk_b));
+        let msg_len: u64 = (rng_next(rng) % 95u64) + 1u64;
+        rng_fill(rng, @mutable msg_buf[0u64..msg_len], 0u64);
+
+        // ECDH agreement + Secret<u64> ECDH parity + invalid peer rejection
+        let pk_a: |p256_ecdh|::PublicKey = |p256_ecdh|::PublicKey { bytes: |p256_ecdh|::public_key_from_secret(@sk_a).bytes };
+        let pk_b: |p256_ecdh|::PublicKey = |p256_ecdh|::PublicKey { bytes: |p256_ecdh|::public_key_from_secret(@sk_b).bytes };
+        mutable ss_a: |p256_ecdh|::SharedSecret = |p256_ecdh|::SharedSecret { .. };
+        mutable ss_b: |p256_ecdh|::SharedSecret = |p256_ecdh|::SharedSecret { .. };
+        assert_true(|p256_ecdh|::diffie_hellman(@sk_a, @pk_b.bytes, @mutable ss_a) in |p256_ecdh|::Status::Success);
+        assert_true(|p256_ecdh|::diffie_hellman(@sk_b, @pk_a.bytes, @mutable ss_b) in |p256_ecdh|::Status::Success);
+        assert_true(slices_equal(@ss_a.bytes[..], @ss_b.bytes[..], 0u64));
+        assert_true(!all_zero(@ss_a.bytes[..], 0u64));
+
+        // Secret<u8> ECDH agrees with public ECDH and zeroes on mutated off-curve peer
+        let sk_a_sec: @[|secret|::Secret<u8>] = (@sk_a[..]) as @[|secret|::Secret<u8>];
+        mutable sk_a_arr: [|secret|::Secret<u8>; 32];
+        copy_sec32_from_slice(sk_a_sec, @mutable sk_a_arr, 0u64);
+        mutable sec_ss: [|secret|::Secret<u8>; 32];
+        let sec_ok: |secret|::Secret<bool8> = |p256_ecdh|::diffie_hellman_secret(@sk_a_arr, @pk_b.bytes, @mutable sec_ss);
+        assert_true(|secret|::declassify(sec_ok));
+        let pub_ss_sec: @[|secret|::Secret<u8>] = (@ss_a.bytes[..]) as @[|secret|::Secret<u8>];
+        assert_true(|secret|::declassify(|ct_secret|::equal_bytes::<|secret|::Secrecy::Secret>(@sec_ss[..], pub_ss_sec)));
+
+        mutable bad_pk: [u8; 65] = pk_b.bytes;
+        let flip_idx: u64 = 1u64 + (rng_next(rng) % 64u64);
+        bad_pk[flip_idx] = bad_pk[flip_idx] ^ ((1u64 << (rng_next(rng) % 8u64)) as u8);
+        assert_true(!(|p256_ecdh|::diffie_hellman(@sk_a, @bad_pk, @mutable ss_a) in |p256_ecdh|::Status::Success));
+        assert_true(all_zero(@ss_a.bytes[..], 0u64));
+        let bad_sec_ok: |secret|::Secret<bool8> = |p256_ecdh|::diffie_hellman_secret(@sk_a_arr, @bad_pk, @mutable sec_ss);
+        assert_true(!|secret|::declassify(bad_sec_ok));
+        assert_true(|secret|::declassify(|ct_secret|::is_all_zero::<|secret|::Secrecy::Secret>(@sec_ss[..])));
+
+        // RFC 6979 ECDSA sign/verify + 1-bit message/signature mutation rejection + close zeroization
+        mutable ecdsa_buf: [u8; 32] = sk_a;
+        let ecdsa_start: |p256_ecdsa|::StartOutcome<'_> = |p256_ecdsa|::start(@mutable ecdsa_buf);
+        fuzz_p256_ecdsa(move ecdsa_start, @msg_buf[0u64..msg_len], rng);
+        assert_true(all_zero(@ecdsa_buf[..], 0u64));
+
+        fuzz_p256(rng, trial + 1u64, limit)
+    }
+
+    machine copy_sec32_from_slice(
+        src: @[|secret|::Secret<u8>],
+        dst: @mutable [|secret|::Secret<u8>; 32],
+        index: u64
+    )
+        requires src.length == 32u64 && index <= 32u64
+        terminates by 32u64 - index
+        reaches none
+    {
+        transition index == 32u64 {
+            true -> {},
+            false -> step_copy(src, dst, index)
+        }
+
+        machine step_copy(
+            src: @[|secret|::Secret<u8>],
+            dst: @mutable [|secret|::Secret<u8>; 32],
+            index: u64
+        )
+            requires src.length == 32u64 && index < 32u64
+            terminates by 32u64 - index
+        {
+            dst[index] = src[index];
+            copy_sec32_from_slice(src, dst, index + 1u64)
+        }
+    }
+
+    machine fuzz_p256_ecdsa<'s>(
+        started: |p256_ecdsa|::StartOutcome<'s>,
+        msg: @[u8],
+        rng: @mutable Rng
+    )
+        requires msg.length > 0u64 && msg.length <= 96u64
+        crashes? Trap
+        reaches none
+    {
+        transition move started {
+            |p256_ecdsa|::StartOutcome::InvalidKey -> {
+                crash Trap;
+            },
+            |p256_ecdsa|::StartOutcome::Ready { key as sk } -> run_ecdsa(move sk, msg, rng)
+        }
+
+        machine run_ecdsa<'k>(
+            sk: |p256_ecdsa|::SigningKey<'k>,
+            msg: @[u8],
+            rng: @mutable Rng
+        )
+            requires msg.length > 0u64 && msg.length <= 96u64
+            crashes? Trap
+            reaches none
+        {
+            let pk: |p256_ecdsa|::PublicKey = |p256_ecdsa|::public_key(@sk);
+            let sr: |p256_ecdsa|::SignOutcome = |p256_ecdsa|::sign(@sk, msg);
+            |p256_ecdsa|::close(move sk);
+            assert_true(sr.ok);
+            assert_true(|p256_ecdsa|::verify(@pk, msg, @sr.signature));
+
+            // 1-bit signature mutation fails verification
+            mutable bad_sig: |p256_ecdsa|::Signature = sr.signature;
+            let sidx: u64 = rng_next(rng) % 64u64;
+            bad_sig.bytes[sidx] = bad_sig.bytes[sidx] ^ ((1u64 << (rng_next(rng) % 8u64)) as u8);
+            assert_true(!|p256_ecdsa|::verify(@pk, msg, @bad_sig));
+
+            // 1-bit message mutation fails verification
+            mutable bad_msg: [u8; 96];
+            copy_slice(msg, @mutable bad_msg[0u64..msg.length], 0u64);
+            let midx: u64 = rng_next(rng) % msg.length;
+            bad_msg[midx] = bad_msg[midx] ^ ((1u64 << (rng_next(rng) % 8u64)) as u8);
+            assert_true(!|p256_ecdsa|::verify(@pk, @bad_msg[0u64..msg.length], @sr.signature));
+        }
+    }
 }

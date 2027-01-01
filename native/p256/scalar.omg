@@ -11,6 +11,7 @@
 // - Every arithmetic operation preserves `canonical_mod_n(result)` (0 <= s < n).
 
 use {omega}/language/core/proof/foundation.omg as proof;
+use {omega}/language/core/secret.omg;
 
 const BASE32: u64 = 4294967296;
 const N0: u64 = 4234356049; // 0xfc632551
@@ -695,4 +696,54 @@ public machine to_bytes_be(
     store_be32(@mutable out, 24, raw.l1);
     store_be32(@mutable out, 28, raw.l0);
     out
+}
+
+machine load_be32_secret(
+    bytes: @[|secret|::Secret<u8>; 32],
+    offset: u64
+) -> |secret|::Secret<u64>
+    requires offset <= 28
+    reaches none
+{
+    (((bytes[offset] as |secret|::Secret<u64>) <<% 24u64) | ((bytes[offset + 1] as |secret|::Secret<u64>) <<% 16u64)) | (((bytes[offset + 2] as |secret|::Secret<u64>) <<% 8u64) | (bytes[offset + 3] as |secret|::Secret<u64>))
+}
+
+machine sub32_borrow_secret_scalar(
+    a: |secret|::Secret<u64>,
+    b: |secret|::Secret<u64>,
+    borrow_in: |secret|::Secret<u64>
+) -> |secret|::Secret<u64>
+    reaches none
+{
+    let diff: |secret|::Secret<u64> = ((4294967296u64 +% a) -% b) -% borrow_in;
+    1u64 -% (diff >> 32u64)
+}
+
+// Constant-time secret range check: returns Secret(true) iff 1 <= d < n.
+public machine is_valid_nonzero_secret(
+    bytes: @[|secret|::Secret<u8>; 32]
+) -> |secret|::Secret<bool8>
+    reaches none
+{
+    let l7: |secret|::Secret<u64> = load_be32_secret(bytes, 0);
+    let l6: |secret|::Secret<u64> = load_be32_secret(bytes, 4);
+    let l5: |secret|::Secret<u64> = load_be32_secret(bytes, 8);
+    let l4: |secret|::Secret<u64> = load_be32_secret(bytes, 12);
+    let l3: |secret|::Secret<u64> = load_be32_secret(bytes, 16);
+    let l2: |secret|::Secret<u64> = load_be32_secret(bytes, 20);
+    let l1: |secret|::Secret<u64> = load_be32_secret(bytes, 24);
+    let l0: |secret|::Secret<u64> = load_be32_secret(bytes, 28);
+    let any_nz: |secret|::Secret<u64> = l0 | l1 | l2 | l3 | l4 | l5 | l6 | l7;
+    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
+    let is_zero: |secret|::Secret<bool8> = (any_nz == zero_s) as |secret|::Secret<bool8>;
+    let b0: |secret|::Secret<u64> = sub32_borrow_secret_scalar(l0, N0 as |secret|::Secret<u64>, zero_s);
+    let b1: |secret|::Secret<u64> = sub32_borrow_secret_scalar(l1, N1 as |secret|::Secret<u64>, b0);
+    let b2: |secret|::Secret<u64> = sub32_borrow_secret_scalar(l2, N2 as |secret|::Secret<u64>, b1);
+    let b3: |secret|::Secret<u64> = sub32_borrow_secret_scalar(l3, N3 as |secret|::Secret<u64>, b2);
+    let b4: |secret|::Secret<u64> = sub32_borrow_secret_scalar(l4, N4 as |secret|::Secret<u64>, b3);
+    let b5: |secret|::Secret<u64> = sub32_borrow_secret_scalar(l5, N5 as |secret|::Secret<u64>, b4);
+    let b6: |secret|::Secret<u64> = sub32_borrow_secret_scalar(l6, N6 as |secret|::Secret<u64>, b5);
+    let b7: |secret|::Secret<u64> = sub32_borrow_secret_scalar(l7, N7 as |secret|::Secret<u64>, b6);
+    let lt_n: |secret|::Secret<bool8> = (b7 == (1u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>;
+    |secret|::select(is_zero, false as |secret|::Secret<bool8>, lt_n)
 }
