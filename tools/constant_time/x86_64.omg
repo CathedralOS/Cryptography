@@ -8,6 +8,7 @@ public data X86Audit [copy] {
     divs: u64;
     jccs: u64;
     sib_mem: u64;
+    indirect_branches: u64;
     memcpy_loops: u64;
     bad_offset: u64;
 }
@@ -27,6 +28,7 @@ data DecodedInsn [copy] {
     is_div: bool8;
     is_jcc: bool8;
     is_sib_mem: bool8;
+    is_indirect_branch: bool8;
     // Exact step tag for Omega's 17-instruction fixed-size inline memcpy sequence.
     memcpy_tag: u8;
 }
@@ -42,6 +44,7 @@ machine fail_insn(
         is_div: false,
         is_jcc: false,
         is_sib_mem: false,
+        is_indirect_branch: false,
         memcpy_tag: 0u8
     }
 }
@@ -259,6 +262,7 @@ machine finish_modrm(
     imm_len: u64,
     ignore_sib: bool8,
     is_div_group: bool8,
+    is_indirect_group: bool8,
     tag_hint: u8
 ) -> DecodedInsn
     requires modrm_pos <= code.length
@@ -271,6 +275,7 @@ machine finish_modrm(
         true -> {
             let is_div: bool8 = is_div_group && (mr.reg_field == 6u8 || mr.reg_field == 7u8);
             let is_sib: bool8 = !ignore_sib && mr.has_sib_index;
+            let is_indirect: bool8 = is_indirect_group && (mr.reg_field == 2u8 || mr.reg_field == 4u8);
             let imm8: u8 = match imm_len == 1u64 {
                 true -> code[mr.next_pos],
                 false -> 0u8
@@ -319,6 +324,7 @@ machine finish_modrm(
                 is_div: is_div,
                 is_jcc: false,
                 is_sib_mem: is_sib,
+                is_indirect_branch: is_indirect,
                 memcpy_tag: tag
             }
         }
@@ -368,7 +374,7 @@ machine decode_vex2_body(
         true -> 1u64,
         false -> 0u64
     };
-    finish_modrm(code, vex_pos + 3u64, false, imm_len, false, false, 0u8)
+    finish_modrm(code, vex_pos + 3u64, false, imm_len, false, false, false, 0u8)
 }
 
 machine decode_vex3(
@@ -409,7 +415,7 @@ machine decode_vex3_body(
     };
     transition valid_map {
         false -> fail_insn(),
-        true -> finish_modrm(code, vex_pos + 4u64, rex_x, imm_len, false, false, 0u8)
+        true -> finish_modrm(code, vex_pos + 4u64, rex_x, imm_len, false, false, false, 0u8)
     }
 }
 
@@ -461,6 +467,7 @@ machine decode_two_byte_present(
                 is_div: false,
                 is_jcc: false,
                 is_sib_mem: false,
+                is_indirect_branch: false,
                 memcpy_tag: 0u8
             },
         is_jcc32 && code.length - after >= 4u64 ->
@@ -470,12 +477,13 @@ machine decode_two_byte_present(
                 is_div: false,
                 is_jcc: true,
                 is_sib_mem: false,
+                is_indirect_branch: false,
                 memcpy_tag: 0u8
             },
-        is_38 && after < code.length -> finish_modrm(code, after + 1u64, rex_x, 0u64, false, false, 0u8),
-        is_3a && after < code.length -> finish_modrm(code, after + 1u64, rex_x, 1u64, false, false, 0u8),
-        is_modrm_imm8 -> finish_modrm(code, after, rex_x, 1u64, false, false, 0u8),
-        is_modrm_only -> finish_modrm(code, after, rex_x, 0u64, op2 == 0x1Fu8, false, tag_hint),
+        is_38 && after < code.length -> finish_modrm(code, after + 1u64, rex_x, 0u64, false, false, false, 0u8),
+        is_3a && after < code.length -> finish_modrm(code, after + 1u64, rex_x, 1u64, false, false, false, 0u8),
+        is_modrm_imm8 -> finish_modrm(code, after, rex_x, 1u64, false, false, false, 0u8),
+        is_modrm_only -> finish_modrm(code, after, rex_x, 0u64, op2 == 0x1Fu8, false, false, tag_hint),
         _ -> fail_insn()
     }
 }
@@ -557,6 +565,7 @@ machine decode_mov_imm_reg(
                 is_div: false,
                 is_jcc: false,
                 is_sib_mem: false,
+                is_indirect_branch: false,
                 memcpy_tag: tag
             }
         }
@@ -610,6 +619,7 @@ machine decode_primary_op(
                 is_div: false,
                 is_jcc: false,
                 is_sib_mem: false,
+                is_indirect_branch: false,
                 memcpy_tag: 0u8
             },
         is_jcc8 && code.length - after >= 1u64 ->
@@ -619,6 +629,7 @@ machine decode_primary_op(
                 is_div: false,
                 is_jcc: true,
                 is_sib_mem: false,
+                is_indirect_branch: false,
                 memcpy_tag: jtag
             },
         (op == 0xE8u8 || op == 0xE9u8) && code.length - after >= 4u64 ->
@@ -628,6 +639,7 @@ machine decode_primary_op(
                 is_div: false,
                 is_jcc: false,
                 is_sib_mem: false,
+                is_indirect_branch: false,
                 memcpy_tag: 0u8
             },
         op == 0xC2u8 && code.length - after >= 2u64 ->
@@ -637,6 +649,7 @@ machine decode_primary_op(
                 is_div: false,
                 is_jcc: false,
                 is_sib_mem: false,
+                is_indirect_branch: false,
                 memcpy_tag: 0u8
             },
         (is_alu_imm8 || is_mov_imm8) && code.length - after >= 1u64 ->
@@ -646,6 +659,7 @@ machine decode_primary_op(
                 is_div: false,
                 is_jcc: false,
                 is_sib_mem: false,
+                is_indirect_branch: false,
                 memcpy_tag: 0u8
             },
         is_alu_immw && code.length - after >= imm_w ->
@@ -655,6 +669,7 @@ machine decode_primary_op(
                 is_div: false,
                 is_jcc: false,
                 is_sib_mem: false,
+                is_indirect_branch: false,
                 memcpy_tag: 0u8
             },
         is_mov_imm_reg -> decode_mov_imm_reg(code, after, mov_imm),
@@ -695,10 +710,10 @@ machine decode_primary_modrm(
         false -> 0u8
     };
     transition {
-        is_alu_modrm -> finish_modrm(code, after, rex_x, 0u64, false, false, cmp_tag),
-        is_plain_modrm -> finish_modrm(code, after, rex_x, 0u64, op == 0x8Du8, false, plain_tag),
-        is_modrm_imm8 -> finish_modrm(code, after, rex_x, 1u64, false, false, imm8_tag),
-        is_modrm_immw -> finish_modrm(code, after, rex_x, imm_w, false, false, 0u8),
+        is_alu_modrm -> finish_modrm(code, after, rex_x, 0u64, false, false, false, cmp_tag),
+        is_plain_modrm -> finish_modrm(code, after, rex_x, 0u64, op == 0x8Du8, false, op == 0xFFu8, plain_tag),
+        is_modrm_imm8 -> finish_modrm(code, after, rex_x, 1u64, false, false, false, imm8_tag),
+        is_modrm_immw -> finish_modrm(code, after, rex_x, imm_w, false, false, false, 0u8),
         op == 0xF6u8 || op == 0xF7u8 -> decode_group3(code, after, op == 0xF6u8, imm_w, rex_x),
         _ -> fail_insn()
     }
@@ -741,7 +756,7 @@ machine decode_group3_present(
             },
         false -> 0u64
     };
-    finish_modrm(code, modrm_pos, rex_x, imm_len, false, true, 0u8)
+    finish_modrm(code, modrm_pos, rex_x, imm_len, false, true, false, 0u8)
 }
 
 machine expected_memcpy_tag(
@@ -777,6 +792,7 @@ machine audit_stream(
     divs: u64,
     jccs: u64,
     sib_mem: u64,
+    indirect_branches: u64,
     memcpy_loops: u64,
     mc_step: u64,
     pend_jcc: u64,
@@ -787,6 +803,7 @@ machine audit_stream(
         && divs <= pos
         && jccs <= pos
         && sib_mem <= pos
+        && indirect_branches <= pos
         && memcpy_loops <= pos
         && pend_jcc <= mc_step
         && pend_sib <= mc_step
@@ -796,15 +813,17 @@ machine audit_stream(
     reaches none
 {
     transition pos == code.length {
-        true -> X86Audit {
+        true ->
+            X86Audit {
                 ok: true,
                 divs: divs,
                 jccs: jccs + pend_jcc,
                 sib_mem: sib_mem + pend_sib,
+                indirect_branches: indirect_branches,
                 memcpy_loops: memcpy_loops,
                 bad_offset: 0u64
             },
-        false -> audit_stream_step(code, pos, divs, jccs, sib_mem, memcpy_loops, mc_step, pend_jcc, pend_sib)
+        false -> audit_stream_step(code, pos, divs, jccs, sib_mem, indirect_branches, memcpy_loops, mc_step, pend_jcc, pend_sib)
     }
 }
 
@@ -814,6 +833,7 @@ machine audit_stream_step(
     divs: u64,
     jccs: u64,
     sib_mem: u64,
+    indirect_branches: u64,
     memcpy_loops: u64,
     mc_step: u64,
     pend_jcc: u64,
@@ -824,6 +844,7 @@ machine audit_stream_step(
         && divs <= pos
         && jccs <= pos
         && sib_mem <= pos
+        && indirect_branches <= pos
         && memcpy_loops <= pos
         && pend_jcc <= mc_step
         && pend_sib <= mc_step
@@ -845,24 +866,56 @@ machine audit_stream_step(
         true -> 1u64,
         false -> 0u64
     };
+    let add_indirect: u64 = match insn.is_indirect_branch {
+        true -> 1u64,
+        false -> 0u64
+    };
     let want_tag: u8 = expected_memcpy_tag(mc_step);
     let matches_step: bool8 = insn.memcpy_tag != 0u8 && insn.memcpy_tag == want_tag;
     let flushed_jcc: u64 = jccs + pend_jcc;
     let flushed_sib: u64 = sib_mem + pend_sib;
 
     transition {
-        !insn.ok -> X86Audit {
+        !insn.ok ->
+            X86Audit {
                 ok: false,
                 divs: divs,
                 jccs: flushed_jcc,
                 sib_mem: flushed_sib,
+                indirect_branches: indirect_branches,
                 memcpy_loops: memcpy_loops,
                 bad_offset: pos
             },
-        matches_step && mc_step == 16u64 -> audit_stream(code, insn.next_pos, divs + add_div, jccs, sib_mem, memcpy_loops + 1u64, 0u64, 0u64, 0u64),
-        matches_step -> audit_stream(code, insn.next_pos, divs + add_div, jccs, sib_mem, memcpy_loops, mc_step + 1u64, pend_jcc + add_jcc, pend_sib + add_sib),
-        insn.memcpy_tag == 1u8 -> audit_stream(code, insn.next_pos, divs + add_div, flushed_jcc, flushed_sib, memcpy_loops, 1u64, add_jcc, add_sib),
-        _ -> audit_stream(code, insn.next_pos, divs + add_div, flushed_jcc + add_jcc, flushed_sib + add_sib, memcpy_loops, 0u64, 0u64, 0u64)
+        matches_step && mc_step == 16u64 ->
+            audit_stream(code, insn.next_pos, divs + add_div, jccs, sib_mem, indirect_branches + add_indirect, memcpy_loops + 1u64, 0u64, 0u64, 0u64),
+        matches_step ->
+            audit_stream(
+                code,
+                insn.next_pos,
+                divs + add_div,
+                jccs,
+                sib_mem,
+                indirect_branches + add_indirect,
+                memcpy_loops,
+                mc_step + 1u64,
+                pend_jcc + add_jcc,
+                pend_sib + add_sib
+            ),
+        insn.memcpy_tag == 1u8 ->
+            audit_stream(code, insn.next_pos, divs + add_div, flushed_jcc, flushed_sib, indirect_branches + add_indirect, memcpy_loops, 1u64, add_jcc, add_sib),
+        _ ->
+            audit_stream(
+                code,
+                insn.next_pos,
+                divs + add_div,
+                flushed_jcc + add_jcc,
+                flushed_sib + add_sib,
+                indirect_branches + add_indirect,
+                memcpy_loops,
+                0u64,
+                0u64,
+                0u64
+            )
     }
 }
 
@@ -871,21 +924,23 @@ public machine audit_bytes(
 ) -> X86Audit
     reaches none
 {
-    audit_stream(code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    audit_stream(code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
 }
 
-// Confirm injected div, idiv, je, jne, and SIB loads are caught, LEA and multi-byte
-// NOPs are not miscounted as SIB loads, and invalid opcodes fail closed.
+// Confirm injected div, idiv, je, jne, SIB loads, and indirect call/jmp are caught,
+// LEA, inc r/m, and multi-byte NOPs are not miscounted, and invalid opcodes fail closed.
 public machine self_test(
 ) -> bool8
     reaches none
 {
-    let sample: [u8; 27] = [
+    // div rcx; idiv rcx; je +16; jne +16; mov edx,[rax+rcx*4]; nop [rax+rax+0];
+    // lea rax,[rax+rcx*4]; call rax (FF D0); jmp rcx (FF E1); inc rax (48 FF C0)
+    let sample: [u8; 34] = [
         0x48u8, 0xF7u8, 0xF1u8, 0x48u8, 0xF7u8, 0xF9u8, 0x74u8, 0x10u8, 0x0Fu8, 0x85u8, 0x10u8, 0x00u8, 0x00u8, 0x00u8, 0x8Bu8, 0x14u8, 0x88u8, 0x66u8, 0x0Fu8,
-        0x1Fu8, 0x44u8, 0x00u8, 0x00u8, 0x48u8, 0x8Du8, 0x04u8, 0x88u8
+        0x1Fu8, 0x44u8, 0x00u8, 0x00u8, 0x48u8, 0x8Du8, 0x04u8, 0x88u8, 0xFFu8, 0xD0u8, 0xFFu8, 0xE1u8, 0x48u8, 0xFFu8, 0xC0u8
     ];
     let res: X86Audit = audit_bytes(@sample[..]);
     let invalid: [u8; 1] = [0x06u8];
     let bad: X86Audit = audit_bytes(@invalid[..]);
-    res.ok && res.divs == 2u64 && res.jccs == 2u64 && res.sib_mem == 1u64 && !bad.ok
+    res.ok && res.divs == 2u64 && res.jccs == 2u64 && res.sib_mem == 1u64 && res.indirect_branches == 2u64 && !bad.ok
 }

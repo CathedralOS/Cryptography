@@ -39,12 +39,12 @@ together to compare results.
   complete byte layout against the supplied final words.
 * [SHA-3](../native/hash/sha3.omg), [SHAKE](../native/hash/shake.omg) and
   [KMAC256](../native/mac/kmac256.omg) use the pinned Omega core's
-  [Keccak sponge](https://github.com/CathedralOS/Omega/blob/d313685688405b600c43936259b9811905fe0c43/source/library/core/cryptography/sha3.omg).
+  [Keccak sponge](https://github.com/CathedralOS/Omega/blob/ecdf4ae33982a7c0780e039916d7f1af86f4ddbd/source/library/core/cryptography/sha3.omg).
   The [hash domains](../native/hash/domains.omg) describe cursor, phase and
   width constraints. Each access plan names its issuers, writers and
   consumers alongside the type. Only SHAKE finalization can issue a reader,
   even when another sponge already has a valid squeezing cursor.
-* [BLAKE3](../native/hash/blake3.omg) uses the same [portable Omega core](https://github.com/CathedralOS/Omega/blob/d313685688405b600c43936259b9811905fe0c43/source/library/core/cryptography/blake3_portable.omg)
+* [BLAKE3](../native/hash/blake3.omg) uses the same [portable Omega core](https://github.com/CathedralOS/Omega/blob/ecdf4ae33982a7c0780e039916d7f1af86f4ddbd/source/library/core/cryptography/blake3_portable.omg)
   on both targets. Its input loop stops at chunk counter `0xffffffff`.
   The wrapper allows at most that many 1,024-byte chunks. The final full
   block stays buffered until more input arrives, so the largest admitted

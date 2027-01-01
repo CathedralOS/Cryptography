@@ -611,10 +611,13 @@ public machine public_key_from_seed(
 ) -> [u8; 32]
     reaches none
 {
-    let expanded: [u8; 64] = sha512_one(@seed[..]);
-    let secret_scalar: [u8; 32] = clamp_expanded_seed(@expanded);
+    mutable expanded: [u8; 64] = sha512_one(@seed[..]);
+    mutable secret_scalar: [u8; 32] = clamp_expanded_seed(@expanded);
     let pub_point: ExtendedPoint = scalar_mul_base(@secret_scalar);
-    point_encode(pub_point)
+    let pub_bytes: [u8; 32] = point_encode(pub_point);
+    |wipe|::wipe(@mutable expanded[..]);
+    |wipe|::wipe(@mutable secret_scalar[..]);
+    pub_bytes
 }
 
 // Deterministic RFC 8032 section 5.1.6 Ed25519 signing.
@@ -625,19 +628,19 @@ public machine sign_with_seed(
     requires message.length <= 18446744073709551551
     reaches none
 {
-    let expanded: [u8; 64] = sha512_one(@seed[..]);
-    let secret_scalar: [u8; 32] = clamp_expanded_seed(@expanded);
+    mutable expanded: [u8; 64] = sha512_one(@seed[..]);
+    mutable secret_scalar: [u8; 32] = clamp_expanded_seed(@expanded);
     let pub_bytes: [u8; 32] = point_encode(scalar_mul_base(@secret_scalar));
 
-    let r_hash: [u8; 64] = sha512_two(@expanded[32..64], message);
-    let r_scalar: [u8; 32] = |sc|::reduce64_to_bytes(@r_hash);
+    mutable r_hash: [u8; 64] = sha512_two(@expanded[32..64], message);
+    mutable r_scalar: [u8; 32] = |sc|::reduce64_to_bytes(@r_hash);
     let r_bytes: [u8; 32] = point_encode(scalar_mul_base(@r_scalar));
 
     let k_hash: [u8; 64] = sha512_three(@r_bytes, @pub_bytes, message);
     let k_scalar: [u8; 32] = |sc|::reduce64_to_bytes(@k_hash);
     let s_bytes: [u8; 32] = |sc|::muladd_bytes(@k_scalar, @secret_scalar, @r_scalar);
 
-    [
+    let signature: [u8; 64] = [
         r_bytes[0],
         r_bytes[1],
         r_bytes[2],
@@ -702,7 +705,12 @@ public machine sign_with_seed(
         s_bytes[29],
         s_bytes[30],
         s_bytes[31]
-    ]
+    ];
+    |wipe|::wipe(@mutable expanded[..]);
+    |wipe|::wipe(@mutable secret_scalar[..]);
+    |wipe|::wipe(@mutable r_hash[..]);
+    |wipe|::wipe(@mutable r_scalar[..]);
+    signature
 }
 
 // Check whether a decoded point has small order (order dividing 8: [8]P == O).

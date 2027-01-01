@@ -65,6 +65,55 @@ data PolyVec [copy] {
     polys: [Poly; 3];
 }
 
+machine wipe_poly(
+    poly: @mutable Poly
+)
+    reaches none
+{
+    let acc: u16 = wipe_poly_loop(poly, 256u64, 0u16);
+    mutable fence: u8 = ((acc | (acc >> 8u16)) & 0xFFu16) as u8;
+    |wipe|::erase_byte(@mutable fence);
+}
+
+machine wipe_poly_loop(
+    poly: @mutable Poly,
+    remaining: u64,
+    acc: u16
+) -> u16
+    requires remaining <= 256u64
+    terminates by remaining
+    reaches none
+{
+    transition remaining > 0u64 {
+        false -> acc,
+        true -> step(poly, remaining, acc)
+    }
+
+    machine step(
+        poly: @mutable Poly,
+        remaining: u64,
+        acc: u16
+    ) -> u16
+        requires remaining > 0u64 && remaining <= 256u64
+        terminates by remaining
+        reaches none
+    {
+        let idx: u64 = remaining - 1u64;
+        poly.coeffs[idx] = CoeffQ { value: 0u16 };
+        wipe_poly_loop(poly, idx, acc | poly.coeffs[idx].value)
+    }
+}
+
+machine wipe_poly_vec(
+    vec: @mutable PolyVec
+)
+    reaches none
+{
+    wipe_poly(@mutable vec.polys[0u64]);
+    wipe_poly(@mutable vec.polys[1u64]);
+    wipe_poly(@mutable vec.polys[2u64]);
+}
+
 data Split32 [copy] {
     lo: u64;
     hi: u64;
@@ -1610,6 +1659,10 @@ machine k_pke_keygen(
     encode_poly_12(@s_hat.polys[0u64], @mutable dk_pke_out[..], 0u64);
     encode_poly_12(@s_hat.polys[1u64], @mutable dk_pke_out[..], 384u64);
     encode_poly_12(@s_hat.polys[2u64], @mutable dk_pke_out[..], 768u64);
+    |wipe|::wipe(@mutable g_input[..]);
+    |wipe|::wipe(@mutable sigma[..]);
+    wipe_poly_vec(@mutable s_hat);
+    wipe_poly_vec(@mutable e_hat);
 
     machine compute_t_rows(
         rho: @[u8; 32],
@@ -1701,6 +1754,13 @@ machine k_pke_encrypt(
     mutable v_final: Poly;
     poly_add(@v_plus_e2, @mu_poly, @mutable v_final);
     encode_poly_compress4(@v_final, @mutable ct_out[..], 960u64);
+    wipe_poly_vec(@mutable y_hat);
+    wipe_poly(@mutable e1_poly);
+    wipe_poly(@mutable e2_poly);
+    wipe_poly(@mutable mu_poly);
+    wipe_poly(@mutable v_poly);
+    wipe_poly(@mutable v_plus_e2);
+    wipe_poly(@mutable v_final);
 
     machine compute_u_rows(
         rho: @[u8; 32],
@@ -1785,6 +1845,9 @@ machine k_pke_decrypt(
     mutable w_poly: Poly;
     poly_sub(@v_poly, @inner, @mutable w_poly);
     encode_poly_compress1(@w_poly, message_out);
+    wipe_poly_vec(@mutable s_hat);
+    wipe_poly(@mutable inner);
+    wipe_poly(@mutable w_poly);
 }
 
 // ---------------------------------------------------------------------------
@@ -1838,6 +1901,7 @@ public machine keygen_internal(
     let h_digest: |sha3|::Digest = |sha3|::hash(|sha3|::Variant::Sha3_256, @ek_out[..]);
     copy_range(@h_digest.bytes[..], 0u64, @mutable dk_out[..], 2336u64, 32u64);
     copy_bytes32(seed_z, @mutable dk_out[..], 2368u64);
+    |wipe|::wipe(@mutable dk_pke[..]);
 }
 
 // ML-KEM.Encaps_internal(ek, m) with mandatory FIPS 203 §7.2 ek modulus check.
@@ -1868,6 +1932,8 @@ public machine encapsulate_deterministic(
         copy_range(@g_digest.bytes[..], 32u64, @mutable enc_rand[..], 0u64, 32u64);
         mutable ct: Ciphertext;
         k_pke_encrypt(@ek.bytes, randomness_m, @enc_rand, @mutable ct.bytes);
+        |wipe|::wipe(@mutable g_input[..]);
+        |wipe|::wipe(@mutable enc_rand[..]);
         EncapResult {
             status: Status::Success,
             ciphertext: ct,
@@ -1921,6 +1987,13 @@ public machine decapsulate_raw(
 
     mutable shared: SharedSecret;
     select_secret32(use_reject, @k_prime, @k_bar, @mutable shared.bytes);
+    |wipe|::wipe(@mutable dk_pke[..]);
+    |wipe|::wipe(@mutable z_bytes[..]);
+    |wipe|::wipe(@mutable m_prime[..]);
+    |wipe|::wipe(@mutable g_input[..]);
+    |wipe|::wipe(@mutable k_prime[..]);
+    |wipe|::wipe(@mutable r_prime[..]);
+    |wipe|::wipe(@mutable k_bar[..]);
     shared
 }
 

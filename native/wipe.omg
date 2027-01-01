@@ -53,7 +53,7 @@ WipeAccess satisfies |layout|::AccessPolicy {
     }
 }
 
-machine erase_byte(
+public machine erase_byte(
     target: @mutable u8
 )
     reaches none

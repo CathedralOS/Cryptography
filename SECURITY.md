@@ -67,21 +67,33 @@ manage key distribution/PKI, or provide replay protection.
     available.
 * **Timing and erasure boundaries:** Tag comparisons and secret arithmetic in
   `{crypto_native}` are audited on emitted x86-64 and ARM64 machine code by
-  [`tools/constant_time/`](tools/constant_time/) (70 policy entries / 72
-  compiled symbols across 10 binaries, including 100% of ML-KEM-768 and
-  ML-DSA-65 NTT/INTT/basemul loops and `native/wipe.omg`, zero
-  `div`/`idiv`/`udiv`/`sdiv`, zero S-box tables in AES-256-GCM). However, Omega
-  does not yet provide first-class constant-time secret tainting
-  ([Omega #30622](https://github.com/CathedralOS/Omega/issues/30622)). Native
-  `close` consumers, ephemeral Poly1305 one-time keys, AES-256 round keys,
-  HKDF PRKs, dynamic AEAD failure paths, and `{crypto_entropy}` seeds pair
-  proved zeroization with [`native/wipe.omg`](native/wipe.omg), which uses
-  Omega's `FieldAccess::External` write policy over checked byte recasts so
-  stores to the supplied slice cannot be elided on normal return; hosted
-  OpenSSL wrappers call `OPENSSL_cleanse` on staging buffers and closed keys.
-  Neither mechanism can erase compiler spills, register copies, abnormal exits,
-  hardware caches, crash dumps, or swapped memory. Treat input lengths and
-  verification outcomes as observable.
+  [`tools/constant_time/`](tools/constant_time/) (106 policy entries / 108
+  compiled symbols across 14 binaries, including X25519/Ed25519 scalar
+  multiplication and signing, 100% of ML-KEM-768 and ML-DSA-65
+  NTT/INTT/basemul/decryption/signing loops, `native/secret.omg`, all opt-in
+  `*_secret` routines, and `native/wipe.omg`, with zero
+  `div`/`idiv`/`udiv`/`sdiv`, zero indirect branches/calls, and zero S-box
+  tables in AES-256-GCM). Omega now provides first-class `Secret<T>` /
+  `Classified<T, S>` data-oblivious lowering
+  ([Omega #30622](https://github.com/CathedralOS/Omega/issues/30622)), exposed
+  across opt-in `*_secret` APIs and [`native/secret.omg`](native/secret.omg);
+  underlying core arithmetic routines remain in public-typed constant-time
+  machinery audited by the disassembly gate pending deeper `Secret<T>`
+  adoption. Native `close` consumers, ephemeral Poly1305 one-time keys,
+  AES-256 round keys and 4-block bit-plane schedules (`RoundKeys64` via
+  `BitPlanes64::Observable`) / keystream blocks, AES-GCM `H` and `J0` masks,
+  Ed25519 expanded seeds and nonces, ML-KEM-768 / ML-DSA-65 ephemeral keys,
+  nonces, and secret polynomials, HKDF PRKs, dynamic AEAD failure paths, and
+  `{crypto_entropy}` seeds pair proved zeroization with
+  [`native/wipe.omg`](native/wipe.omg), which uses Omega's
+  `FieldAccess::External` write policy over checked byte recasts (and direct
+  `BitPlanes64` `LayoutStorage` writes for AES-256 schedules) so stores to the
+  supplied storage cannot be elided on normal return (refined `CoeffQ`
+  polynomial arrays zero each element and anchor the loop with an observable
+  `External` fence); hosted OpenSSL wrappers call `OPENSSL_cleanse` on staging
+  buffers and closed keys. Neither mechanism can erase compiler
+  spills, register copies, abnormal exits, hardware caches, crash dumps, or
+  swapped memory. Treat input lengths and verification outcomes as observable.
 * **Live hash states:** SHA-2, SHA-3, SHAKE, and BLAKE3 access policies
   restrict issuance, mutation, and consumption. Never log a live hash state or
   accept a serialized stream as a substitute for hashing original data.

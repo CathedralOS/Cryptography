@@ -8,7 +8,7 @@ Recheck the examples when evaluating a newer compiler.
 
 ## Observing a byte
 
-The core [little-endian load](https://github.com/CathedralOS/Omega/blob/d313685688405b600c43936259b9811905fe0c43/source/library/core/collections/byte_observation.omg)
+The core [little-endian load](https://github.com/CathedralOS/Omega/blob/ecdf4ae33982a7c0780e039916d7f1af86f4ddbd/source/library/core/collections/byte_observation.omg)
 requires space for eight bytes. Its declaration supplies no postcondition
 relating the returned bits to indexed input bytes. The following goal
 produced an incomplete proof diagnostic (code 36) on the pinned compiler.
@@ -212,7 +212,7 @@ refused the view with `UnsupportedOperationInScalarFunction`. The same
 shape reproduced with a linear record containing a fixed byte array and
 a counter, without a hash. Keeping the shared view in the borrowed
 helper works on both supported targets. The
-[native view rules](https://github.com/CathedralOS/Omega/blob/d313685688405b600c43936259b9811905fe0c43/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
+[native view rules](https://github.com/CathedralOS/Omega/blob/ecdf4ae33982a7c0780e039916d7f1af86f4ddbd/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
 require a compiler to reject placements it cannot realize. Recheck
 native builds as well as contracts when moving these calls.
 
@@ -330,7 +330,7 @@ encoding is statically proved canonical without runtime range branches or
   `pq`, `native_vectors`, `hpke`, and `secret_vectors` on both `linux_x86_64`
   and `linux_arm64`) for zero whole-binary `div`/`idiv`/`udiv`/`sdiv` while
   enforcing tight per-symbol branch and register-indexed memory budgets across
-  94 secret and core policy entries (96 compiled symbols) — including all 12
+  106 secret and core policy entries (108 compiled symbols) — including all 12
   4-block bitsliced AES-256 routines, `chacha20_simd::block_simd`, 100% of
   ML-KEM-768 and ML-DSA-65 NTT/INTT/basemul loops (`ml_kem768::block_loop`,
   `ml_kem768::pair_loop`, `ml_dsa65::block_loop`), `x25519_mlkem768.omg`,

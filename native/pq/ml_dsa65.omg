@@ -75,6 +75,71 @@ data PolyVecL [copy] {
     polys: [Poly; 5];
 }
 
+machine wipe_poly(
+    poly: @mutable Poly
+)
+    reaches none
+{
+    let acc: u32 = wipe_poly_loop(poly, 256u64, 0u32);
+    let folded: u32 = acc | (acc >> 16u32);
+    mutable fence: u8 = ((folded | (folded >> 8u32)) & 0xFFu32) as u8;
+    |wipe|::erase_byte(@mutable fence);
+}
+
+machine wipe_poly_loop(
+    poly: @mutable Poly,
+    remaining: u64,
+    acc: u32
+) -> u32
+    requires remaining <= 256u64
+    terminates by remaining
+    reaches none
+{
+    transition remaining > 0u64 {
+        false -> acc,
+        true -> step(poly, remaining, acc)
+    }
+
+    machine step(
+        poly: @mutable Poly,
+        remaining: u64,
+        acc: u32
+    ) -> u32
+        requires remaining > 0u64 && remaining <= 256u64
+        terminates by remaining
+        reaches none
+    {
+        let idx: u64 = remaining - 1u64;
+        poly.coeffs[idx] = CoeffQ { value: 0u32 };
+        wipe_poly_loop(poly, idx, acc | poly.coeffs[idx].value)
+    }
+}
+
+machine wipe_poly_vec_l(
+    vec: @mutable PolyVecL
+)
+    reaches none
+{
+    wipe_poly(@mutable vec.polys[0u64]);
+    wipe_poly(@mutable vec.polys[1u64]);
+    wipe_poly(@mutable vec.polys[2u64]);
+    wipe_poly(@mutable vec.polys[3u64]);
+    wipe_poly(@mutable vec.polys[4u64]);
+}
+
+machine wipe_poly_vec_k(
+    vec: @mutable PolyVecK
+)
+    reaches none
+{
+    wipe_poly(@mutable vec.polys[0u64]);
+    wipe_poly(@mutable vec.polys[1u64]);
+    wipe_poly(@mutable vec.polys[2u64]);
+    wipe_poly(@mutable vec.polys[3u64]);
+    wipe_poly(@mutable vec.polys[4u64]);
+    wipe_poly(@mutable vec.polys[5u64]);
+}
+
 data Split [copy] {
     lo: u64;
     hi: u64;
@@ -2065,6 +2130,13 @@ public machine keygen_internal(
     mutable tr: [u8; 64];
     |shake|::expand(|shake|::Variant::Shake256, @pk_out[..], @mutable tr[..]);
     copy_range(@tr[..], 0u64, @mutable sk_out[..], 64u64, 64u64);
+    |wipe|::wipe(@mutable h_input[..]);
+    |wipe|::wipe(@mutable expanded[..]);
+    |wipe|::wipe(@mutable rho_prime[..]);
+    |wipe|::wipe(@mutable key_k[..]);
+    wipe_poly_vec_l(@mutable s1);
+    wipe_poly_vec_k(@mutable s2);
+    wipe_poly_vec_l(@mutable s1_hat);
 
     machine sample_s1_loop(
         rho_prime: @[u8; 64],
@@ -2317,6 +2389,12 @@ public machine sign_mu(
 
     mutable sig: Signature;
     let signed: bool8 = rejection_loop(@rho, @rho_dp, mu, @s1_hat, @s2_hat, @t0_hat, @mutable sig, 0u64);
+    |wipe|::wipe(@mutable key_k[..]);
+    |wipe|::wipe(@mutable rho_dp_in[..]);
+    |wipe|::wipe(@mutable rho_dp[..]);
+    wipe_poly_vec_l(@mutable s1_hat);
+    wipe_poly_vec_k(@mutable s2_hat);
+    wipe_poly_vec_k(@mutable t0_hat);
     transition signed {
         true -> SignResult { status: Status::Success, signature: sig },
         false -> SignResult { status: Status::SigningExhausted, .. }
@@ -2467,6 +2545,8 @@ public machine sign_mu(
                 false -> false,
                 true -> check_r0_and_hints(s2_hat, t0_hat, @w_vec, @c_hat, @c_tilde, @z_vec, sig_out)
             };
+            wipe_poly_vec_l(@mutable y_vec);
+            wipe_poly_vec_l(@mutable y_hat);
             transition accepted {
                 true -> true,
                 false -> rejection_loop(rho, rho_dp, mu, s1_hat, s2_hat, t0_hat, sig_out, attempt + 1u64)
