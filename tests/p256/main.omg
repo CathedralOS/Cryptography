@@ -1,0 +1,458 @@
+// Pure-Omega (`reaches none`) NIST P-256 (secp256r1) field, scalar, complete
+// projective point, SP 800-56A ECDH, RFC 6979 Appendix A.2.5 ECDSA, strict
+// minimal ASN.1 DER, Wycheproof edge-case, and linear key lifecycle test suite.
+use {crypto_native}/hash/sha256.omg;
+use {crypto_native}/p256/ecdh.omg;
+use {crypto_native}/p256/ecdsa.omg;
+use {crypto_native}/p256/field.omg as fe;
+use {crypto_native}/p256/point.omg as pt;
+use {crypto_native}/p256/scalar.omg as sc;
+
+machine main()
+    crashes? Trap
+    reaches none
+{
+    check_field_and_scalar();
+    check_point_completeness();
+    check_ecdh_and_lifecycle();
+    check_ecdsa_rfc6979_and_der();
+    check_ecdsa_wycheproof_refusals();
+}
+
+machine require_true(
+    condition: bool8
+)
+    crashes? Trap
+    reaches none
+{
+    transition condition {
+        true -> pass(),
+        false -> fail()
+    }
+}
+
+machine pass()
+    reaches none
+{
+}
+
+machine fail()
+    crashes Trap
+    reaches none
+{
+    crash Trap;
+}
+
+machine slices_equal(
+    left: @[u8],
+    right: @[u8],
+    index: u64
+) -> bool8
+    requires left.length == right.length && index <= left.length
+    terminates by left.length - index
+    reaches none
+{
+    transition {
+        index == left.length -> true,
+        left[index] != right[index] -> false,
+        _ -> slices_equal(left, right, index + 1)
+    }
+}
+
+machine all_zero32(
+    bytes: @[u8; 32],
+    index: u64
+) -> bool8
+    requires index <= 32
+    terminates by 32 - index
+    reaches none
+{
+    transition {
+        index == 32 -> true,
+        bytes[index] != 0u8 -> false,
+        _ -> all_zero32(bytes, index + 1)
+    }
+}
+
+machine check_field_and_scalar()
+    crashes? Trap
+    reaches none
+{
+    // Field: (Gx * Gx^-1) == 1, (Gy^2 == Gx^3 - 3*Gx + b), sqrt(Gy^2)^2 == Gy^2.
+    let gx: |fe|::FieldElement = |fe|::const_gx();
+    let gy: |fe|::FieldElement = |fe|::const_gy();
+    let gx_inv: |fe|::FieldElement = |fe|::inv(gx);
+    require_true(|fe|::ct_eq(|fe|::mul(gx, gx_inv), |fe|::one()) == 1);
+    require_true(|fe|::ct_eq(|fe|::add(gx, |fe|::neg(gx)), |fe|::zero()) == 1);
+    require_true(|pt|::is_on_curve(gx, gy));
+    let gy2: |fe|::FieldElement = |fe|::sq(gy);
+    let root: |fe|::FieldElement = |fe|::sqrt_candidate(gy2);
+    require_true(|fe|::ct_eq(|fe|::sq(root), gy2) == 1);
+
+    // Reject non-canonical field bytes == p and == 2^256 - 1.
+    let p_bytes: [u8; 32] = [
+        0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8
+    ];
+    let p_dec: |fe|::DecodeResult = |fe|::from_bytes_be(@p_bytes);
+    require_true(!p_dec.valid);
+
+    let p_minus1: [u8; 32] = [
+        0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xfeu8
+    ];
+    let pm1_dec: |fe|::DecodeResult = |fe|::from_bytes_be(@p_minus1);
+    require_true(pm1_dec.valid);
+    let pm1_rt: [u8; 32] = |fe|::to_bytes_be(pm1_dec.element);
+    require_true(slices_equal(@p_minus1[..], @pm1_rt[..], 0));
+    require_true(|fe|::ct_eq(|fe|::add(pm1_dec.element, |fe|::one()), |fe|::zero()) == 1);
+
+    // Scalar: n and 0 rejected; n - 1 accepted and (n - 1)^-1 == n - 1.
+    let zero32: [u8; 32] = [
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8
+    ];
+    require_true(!|sc|::is_valid_nonzero_bytes(@zero32));
+    let n_bytes: [u8; 32] = [
+        0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xbcu8, 0xe6u8, 0xfau8,
+        0xadu8, 0xa7u8, 0x17u8, 0x9eu8, 0x84u8, 0xf3u8, 0xb9u8, 0xcau8, 0xc2u8, 0xfcu8, 0x63u8, 0x25u8, 0x51u8
+    ];
+    require_true(!|sc|::is_valid_nonzero_bytes(@n_bytes));
+    let nm1_bytes: [u8; 32] = [
+        0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xbcu8, 0xe6u8, 0xfau8,
+        0xadu8, 0xa7u8, 0x17u8, 0x9eu8, 0x84u8, 0xf3u8, 0xb9u8, 0xcau8, 0xc2u8, 0xfcu8, 0x63u8, 0x25u8, 0x50u8
+    ];
+    let nm1: |sc|::DecodeResult = |sc|::from_bytes_be_nonzero(@nm1_bytes);
+    require_true(nm1.valid);
+    let nm1_inv: |sc|::Scalar = |sc|::inv(nm1.scalar);
+    require_true(|sc|::ct_eq(|sc|::mul(nm1.scalar, nm1_inv), |sc|::one()) == 1);
+    require_true(|sc|::ct_eq(nm1_inv, nm1.scalar) == 1);
+    // Reduce n mod n == 0.
+    require_true(|sc|::ct_is_zero(|sc|::from_bytes_be_reduce(@n_bytes)) == 1);
+}
+
+machine check_point_completeness()
+    crashes? Trap
+    reaches none
+{
+    let g: |pt|::ProjectivePoint = |pt|::generator();
+    let o: |pt|::ProjectivePoint = |pt|::identity();
+    let neg_g: |pt|::ProjectivePoint = |pt|::ProjectivePoint { x: g.x, y: |fe|::neg(g.y), z: g.z };
+
+    // G + G == 2*G
+    let g_add_g: |pt|::UncompressedEncode = |pt|::encode_uncompressed(|pt|::point_add(g, g));
+    let g_dbl: |pt|::UncompressedEncode = |pt|::encode_uncompressed(|pt|::point_double(g));
+    require_true(g_add_g.valid && g_dbl.valid);
+    require_true(slices_equal(@g_add_g.bytes[..], @g_dbl.bytes[..], 0));
+
+    // G + O == G, O + G == G
+    let g_enc: |pt|::UncompressedEncode = |pt|::encode_uncompressed(g);
+    let go_enc: |pt|::UncompressedEncode = |pt|::encode_uncompressed(|pt|::point_add(g, o));
+    let og_enc: |pt|::UncompressedEncode = |pt|::encode_uncompressed(|pt|::point_add(o, g));
+    require_true(g_enc.valid && go_enc.valid && og_enc.valid);
+    require_true(slices_equal(@g_enc.bytes[..], @go_enc.bytes[..], 0));
+    require_true(slices_equal(@g_enc.bytes[..], @og_enc.bytes[..], 0));
+
+    // G + (-G) == O, O + O == O, 2*O == O
+    require_true(!|pt|::encode_uncompressed(|pt|::point_add(g, neg_g)).valid);
+    require_true(!|pt|::encode_uncompressed(|pt|::point_add(o, o)).valid);
+    require_true(!|pt|::encode_uncompressed(|pt|::point_double(o)).valid);
+
+    // n * G == O
+    let n_bytes: [u8; 32] = [
+        0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xbcu8, 0xe6u8, 0xfau8,
+        0xadu8, 0xa7u8, 0x17u8, 0x9eu8, 0x84u8, 0xf3u8, 0xb9u8, 0xcau8, 0xc2u8, 0xfcu8, 0x63u8, 0x25u8, 0x51u8
+    ];
+    require_true(!|pt|::encode_uncompressed(|pt|::scalar_mul_base(@n_bytes)).valid);
+}
+
+machine check_ecdh_and_lifecycle()
+    crashes? Trap
+    reaches none
+{
+    mutable d_a: [u8; 32] = [
+        0xc9u8, 0xafu8, 0xa9u8, 0xd8u8, 0x45u8, 0xbau8, 0x75u8, 0x16u8, 0x6bu8, 0x5cu8, 0x21u8, 0x57u8, 0x67u8, 0xb1u8, 0xd6u8, 0x93u8, 0x4eu8, 0x50u8, 0xc3u8,
+        0xdbu8, 0x36u8, 0xe8u8, 0x9bu8, 0x12u8, 0x7bu8, 0x8au8, 0x62u8, 0x2bu8, 0x12u8, 0x0fu8, 0x67u8, 0x21u8
+    ];
+    mutable d_b: [u8; 32] = [
+        0x20u8, 0x18u8, 0x66u8, 0x57u8, 0x03u8, 0x24u8, 0x84u8, 0x40u8, 0x30u8, 0x42u8, 0x01u8, 0x02u8, 0x82u8, 0x05u8, 0x85u8, 0x49u8, 0x93u8, 0x50u8, 0x54u8,
+        0x78u8, 0x43u8, 0x21u8, 0x02u8, 0x34u8, 0x85u8, 0x73u8, 0x20u8, 0x18u8, 0x57u8, 0x43u8, 0x20u8, 0x19u8
+    ];
+    let expected_pub_a: [u8; 65] = [
+        0x04u8, 0x60u8, 0xfeu8, 0xd4u8, 0xbau8, 0x25u8, 0x5au8, 0x9du8, 0x31u8, 0xc9u8, 0x61u8, 0xebu8, 0x74u8, 0xc6u8, 0x35u8, 0x6du8, 0x68u8, 0xc0u8, 0x49u8,
+        0xb8u8, 0x92u8, 0x3bu8, 0x61u8, 0xfau8, 0x6cu8, 0xe6u8, 0x69u8, 0x62u8, 0x2eu8, 0x60u8, 0xf2u8, 0x9fu8, 0xb6u8, 0x79u8, 0x03u8, 0xfeu8, 0x10u8, 0x08u8,
+        0xb8u8, 0xbcu8, 0x99u8, 0xa4u8, 0x1au8, 0xe9u8, 0xe9u8, 0x56u8, 0x28u8, 0xbcu8, 0x64u8, 0xf2u8, 0xf1u8, 0xb2u8, 0x0cu8, 0x2du8, 0x7eu8, 0x9fu8, 0x51u8,
+        0x77u8, 0xa3u8, 0xc2u8, 0x94u8, 0xd4u8, 0x46u8, 0x22u8, 0x99u8
+    ];
+    let expected_shared: [u8; 32] = [
+        0x3cu8, 0xc2u8, 0x07u8, 0x9cu8, 0x71u8, 0xbdu8, 0x4bu8, 0xd4u8, 0x6bu8, 0xb4u8, 0x26u8, 0x0cu8, 0x89u8, 0xa2u8, 0x05u8, 0xe5u8, 0xfau8, 0xb8u8, 0x40u8,
+        0x90u8, 0x45u8, 0xeeu8, 0x31u8, 0x15u8, 0x0au8, 0x99u8, 0x29u8, 0x78u8, 0x29u8, 0xfcu8, 0x7du8, 0x82u8
+    ];
+
+    // Linear SecretKey lifecycle + bidirectional ECDH + off-curve refusal + zeroization.
+    run_ecdh_pair(@mutable d_a, @mutable d_b, @expected_pub_a, @expected_shared);
+    require_true(all_zero32(@d_a, 0));
+    require_true(all_zero32(@d_b, 0));
+
+    // Zero private key rejected at start.
+    mutable zero_sk: [u8; 32];
+    check_ecdh_invalid_start(@mutable zero_sk);
+}
+
+machine run_ecdh_pair(
+    d_a: @mutable [u8; 32],
+    d_b: @mutable [u8; 32],
+    expected_pub_a: @[u8; 65],
+    expected_shared: @[u8; 32]
+)
+    crashes? Trap
+    reaches none
+{
+    let out_a: |ecdh|::StartOutcome<'_> = |ecdh|::start(d_a);
+    transition move out_a {
+        |ecdh|::StartOutcome::InvalidKey -> fail(),
+        |ecdh|::StartOutcome::Ready { key as ka } -> run_ecdh_second(move ka, d_b, expected_pub_a, expected_shared)
+    }
+}
+
+machine run_ecdh_second<'a>(
+    ka: |ecdh|::SecretKey<'a>,
+    d_b: @mutable [u8; 32],
+    expected_pub_a: @[u8; 65],
+    expected_shared: @[u8; 32]
+)
+    crashes? Trap
+    reaches none
+{
+    let pub_a: |ecdh|::PublicKey = |ecdh|::public_key(@ka);
+    let pub_ok: bool8 = slices_equal(@pub_a.bytes[..], @expected_pub_a[..], 0);
+    let out_b: |ecdh|::StartOutcome<'_> = |ecdh|::start(d_b);
+    transition move out_b {
+        |ecdh|::StartOutcome::InvalidKey -> abort_ecdh(move ka),
+        |ecdh|::StartOutcome::Ready { key as kb } -> run_ecdh_exchange(move ka, move kb, pub_a, expected_shared, pub_ok)
+    }
+}
+
+machine abort_ecdh<'a>(
+    ka: |ecdh|::SecretKey<'a>
+)
+    crashes Trap
+    reaches none
+{
+    |ecdh|::close(move ka);
+    crash Trap;
+}
+
+machine run_ecdh_exchange<'a, 'b>(
+    ka: |ecdh|::SecretKey<'a>,
+    kb: |ecdh|::SecretKey<'b>,
+    pub_a: |ecdh|::PublicKey,
+    expected_shared: @[u8; 32],
+    pub_ok: bool8
+)
+    crashes? Trap
+    reaches none
+{
+    let pub_b: |ecdh|::PublicKey = |ecdh|::public_key(@kb);
+    mutable z32: [u8; 32];
+    mutable sh_ab: |ecdh|::SharedSecret = |ecdh|::SharedSecret { bytes: z32 };
+    mutable sh_ba: |ecdh|::SharedSecret = |ecdh|::SharedSecret { bytes: z32 };
+    let st_ab: |ecdh|::Status = |ecdh|::exchange(@ka, @pub_b, @mutable sh_ab);
+    let st_ba: |ecdh|::Status = |ecdh|::exchange(@kb, @pub_a, @mutable sh_ba);
+    let ok1: bool8 = pub_ok && (st_ab in |ecdh|::Status::Success) && (st_ba in |ecdh|::Status::Success) && slices_equal(
+        @sh_ab.bytes[..],
+        @expected_shared[..],
+        0
+    ) && slices_equal(@sh_ba.bytes[..], @expected_shared[..], 0);
+
+    // Off-curve peer point must be rejected and zero shared_out.
+    mutable bad_peer: |ecdh|::PublicKey = pub_b;
+    bad_peer.bytes[64] = bad_peer.bytes[64] ^ 1u8;
+    let st_bad: |ecdh|::Status = |ecdh|::exchange(@ka, @bad_peer, @mutable sh_ab);
+    let ok2: bool8 = ok1 && (st_bad in |ecdh|::Status::InvalidPeerPoint) && all_zero32(@sh_ab.bytes, 0);
+
+    |ecdh|::close(move kb);
+    |ecdh|::close(move ka);
+    require_true(ok2);
+}
+
+machine check_ecdh_invalid_start(
+    storage: @mutable [u8; 32]
+)
+    crashes? Trap
+    reaches none
+{
+    let out: |ecdh|::StartOutcome<'_> = |ecdh|::start(storage);
+    mutable rejected: bool8 = false;
+    match move out {
+        |ecdh|::StartOutcome::Ready { key } -> {
+            |ecdh|::close(move key);
+        },
+        |ecdh|::StartOutcome::InvalidKey -> {
+            rejected = true;
+        }
+    };
+    require_true(rejected);
+}
+
+machine check_ecdsa_rfc6979_and_der()
+    crashes? Trap
+    reaches none
+{
+    mutable d_a: [u8; 32] = [
+        0xc9u8, 0xafu8, 0xa9u8, 0xd8u8, 0x45u8, 0xbau8, 0x75u8, 0x16u8, 0x6bu8, 0x5cu8, 0x21u8, 0x57u8, 0x67u8, 0xb1u8, 0xd6u8, 0x93u8, 0x4eu8, 0x50u8, 0xc3u8,
+        0xdbu8, 0x36u8, 0xe8u8, 0x9bu8, 0x12u8, 0x7bu8, 0x8au8, 0x62u8, 0x2bu8, 0x12u8, 0x0fu8, 0x67u8, 0x21u8
+    ];
+    let expected_sig_sample: [u8; 64] = [
+        0xefu8, 0xd4u8, 0x8bu8, 0x2au8, 0xacu8, 0xb6u8, 0xa8u8, 0xfdu8, 0x11u8, 0x40u8, 0xddu8, 0x9cu8, 0xd4u8, 0x5eu8, 0x81u8, 0xd6u8, 0x9du8, 0x2cu8, 0x87u8,
+        0x7bu8, 0x56u8, 0xaau8, 0xf9u8, 0x91u8, 0xc3u8, 0x4du8, 0x0eu8, 0xa8u8, 0x4eu8, 0xafu8, 0x37u8, 0x16u8, 0xf7u8, 0xcbu8, 0x1cu8, 0x94u8, 0x2du8, 0x65u8,
+        0x7cu8, 0x41u8, 0xd4u8, 0x36u8, 0xc7u8, 0xa1u8, 0xb6u8, 0xe2u8, 0x9fu8, 0x65u8, 0xf3u8, 0xe9u8, 0x00u8, 0xdbu8, 0xb9u8, 0xafu8, 0xf4u8, 0x06u8, 0x4du8,
+        0xc4u8, 0xabu8, 0x2fu8, 0x84u8, 0x3au8, 0xcdu8, 0xa8u8
+    ];
+    let expected_sig_test: [u8; 64] = [
+        0xf1u8, 0xabu8, 0xb0u8, 0x23u8, 0x51u8, 0x83u8, 0x51u8, 0xcdu8, 0x71u8, 0xd8u8, 0x81u8, 0x56u8, 0x7bu8, 0x1eu8, 0xa6u8, 0x63u8, 0xedu8, 0x3eu8, 0xfcu8,
+        0xf6u8, 0xc5u8, 0x13u8, 0x2bu8, 0x35u8, 0x4fu8, 0x28u8, 0xd3u8, 0xb0u8, 0xb7u8, 0xd3u8, 0x83u8, 0x67u8, 0x01u8, 0x9fu8, 0x41u8, 0x13u8, 0x74u8, 0x2au8,
+        0x2bu8, 0x14u8, 0xbdu8, 0x25u8, 0x92u8, 0x6bu8, 0x49u8, 0xc6u8, 0x49u8, 0x15u8, 0x5fu8, 0x26u8, 0x7eu8, 0x60u8, 0xd3u8, 0x81u8, 0x4bu8, 0x4cu8, 0x0cu8,
+        0xc8u8, 0x42u8, 0x50u8, 0xe4u8, 0x6fu8, 0x00u8, 0x83u8
+    ];
+    let expected_der_sample: [u8; 72] = [
+        0x30u8, 0x46u8, 0x02u8, 0x21u8, 0x00u8, 0xefu8, 0xd4u8, 0x8bu8, 0x2au8, 0xacu8, 0xb6u8, 0xa8u8, 0xfdu8, 0x11u8, 0x40u8, 0xddu8, 0x9cu8, 0xd4u8, 0x5eu8,
+        0x81u8, 0xd6u8, 0x9du8, 0x2cu8, 0x87u8, 0x7bu8, 0x56u8, 0xaau8, 0xf9u8, 0x91u8, 0xc3u8, 0x4du8, 0x0eu8, 0xa8u8, 0x4eu8, 0xafu8, 0x37u8, 0x16u8, 0x02u8,
+        0x21u8, 0x00u8, 0xf7u8, 0xcbu8, 0x1cu8, 0x94u8, 0x2du8, 0x65u8, 0x7cu8, 0x41u8, 0xd4u8, 0x36u8, 0xc7u8, 0xa1u8, 0xb6u8, 0xe2u8, 0x9fu8, 0x65u8, 0xf3u8,
+        0xe9u8, 0x00u8, 0xdbu8, 0xb9u8, 0xafu8, 0xf4u8, 0x06u8, 0x4du8, 0xc4u8, 0xabu8, 0x2fu8, 0x84u8, 0x3au8, 0xcdu8, 0xa8u8
+    ];
+    let expected_der_test: [u8; 71] = [
+        0x30u8, 0x45u8, 0x02u8, 0x21u8, 0x00u8, 0xf1u8, 0xabu8, 0xb0u8, 0x23u8, 0x51u8, 0x83u8, 0x51u8, 0xcdu8, 0x71u8, 0xd8u8, 0x81u8, 0x56u8, 0x7bu8, 0x1eu8,
+        0xa6u8, 0x63u8, 0xedu8, 0x3eu8, 0xfcu8, 0xf6u8, 0xc5u8, 0x13u8, 0x2bu8, 0x35u8, 0x4fu8, 0x28u8, 0xd3u8, 0xb0u8, 0xb7u8, 0xd3u8, 0x83u8, 0x67u8, 0x02u8,
+        0x20u8, 0x01u8, 0x9fu8, 0x41u8, 0x13u8, 0x74u8, 0x2au8, 0x2bu8, 0x14u8, 0xbdu8, 0x25u8, 0x92u8, 0x6bu8, 0x49u8, 0xc6u8, 0x49u8, 0x15u8, 0x5fu8, 0x26u8,
+        0x7eu8, 0x60u8, 0xd3u8, 0x81u8, 0x4bu8, 0x4cu8, 0x0cu8, 0xc8u8, 0x42u8, 0x50u8, 0xe4u8, 0x6fu8, 0x00u8, 0x83u8
+    ];
+    let pub_a_comp: [u8; 33] = [
+        0x03u8, 0x60u8, 0xfeu8, 0xd4u8, 0xbau8, 0x25u8, 0x5au8, 0x9du8, 0x31u8, 0xc9u8, 0x61u8, 0xebu8, 0x74u8, 0xc6u8, 0x35u8, 0x6du8, 0x68u8, 0xc0u8, 0x49u8,
+        0xb8u8, 0x92u8, 0x3bu8, 0x61u8, 0xfau8, 0x6cu8, 0xe6u8, 0x69u8, 0x62u8, 0x2eu8, 0x60u8, 0xf2u8, 0x9fu8, 0xb6u8
+    ];
+
+    run_ecdsa_vectors(@mutable d_a, @expected_sig_sample, @expected_sig_test, @expected_der_sample, @expected_der_test, @pub_a_comp);
+    require_true(all_zero32(@d_a, 0));
+}
+
+machine run_ecdsa_vectors(
+    d_a: @mutable [u8; 32],
+    expected_sig_sample: @[u8; 64],
+    expected_sig_test: @[u8; 64],
+    expected_der_sample: @[u8; 72],
+    expected_der_test: @[u8; 71],
+    pub_a_comp: @[u8; 33]
+)
+    crashes? Trap
+    reaches none
+{
+    let out: |ecdsa|::StartOutcome<'_> = |ecdsa|::start(d_a);
+    transition move out {
+        |ecdsa|::StartOutcome::InvalidKey -> fail(),
+        |ecdsa|::StartOutcome::Ready { key } ->
+            run_ecdsa_with_key(move key, expected_sig_sample, expected_sig_test, expected_der_sample, expected_der_test, pub_a_comp)
+    }
+}
+
+machine run_ecdsa_with_key<'a>(
+    key: |ecdsa|::SigningKey<'a>,
+    expected_sig_sample: @[u8; 64],
+    expected_sig_test: @[u8; 64],
+    expected_der_sample: @[u8; 72],
+    expected_der_test: @[u8; 71],
+    pub_a_comp: @[u8; 33]
+)
+    crashes? Trap
+    reaches none
+{
+    let pk: |ecdsa|::PublicKey = |ecdsa|::public_key(@key);
+
+    // RFC 6979 Appendix A.2.5 vector 1: "sample"
+    let out1: |ecdsa|::SignOutcome = |ecdsa|::sign(@key, "sample");
+    let der1: |ecdsa|::DerEncode = |ecdsa|::encode_der_signature(@out1.signature);
+    let d1_digest: [u8; 32] = |sha256|::digest("sample");
+    let ok1: bool8 = out1.ok && slices_equal(@out1.signature.bytes[..], @expected_sig_sample[..], 0) && |ecdsa|::verify(@pk, "sample", @out1.signature)
+        && !|ecdsa|::verify(@pk, "Sample", @out1.signature) && der1.length == 72 && slices_equal(@der1.bytes[..72], @expected_der_sample[..], 0)
+        && |ecdsa|::verify_digest_der(@pk.bytes[..], @d1_digest, @der1.bytes[..der1.length]) && |ecdsa|::verify_digest_der(
+        @pub_a_comp[..],
+        @d1_digest,
+        @der1.bytes[..der1.length]
+    );
+
+    // RFC 6979 Appendix A.2.5 vector 2: "test"
+    let out2: |ecdsa|::SignOutcome = |ecdsa|::sign(@key, "test");
+    let der2: |ecdsa|::DerEncode = |ecdsa|::encode_der_signature(@out2.signature);
+    let d2_digest: [u8; 32] = |sha256|::digest("test");
+    let ok2: bool8 = ok1 && out2.ok && slices_equal(@out2.signature.bytes[..], @expected_sig_test[..], 0) && |ecdsa|::verify(@pk, "test", @out2.signature)
+        && der2.length == 71 && slices_equal(@der2.bytes[..71], @expected_der_test[..], 0) && |ecdsa|::verify_digest_der(
+        @pk.bytes[..],
+        @d2_digest,
+        @der2.bytes[..der2.length]
+    );
+
+    |ecdsa|::close(move key);
+    require_true(ok2);
+}
+
+machine check_ecdsa_wycheproof_refusals()
+    crashes? Trap
+    reaches none
+{
+    let pk: |ecdsa|::PublicKey = |ecdsa|::PublicKey {
+        bytes: [
+            0x04u8, 0x60u8, 0xfeu8, 0xd4u8, 0xbau8, 0x25u8, 0x5au8, 0x9du8, 0x31u8, 0xc9u8, 0x61u8, 0xebu8, 0x74u8, 0xc6u8, 0x35u8, 0x6du8, 0x68u8, 0xc0u8,
+            0x49u8, 0xb8u8, 0x92u8, 0x3bu8, 0x61u8, 0xfau8, 0x6cu8, 0xe6u8, 0x69u8, 0x62u8, 0x2eu8, 0x60u8, 0xf2u8, 0x9fu8, 0xb6u8, 0x79u8, 0x03u8, 0xfeu8,
+            0x10u8, 0x08u8, 0xb8u8, 0xbcu8, 0x99u8, 0xa4u8, 0x1au8, 0xe9u8, 0xe9u8, 0x56u8, 0x28u8, 0xbcu8, 0x64u8, 0xf2u8, 0xf1u8, 0xb2u8, 0x0cu8, 0x2du8,
+            0x7eu8, 0x9fu8, 0x51u8, 0x77u8, 0xa3u8, 0xc2u8, 0x94u8, 0xd4u8, 0x46u8, 0x22u8, 0x99u8
+        ]
+    };
+    let digest: [u8; 32] = |sha256|::digest("sample");
+
+    // 1. Zero r and zero s must be rejected (CVE-2022-21449 psychic-signatures class).
+    mutable z64: [u8; 64];
+    let zero_sig: |ecdsa|::Signature = |ecdsa|::Signature { bytes: z64 };
+    require_true(!|ecdsa|::verify_digest(@pk.bytes[..], @digest, @zero_sig));
+
+    // 2. r == n must be rejected.
+    mutable rn_sig: |ecdsa|::Signature = |ecdsa|::Signature {
+        bytes: [
+            0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xbcu8, 0xe6u8,
+            0xfau8, 0xadu8, 0xa7u8, 0x17u8, 0x9eu8, 0x84u8, 0xf3u8, 0xb9u8, 0xcau8, 0xc2u8, 0xfcu8, 0x63u8, 0x25u8, 0x51u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+            0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+            0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8
+        ]
+    };
+    require_true(!|ecdsa|::verify_digest(@pk.bytes[..], @digest, @rn_sig));
+
+    // 3. Non-minimal DER (unnecessary leading 0x00 on positive integer < 0x80) rejected.
+    let bad_der_pad: [u8; 9] = [
+        0x30u8, 0x07u8, 0x02u8, 0x02u8, 0x00u8, 0x01u8, 0x02u8, 0x01u8, 0x01u8
+    ];
+    require_true(!|ecdsa|::decode_der_signature(@bad_der_pad[..]).valid);
+
+    // 4. Negative DER integer (MSB set without leading 0x00) rejected.
+    let bad_der_neg: [u8; 8] = [0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x80u8, 0x02u8, 0x01u8, 0x01u8];
+    require_true(!|ecdsa|::decode_der_signature(@bad_der_neg[..]).valid);
+
+    // 5. Trailing garbage byte after valid DER rejected.
+    let bad_der_trail: [u8; 9] = [
+        0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x01u8, 0x02u8, 0x01u8, 0x01u8, 0x00u8
+    ];
+    require_true(!|ecdsa|::decode_der_signature(@bad_der_trail[..]).valid);
+
+    // 6. DER encoding of (r=0, s=0) rejected even though structurally valid integers.
+    let bad_der_zero: [u8; 8] = [0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x00u8, 0x02u8, 0x01u8, 0x00u8];
+    require_true(!|ecdsa|::decode_der_signature(@bad_der_zero[..]).valid);
+
+    // 7. Single-bit flip in valid signature rejected.
+    mutable flipped: |ecdsa|::Signature = |ecdsa|::Signature {
+        bytes: [
+            0xefu8, 0xd4u8, 0x8bu8, 0x2au8, 0xacu8, 0xb6u8, 0xa8u8, 0xfdu8, 0x11u8, 0x40u8, 0xddu8, 0x9cu8, 0xd4u8, 0x5eu8, 0x81u8, 0xd6u8, 0x9du8, 0x2cu8,
+            0x87u8, 0x7bu8, 0x56u8, 0xaau8, 0xf9u8, 0x91u8, 0xc3u8, 0x4du8, 0x0eu8, 0xa8u8, 0x4eu8, 0xafu8, 0x37u8, 0x16u8, 0xf7u8, 0xcbu8, 0x1cu8, 0x94u8,
+            0x2du8, 0x65u8, 0x7cu8, 0x41u8, 0xd4u8, 0x36u8, 0xc7u8, 0xa1u8, 0xb6u8, 0xe2u8, 0x9fu8, 0x65u8, 0xf3u8, 0xe9u8, 0x00u8, 0xdbu8, 0xb9u8, 0xafu8,
+            0xf4u8, 0x06u8, 0x4du8, 0xc4u8, 0xabu8, 0x2fu8, 0x84u8, 0x3au8, 0xcdu8, 0xa9u8
+        ]
+    };
+    require_true(!|ecdsa|::verify_digest(@pk.bytes[..], @digest, @flipped));
+}

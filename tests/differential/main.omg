@@ -8,6 +8,9 @@ use {crypto_native}/aead/chacha20_poly1305.omg as native_aead;
 use {crypto_native}/aead/aes256_gcm.omg as native_gcm;
 use {crypto_native}/curve25519/x25519.omg;
 use {crypto_native}/curve25519/ed25519.omg;
+use {crypto_native}/p256/point.omg as p256_point;
+use {crypto_native}/p256/ecdh.omg as p256_ecdh;
+use {crypto_native}/p256/ecdsa.omg as p256_ecdsa;
 use {omega}/language/core/collections/slice.omg;
 use oracle.omg;
 use corpus.omg;
@@ -22,6 +25,7 @@ machine main()
     check_aead_case(@data, 1024, 33);
     check_aead_case(@data, 4096, 65);
     sweep_curve25519(@data, 0);
+    sweep_p256(@data, 0);
     // Offset the start as well as crossing the EVP staging boundary.
     hash(@data[1..4096]);
     hash(@data[1..4097]);
@@ -65,6 +69,51 @@ machine sweep_curve25519(
 
     transition {
         case_index < 15 -> sweep_curve25519(data, case_index + 1),
+        _ -> {}
+    }
+}
+
+machine sweep_p256(
+    data: @[u8; 16386],
+    case_index: u64
+)
+    requires case_index <= 15
+    crashes? Trap
+    terminates by 15 - case_index
+{
+    let priv_off: u64 = case_index * 40 + 10;
+    let peer_off: u64 = case_index * 40 + 800;
+    mutable priv: [u8; 32];
+    mutable peer_priv: [u8; 32];
+    copy_bytes(@data[priv_off..priv_off + 32], @mutable priv[..], 0);
+    copy_bytes(@data[peer_off..peer_off + 32], @mutable peer_priv[..], 0);
+    // Keep top byte < 0xff so scalar is strictly in [1, n - 1].
+    priv[0] = (case_index + 1) as u8;
+    peer_priv[0] = (case_index + 17) as u8;
+
+    // P-256 ECDH differential against OpenSSL 3.
+    let pub_a: |p256_point|::UncompressedEncode = |p256_ecdh|::public_key_from_secret(@priv);
+    let pub_b: |p256_point|::UncompressedEncode = |p256_ecdh|::public_key_from_secret(@peer_priv);
+    |oracle|::check(pub_a.valid && pub_b.valid);
+    mutable shared: |p256_ecdh|::SharedSecret;
+    |oracle|::check(|p256_ecdh|::diffie_hellman(@priv, @pub_b.bytes, @mutable shared) in |p256_ecdh|::Status::Success);
+    |oracle|::check_p256_ecdh(@priv, @pub_a.bytes, @pub_b.bytes, @shared.bytes);
+
+    // P-256 ECDSA (SHA-256) bidirectional differential against OpenSSL 3 (lengths 0..480).
+    let msg_len: u64 = case_index * 32;
+    let msg: @[u8] = @data[2000..2000 + msg_len];
+    let digest: [u8; 32] = |sha256|::digest(msg);
+    let sign_out: |p256_ecdsa|::SignOutcome = |p256_ecdsa|::sign_digest_raw(@priv, @digest);
+    |oracle|::check(sign_out.ok);
+    let der_enc: |p256_ecdsa|::DerEncode = |p256_ecdsa|::encode_der_signature(@sign_out.signature);
+    |oracle|::check(der_enc.length >= 8 && der_enc.length <= 72);
+    let pk_obj: |p256_ecdsa|::PublicKey = |p256_ecdsa|::PublicKey { bytes: pub_a.bytes };
+    |oracle|::check(|p256_ecdsa|::verify(@pk_obj, msg, @sign_out.signature));
+    let ossl_sig: |oracle|::P256OpenSslSig = |oracle|::check_p256_ecdsa(@priv, @pub_a.bytes, msg, @der_enc.bytes, der_enc.length);
+    |oracle|::check(|p256_ecdsa|::verify_digest_der(@pub_a.bytes[..], @digest, @ossl_sig.bytes[..ossl_sig.length]));
+
+    transition {
+        case_index < 15 -> sweep_p256(data, case_index + 1),
         _ -> {}
     }
 }

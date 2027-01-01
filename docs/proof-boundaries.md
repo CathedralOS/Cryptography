@@ -3,12 +3,12 @@
 Start with the [checked properties](verification.md#what-omega-checks).
 These examples explain why the SHA-2 implementation uses direct byte
 observations, fixed output positions and a separate executable model.
-The library and CI use [Omega ecdf4ae3398](https://github.com/CathedralOS/Omega/tree/ecdf4ae33982a7c0780e039916d7f1af86f4ddbd).
+The library and CI use [Omega e721410a29a](https://github.com/CathedralOS/Omega/tree/e721410a29aefc1cb673fc643f1cc3872dabc81d).
 Recheck the examples when evaluating a newer compiler.
 
 ## Observing a byte
 
-The core [little-endian load](https://github.com/CathedralOS/Omega/blob/ecdf4ae33982a7c0780e039916d7f1af86f4ddbd/source/library/core/collections/byte_observation.omg)
+The core [little-endian load](https://github.com/CathedralOS/Omega/blob/e721410a29aefc1cb673fc643f1cc3872dabc81d/source/library/core/collections/byte_observation.omg)
 requires space for eight bytes. Its declaration supplies no postcondition
 relating the returned bits to indexed input bytes. The following goal
 produced an incomplete proof diagnostic (code 36) on the pinned compiler.
