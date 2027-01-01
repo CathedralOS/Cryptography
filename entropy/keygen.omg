@@ -12,6 +12,7 @@ use {crypto_native}/pq/ml_dsa65.omg;
 use {crypto_native}/pq/ml_kem768.omg;
 use {crypto_native}/pq/x25519_mlkem768.omg as hybrid_kem;
 use {crypto_native}/wipe.omg;
+use {omega}/language/core/secret.omg;
 use {system}/random/random.omg;
 
 public data MlKem768EncapOutcome [copy] {
@@ -311,4 +312,54 @@ public machine generate_xchacha20_nonce(
     reaches |random|::Random
 {
     blocks? |csprng|::fill_secret::<24>(@mutable nonce_out.bytes)
+}
+
+// Draw a fresh 32-byte OS-random AEAD key directly into `[Secret<u8>; 32]`,
+// wiping temporary staging storage on return and wiping `key_out` on failure.
+public machine generate_aead_key_secret(
+    key_out: @mutable [|secret|::Secret<u8>; 32]
+) -> bool8
+    blocks?
+    reaches |random|::Random
+{
+    mutable raw: [u8; 32];
+    let ok: bool8 = blocks? |csprng|::fill_secret::<32>(@mutable raw);
+    match ok {
+        true -> {
+            classify_copy32(@raw, key_out, 0u64);
+        },
+        false -> {
+            |wipe|::wipe_secret(@mutable key_out[..]);
+        }
+    };
+    |wipe|::wipe(@mutable raw[..]);
+    |csprng|::clear_array::<32>(@mutable raw, 0, 0);
+    ok
+}
+
+machine classify_copy32(
+    src: @[u8; 32],
+    dst: @mutable [|secret|::Secret<u8>; 32],
+    index: u64
+)
+    requires index <= 32u64
+    terminates by 32u64 - index
+    reaches none
+{
+    transition index < 32u64 {
+        false -> {},
+        true -> step(src, dst, index)
+    }
+
+    machine step(
+        src: @[u8; 32],
+        dst: @mutable [|secret|::Secret<u8>; 32],
+        index: u64
+    )
+        requires index < 32u64
+        terminates by 32u64 - index
+    {
+        dst[index] = src[index] as |secret|::Secret<u8>;
+        classify_copy32(src, dst, index + 1u64)
+    }
 }

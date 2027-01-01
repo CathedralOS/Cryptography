@@ -338,7 +338,7 @@ and `linux_arm64`), writing the audit report to `build/constant-time-audit.txt`
 2. **Branchless straight-line secret & core routines:** fails on any unexpected
    conditional branch (`jcc` on x86-64 excluding Omega's exact 17-instruction
    fixed-size inline struct-copy sequence; `b.cond`/`cbz`/`cbnz`/`tbz`/`tbnz`
-   on ARM64) across 117 audited policy entries (119 compiled symbols) covering MAC
+   on ARM64) across 130 audited policy entries (132 compiled symbols) covering MAC
    comparison (`equal32`, `equal64`), ChaCha20/HChaCha20 portable and checked `asm machine`
    SIMD (`block`, `hchacha20`, `block_simd`, `run_double_rounds`, `xor_bytes`,
    `xor_bytes_in_place`, `xor_stream`), XChaCha20-Poly1305 (`open_secret`),
@@ -368,7 +368,12 @@ and `linux_arm64`), writing the audit report to `build/constant-time-audit.txt`
 3. **No secret-indexed memory accesses:** fails on any non-memcpy x86-64 SIB
    load/store or ARM64 register-offset `LDR`/`STR` in straight-line secret
    arithmetic routines (`chacha20::{block,hchacha20,xor_stream}`, `chacha20_simd::block_simd`,
-   `xchacha20_poly1305::open_secret`,
+   `xchacha20_poly1305::open_secret`, end-to-end `Secret<u32>`/`Secret<u64>`
+   cores (`chacha20::{block_secret,hchacha20_secret,run_secret_double_rounds}`,
+   `aes256::{shift_rows64_secret,full_round64_secret,encrypt_block_secret}`,
+   `ghash::{clmul64_secret,ghash_aead_secret}`, `poly1305::aead_tag_secret`,
+   `field::mul_secret`, `x25519::{ladder_step_secret,scalarmult_secret}`,
+   `hpke::expand_blocks_secret`),
    `poly1305::{absorb_block,finalize}`, `aes256::{pack_4blocks,unpack_4blocks,shift_rows64,full_round64,encrypt_planes64,sbox_byte,sub_word4,encrypt_block,wipe_planes64}`,
    `ghash::clmul64`, `field::*`, `scalar::{shift_add_bit_mod_l,add_raw_mod_l}`,
    `x25519::ladder_step`, `ed25519::{point_add,point_double,point_add_niels,public_key_from_seed,sign_with_seed,sha512_two,sha512_three}`,

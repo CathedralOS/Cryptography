@@ -389,9 +389,197 @@ public machine is_all_zero32_secret(
     |ct_secret|::is_all_zero::<|secret|::Secrecy::Secret>(@bytes[..])
 }
 
+data SecretLadderState [copy] {
+    x2: |fe|::SecretFieldElement;
+    z2: |fe|::SecretFieldElement;
+    x3: |fe|::SecretFieldElement;
+    z3: |fe|::SecretFieldElement;
+    swap: |secret|::Secret<u64>;
+}
+
+machine clamp_scalar_secret(
+    scalar: @[|secret|::Secret<u8>; 32]
+) -> [|secret|::Secret<u8>; 32]
+    reaches none
+{
+    [
+        scalar[0] & (248u8 as |secret|::Secret<u8>),
+        scalar[1],
+        scalar[2],
+        scalar[3],
+        scalar[4],
+        scalar[5],
+        scalar[6],
+        scalar[7],
+        scalar[8],
+        scalar[9],
+        scalar[10],
+        scalar[11],
+        scalar[12],
+        scalar[13],
+        scalar[14],
+        scalar[15],
+        scalar[16],
+        scalar[17],
+        scalar[18],
+        scalar[19],
+        scalar[20],
+        scalar[21],
+        scalar[22],
+        scalar[23],
+        scalar[24],
+        scalar[25],
+        scalar[26],
+        scalar[27],
+        scalar[28],
+        scalar[29],
+        scalar[30],
+        (scalar[31] & (127u8 as |secret|::Secret<u8>)) | (64u8 as |secret|::Secret<u8>)
+    ]
+}
+
+machine scalar_bit_secret(
+    clamped: @[|secret|::Secret<u8>; 32],
+    bit_index: u64
+) -> |secret|::Secret<u64>
+    requires bit_index < 255
+    reaches none
+{
+    let byte_value: |secret|::Secret<u8> = clamped[bit_index / 8u64];
+    let shift: u64 = bit_index % 8u64;
+    ((byte_value as |secret|::Secret<u64>) >> shift) & (1u64 as |secret|::Secret<u64>)
+}
+
+// Single RFC 7748 section 5 Montgomery ladder step in first-class Secret<u64>.
+machine ladder_step_secret(
+    x1: |fe|::SecretFieldElement,
+    state: SecretLadderState,
+    k_t: |secret|::Secret<u64>
+) -> SecretLadderState
+    reaches none
+{
+    let toggle: |secret|::Secret<u64> = state.swap ^ k_t;
+    let swapped_x: |fe|::SecretFieldPair = |fe|::cswap_secret(toggle, state.x2, state.x3);
+    let swapped_z: |fe|::SecretFieldPair = |fe|::cswap_secret(toggle, state.z2, state.z3);
+    let x2: |fe|::SecretFieldElement = swapped_x.first;
+    let x3: |fe|::SecretFieldElement = swapped_x.second;
+    let z2: |fe|::SecretFieldElement = swapped_z.first;
+    let z3: |fe|::SecretFieldElement = swapped_z.second;
+
+    let a: |fe|::SecretFieldElement = |fe|::add_secret(x2, z2);
+    let aa: |fe|::SecretFieldElement = |fe|::sq_secret(a);
+    let b: |fe|::SecretFieldElement = |fe|::sub_secret(x2, z2);
+    let bb: |fe|::SecretFieldElement = |fe|::sq_secret(b);
+    let e: |fe|::SecretFieldElement = |fe|::sub_secret(aa, bb);
+    let c: |fe|::SecretFieldElement = |fe|::add_secret(x3, z3);
+    let d: |fe|::SecretFieldElement = |fe|::sub_secret(x3, z3);
+    let da: |fe|::SecretFieldElement = |fe|::mul_secret(d, a);
+    let cb: |fe|::SecretFieldElement = |fe|::mul_secret(c, b);
+
+    let next_x3: |fe|::SecretFieldElement = |fe|::sq_secret(|fe|::add_secret(da, cb));
+    let next_z3: |fe|::SecretFieldElement = |fe|::mul_secret(x1, |fe|::sq_secret(|fe|::sub_secret(da, cb)));
+    let next_x2: |fe|::SecretFieldElement = |fe|::mul_secret(aa, bb);
+    let next_z2: |fe|::SecretFieldElement = |fe|::mul_secret(e, |fe|::add_secret(aa, |fe|::mul_a24_secret(e)));
+
+    SecretLadderState {
+        x2: next_x2,
+        z2: next_z2,
+        x3: next_x3,
+        z3: next_z3,
+        swap: k_t
+    }
+}
+
+machine run_ladder_secret(
+    clamped: @[|secret|::Secret<u8>; 32],
+    x1: |fe|::SecretFieldElement,
+    state: SecretLadderState,
+    remaining: u64
+) -> SecretLadderState
+    requires remaining <= 255
+    terminates by remaining
+    reaches none
+{
+    transition {
+        remaining == 0 -> state,
+        _ -> step(clamped, x1, state, remaining)
+    }
+
+    machine step(
+        clamped: @[|secret|::Secret<u8>; 32],
+        x1: |fe|::SecretFieldElement,
+        state: SecretLadderState,
+        remaining: u64
+    ) -> SecretLadderState
+        requires remaining > 0 && remaining <= 255
+        terminates by remaining
+    {
+        let bit_index: u64 = remaining - 1;
+        let k_t: |secret|::Secret<u64> = scalar_bit_secret(clamped, bit_index);
+        let next_state: SecretLadderState = ladder_step_secret(x1, state, k_t);
+        run_ladder_secret(clamped, x1, next_state, bit_index)
+    }
+}
+
+// End-to-end Secret<u64> RFC 7748 X25519(scalar, u_coordinate):
+// keeps the scalar, all 255 Montgomery ladder steps, Fermat inversion, and
+// canonical 32-byte encoding classified under DOIT/DIT (`reaches none`).
+public machine scalarmult_secret(
+    scalar: @[|secret|::Secret<u8>; 32],
+    u_bytes: @[u8; 32]
+) -> [|secret|::Secret<u8>; 32]
+    reaches none
+{
+    mutable clamped: [|secret|::Secret<u8>; 32] = clamp_scalar_secret(scalar);
+    let x1: |fe|::SecretFieldElement = |fe|::to_secret(|fe|::from_bytes(u_bytes));
+    let initial: SecretLadderState = SecretLadderState {
+        x2: |fe|::one_secret(),
+        z2: |fe|::zero_secret(),
+        x3: x1,
+        z3: |fe|::one_secret(),
+        swap: 0u64 as |secret|::Secret<u64>
+    };
+    let final_state: SecretLadderState = run_ladder_secret(@clamped, x1, initial, 255);
+    |wipe|::wipe_secret(@mutable clamped[..]);
+    let final_x: |fe|::SecretFieldPair = |fe|::cswap_secret(final_state.swap, final_state.x2, final_state.x3);
+    let final_z: |fe|::SecretFieldPair = |fe|::cswap_secret(final_state.swap, final_state.z2, final_state.z3);
+    let z_inv: |fe|::SecretFieldElement = |fe|::invert_secret(final_z.first);
+    let affine_x: |fe|::SecretFieldElement = |fe|::mul_secret(final_x.first, z_inv);
+    |fe|::to_bytes_secret(affine_x)
+}
+
+machine classify32(
+    src: @[u8; 32],
+    dst: @mutable [|secret|::Secret<u8>; 32],
+    index: u64
+)
+    requires index <= 32
+    terminates by 32 - index
+    reaches none
+{
+    transition index < 32 {
+        true -> step(src, dst, index),
+        false -> {}
+    }
+
+    machine step(
+        src: @[u8; 32],
+        dst: @mutable [|secret|::Secret<u8>; 32],
+        index: u64
+    )
+        requires index < 32
+        terminates by 32 - index
+    {
+        dst[index] = src[index] as |secret|::Secret<u8>;
+        classify32(src, dst, index + 1)
+    }
+}
+
 // Opt-in first-class secret contributory X25519 Diffie-Hellman (`reaches none`):
-// keeps the 32-byte shared secret sealed as `[Secret<u8>; 32]`, branchlessly
-// zeroes `shared_out` on a low-order peer point, and returns `ok: Secret<bool8>`.
+// classifies `scalar` on entry, runs the entire 255-round Montgomery ladder and
+// Fermat inversion in `Secret<u64>`, keeps the 32-byte shared secret sealed as
+// `[Secret<u8>; 32]`, branchlessly zeroes `shared_out` on a low-order peer point,
+// and returns `ok: Secret<bool8>`.
 public machine diffie_hellman_secret(
     scalar: @[u8; 32],
     peer_public: @[u8; 32],
@@ -399,12 +587,15 @@ public machine diffie_hellman_secret(
 ) -> |secret|::Secret<bool8>
     reaches none
 {
-    mutable raw: [u8; 32] = scalarmult(scalar, peer_public);
-    mutable zeros: [u8; 32];
-    let is_zero: |secret|::Secret<bool8> = |ct_secret|::is_all_zero_secret(@raw[..]);
+    mutable sk_sec: [|secret|::Secret<u8>; 32];
+    classify32(scalar, @mutable sk_sec, 0);
+    mutable raw: [|secret|::Secret<u8>; 32] = scalarmult_secret(@sk_sec, peer_public);
+    |wipe|::wipe_secret(@mutable sk_sec[..]);
+    mutable zeros: [|secret|::Secret<u8>; 32];
+    let is_zero: |secret|::Secret<bool8> = is_all_zero32_secret(@raw);
     let ok: |secret|::Secret<bool8> = !is_zero;
-    |ct_secret|::select_secret32(ok, @raw, @zeros, shared_out);
-    |wipe|::wipe(@mutable raw[..]);
+    |ct_secret|::select_bytes::<|secret|::Secrecy::Secret>(ok, @raw[..], @zeros[..], @mutable shared_out[..]);
+    |wipe|::wipe_secret(@mutable raw[..]);
     ok
 }
 

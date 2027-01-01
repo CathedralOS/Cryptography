@@ -18,6 +18,7 @@ use mac/hmac_sha256.omg as hmac;
 use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/secret.omg;
 use {omega}/language/core/types/reflect.omg;
 
 public const MODE_BASE: u8 = 0x00u8;
@@ -92,6 +93,7 @@ SenderContextAccess satisfies |layout|::AccessPolicy {
                 |reflect|::callable(sender_seal),
                 |reflect|::callable(sender_seal_step),
                 |reflect|::callable(sender_export),
+                |reflect|::callable(sender_export_secret),
                 |reflect|::callable(close_sender)
             ]
         );
@@ -135,6 +137,7 @@ RecipientContextAccess satisfies |layout|::AccessPolicy {
                 |reflect|::callable(recipient_open_step),
                 |reflect|::callable(commit_open_seq),
                 |reflect|::callable(recipient_export),
+                |reflect|::callable(recipient_export_secret),
                 |reflect|::callable(close_recipient)
             ]
         );
@@ -536,6 +539,18 @@ public machine sender_export<'s>(
     export_from_storage(context.aead, @$context.secret, exporter_context, output)
 }
 
+// Opt-in `Secret<u8>` RFC 9180 §5.3 secret export on SenderContext (`reaches none`).
+public machine sender_export_secret<'s>(
+    context: @SenderContext<'s>,
+    exporter_context: @[u8],
+    output: @mutable [|secret|::Secret<u8>]
+) -> Status
+    requires exporter_context.length in InfoLength
+    reaches none
+{
+    export_from_storage_secret(context.aead, @$context.secret, exporter_context, output)
+}
+
 // RFC 9180 §5.3 secret export on RecipientContext (1..=8160 bytes; leaves `output` untouched on rejection).
 public machine recipient_export<'s>(
     context: @RecipientContext<'s>,
@@ -546,6 +561,18 @@ public machine recipient_export<'s>(
     reaches none
 {
     export_from_storage(context.aead, @$context.secret, exporter_context, output)
+}
+
+// Opt-in `Secret<u8>` RFC 9180 §5.3 secret export on RecipientContext (`reaches none`).
+public machine recipient_export_secret<'s>(
+    context: @RecipientContext<'s>,
+    exporter_context: @[u8],
+    output: @mutable [|secret|::Secret<u8>]
+) -> Status
+    requires exporter_context.length in InfoLength
+    reaches none
+{
+    export_from_storage_secret(context.aead, @$context.secret, exporter_context, output)
 }
 
 // Consume SenderContext and observably + provably zeroize all 76 secret bytes.
@@ -613,6 +640,163 @@ machine export_from_storage(
             true -> Status::Success,
             false -> Status::InvalidInput
         }
+    }
+}
+
+machine export_from_storage_secret(
+    aead: AeadId,
+    storage: @[u8; 76],
+    exporter_context: @[u8],
+    output: @mutable [|secret|::Secret<u8>]
+) -> Status
+    requires exporter_context.length in InfoLength
+    reaches none
+{
+    transition {
+        output.length in |hkdf|::OutputLength -> run_export_secret(aead, storage, exporter_context, output),
+        _ -> reject_export_secret(output)
+    }
+
+    machine reject_export_secret(
+        output: @mutable [|secret|::Secret<u8>]
+    ) -> Status {
+        |wipe|::wipe_secret(output);
+        Status::InvalidInput
+    }
+
+    machine run_export_secret(
+        aead: AeadId,
+        storage: @[u8; 76],
+        exporter_context: @[u8],
+        output: @mutable [|secret|::Secret<u8>]
+    ) -> Status
+        requires exporter_context.length in InfoLength && output.length in |hkdf|::OutputLength
+        reaches none
+    {
+        mutable exp_secret: [u8; 32];
+        copy_from_76::<32>(storage, @mutable exp_secret, 44u64, 0u64);
+        let hpke_suite: [u8; 10] = hpke_suite_id(aead);
+        let ok: bool8 = labeled_expand_secret(@exp_secret, @hpke_suite[..], "sec", exporter_context, output);
+        |wipe|::wipe(@mutable exp_secret[..]);
+        clear_array::<32>(@mutable exp_secret, 0, 0);
+        transition ok {
+            true -> Status::Success,
+            false -> reject_export_secret(output)
+        }
+    }
+}
+
+machine labeled_expand_secret(
+    prk: @[u8; 32],
+    suite_id: @[u8],
+    label: @[u8],
+    info: @[u8],
+    output: @mutable [|secret|::Secret<u8>]
+) -> bool8
+    requires suite_id.length <= 10u64 && label.length <= 13u64 && info.length in InfoLength
+    reaches none
+{
+    transition output.length in |hkdf|::OutputLength {
+        false -> false,
+        true -> run_labeled_expand_secret(prk, suite_id, label, info, output)
+    }
+
+    machine run_labeled_expand_secret(
+        prk: @[u8; 32],
+        suite_id: @[u8],
+        label: @[u8],
+        info: @[u8],
+        output: @mutable [|secret|::Secret<u8>]
+    ) -> bool8
+        requires suite_id.length <= 10u64 && label.length <= 13u64 && info.length in InfoLength && output.length in |hkdf|::OutputLength
+    {
+        mutable prefix: [u8; 32];
+        prefix[0] = ((output.length >> 8u64) & 0xFFu64) as u8;
+        prefix[1] = (output.length & 0xFFu64) as u8;
+        prefix[2] = 0x48u8;
+        prefix[3] = 0x50u8;
+        prefix[4] = 0x4bu8;
+        prefix[5] = 0x45u8;
+        prefix[6] = 0x2du8;
+        prefix[7] = 0x76u8;
+        prefix[8] = 0x31u8;
+        copy_into_offset(suite_id, @mutable prefix[..], 9u64, 0u64);
+        let label_off: u64 = 9u64 + suite_id.length;
+        copy_into_offset(label, @mutable prefix[..], label_off, 0u64);
+        let prefix_len: u64 = label_off + label.length;
+        mutable prev: [u8; 32];
+        expand_blocks_secret(prk, @prefix, prefix_len, info, output, 0u64, prev);
+        true
+    }
+}
+
+machine expand_blocks_secret(
+    prk: @[u8; 32],
+    prefix: @[u8; 32],
+    prefix_len: u64,
+    info: @[u8],
+    output: @mutable [|secret|::Secret<u8>],
+    block_index: u64,
+    previous: [u8; 32]
+)
+    requires prefix_len <= 32u64 && info.length in InfoLength && output.length in |hkdf|::OutputLength
+    requires block_index < 255u64 && block_index * 32u64 < output.length
+    terminates by 255u64 - block_index
+    reaches none
+{
+    let offset: u64 = block_index * 32u64;
+    let prev_len: u64 = match block_index == 0u64 {
+        true -> 0u64,
+        false -> 32u64
+    };
+    let head_len: u64 = prev_len + prefix_len;
+    mutable head: [u8; 64];
+    copy_into_offset(@previous[..prev_len], @mutable head[..], 0u64, 0u64);
+    copy_into_offset(@prefix[..prefix_len], @mutable head[..], prev_len, 0u64);
+    let counter: [u8; 1] = [(block_index + 1u64) as u8];
+    mutable block: [u8; 32] = |hmac|::parts(@prk[..], @head[..head_len], info, @counter[..]);
+    |wipe|::wipe(@mutable head[..]);
+    let block_end: u64 = match output.length - offset > 32u64 {
+        true -> offset + 32u64,
+        false -> output.length
+    };
+    let written: u64 = block_end - offset;
+    copy_into_secret_offset(@block[..written], output, offset, 0u64);
+    let next_prev: [u8; 32] = block;
+    |wipe|::wipe(@mutable block[..]);
+    transition {
+        block_index < 254u64 && (block_index + 1u64) * 32u64 < output.length ->
+            expand_blocks_secret(prk, prefix, prefix_len, info, output, block_index + 1u64, next_prev),
+        _ -> {}
+    }
+}
+
+machine copy_into_secret_offset(
+    source: @[u8],
+    destination: @mutable [|secret|::Secret<u8>],
+    base: u64,
+    index: u64
+)
+    requires base <= destination.length && source.length <= destination.length - base && index <= source.length
+    terminates by source.length - index
+    reaches none
+{
+    transition index < source.length {
+        false -> {},
+        true -> step(source, destination, base, index)
+    }
+
+    machine step(
+        source: @[u8],
+        destination: @mutable [|secret|::Secret<u8>],
+        base: u64,
+        index: u64
+    )
+        requires base <= destination.length && source.length <= destination.length - base && index < source.length
+        terminates by source.length - index
+    {
+        destination[base + index] = source[index] as |secret|::Secret<u8>;
+        copy_into_secret_offset(source, destination, base, index + 1u64)
     }
 }
 
@@ -752,10 +936,10 @@ machine expand_blocks(
         true -> 0u64,
         false -> 32u64
     };
+    let head_len: u64 = prev_len + prefix.length;
     mutable head: [u8; 64];
     copy_into_offset(@previous[..prev_len], @mutable head[..], 0u64, 0u64);
     copy_into_offset(prefix, @mutable head[..], prev_len, 0u64);
-    let head_len: u64 = prev_len + prefix.length;
     let counter: [u8; 1] = [(block_index + 1u64) as u8];
     let block: [u8; 32] = |hmac|::parts(@prk[..], @head[..head_len], info, @counter[..]);
     let block_end: u64 = match output.length - offset > 32u64 {

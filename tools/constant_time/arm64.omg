@@ -8,6 +8,7 @@ public data Arm64Audit [copy] {
     cond_branches: u64;
     reg_mem: u64;
     indirect_branches: u64;
+    memcpy_loops: u64;
 }
 
 machine load_u32_le(
@@ -24,27 +25,82 @@ machine load_u32_le(
     b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
 }
 
+// Match Omega's exact 17-instruction (68-byte) AArch64 `CopyBytes` sequence
+// (8-byte word loop + byte tail) with full register-binding verification across
+// all 17 words so fixed-size struct copies are tracked separately as `memcpy_loops`.
+machine is_omega_copy_bytes(
+    code: @[u8],
+    offset: u64
+) -> bool8
+    requires offset <= code.length
+    ensures !result || embed(offset) + 68 <= embed(code.length)
+    reaches none
+{
+    transition code.length - offset < 68u64 {
+        true -> false,
+        false -> check_copy_bytes_words(code, offset)
+    }
+
+    machine check_copy_bytes_words(
+        code: @[u8],
+        offset: u64
+    ) -> bool8
+        requires embed(offset) + 68 <= embed(code.length)
+    {
+        let w0: u32 = load_u32_le(code, offset);
+        let w1: u32 = load_u32_le(code, offset + 4u64);
+        let w2: u32 = load_u32_le(code, offset + 8u64);
+        let w3: u32 = load_u32_le(code, offset + 12u64);
+        let w4: u32 = load_u32_le(code, offset + 16u64);
+        let w5: u32 = load_u32_le(code, offset + 20u64);
+        let w6: u32 = load_u32_le(code, offset + 24u64);
+        let w7: u32 = load_u32_le(code, offset + 28u64);
+        let w8: u32 = load_u32_le(code, offset + 32u64);
+        let w9: u32 = load_u32_le(code, offset + 36u64);
+        let w10: u32 = load_u32_le(code, offset + 40u64);
+        let w11: u32 = load_u32_le(code, offset + 44u64);
+        let w12: u32 = load_u32_le(code, offset + 48u64);
+        let w13: u32 = load_u32_le(code, offset + 52u64);
+        let w14: u32 = load_u32_le(code, offset + 56u64);
+        let w15: u32 = load_u32_le(code, offset + 60u64);
+        let w16: u32 = load_u32_le(code, offset + 64u64);
+
+        let cursor: u32 = w0 & 0x1Fu32;
+        let rn_cursor: u32 = cursor << 5u32;
+        let rm_cursor: u32 = cursor << 16u32;
+        let byte_reg: u32 = w4 & 0x1Fu32;
+
+        (w0 & 0xFFFFFFE0u32) == 0xD2800100u32 && (w1 & 0xFFE0FFFFu32) == (0xEB00001Fu32 | rn_cursor) && w2 == 0x540000E8u32 && w3 == (0xD1002000u32 | rn_cursor | cursor)
+            && (w4 & 0xFFFFFC00u32) == (0xF8606800u32 | rm_cursor) && (w5 & 0xFFFFFC1Fu32) == (0xF8206800u32 | rm_cursor | byte_reg) && w6 == (0x91004000u32 | rn_cursor | cursor)
+            && w7 == w1 && w8 == 0x54FFFF69u32 && w9 == w3 && w10 == w1 && w11 == 0x540000C0u32 && w12 == (w4 & 0x3FFFFFFFu32) && w13 == (w5 & 0x3FFFFFFFu32)
+            && w14 == (0x91000400u32 | rn_cursor | cursor) && w15 == w1 && w16 == 0x54FFFF81u32
+    }
+}
+
 machine audit_words(
     code: @[u8],
     offset: u64,
     divs: u64,
     cond_branches: u64,
     reg_mem: u64,
-    indirect_branches: u64
+    indirect_branches: u64,
+    memcpy_loops: u64
 ) -> Arm64Audit
-    requires offset <= code.length && divs <= offset && cond_branches <= offset && reg_mem <= offset && indirect_branches <= offset
+    requires offset <= code.length && divs <= offset && cond_branches <= offset && reg_mem <= offset && indirect_branches <= offset && memcpy_loops <= offset
     terminates by code.length - offset
     reaches none
 {
     transition code.length - offset < 4u64 {
-        true -> Arm64Audit {
+        true ->
+            Arm64Audit {
                 ok: offset == code.length,
                 divs: divs,
                 cond_branches: cond_branches,
                 reg_mem: reg_mem,
-                indirect_branches: indirect_branches
+                indirect_branches: indirect_branches,
+                memcpy_loops: memcpy_loops
             },
-        false -> audit_word_step(code, offset, divs, cond_branches, reg_mem, indirect_branches)
+        false -> audit_word_step(code, offset, divs, cond_branches, reg_mem, indirect_branches, memcpy_loops)
     }
 }
 
@@ -54,7 +110,8 @@ machine audit_word_step(
     divs: u64,
     cond_branches: u64,
     reg_mem: u64,
-    indirect_branches: u64
+    indirect_branches: u64,
+    memcpy_loops: u64
 ) -> Arm64Audit
     requires offset <= code.length
         && embed(offset) + 4 <= embed(code.length)
@@ -62,31 +119,57 @@ machine audit_word_step(
         && cond_branches <= offset
         && reg_mem <= offset
         && indirect_branches <= offset
+        && memcpy_loops <= offset
     terminates by code.length - offset
     reaches none
 {
-    let word: u32 = load_u32_le(code, offset);
-    // UDIV / SDIV (32-bit and 64-bit): sf 0 0 11010110 Rm 00001 o1 Rn Rd
-    let next_divs: u64 = match (word & 0x7FE0F800u32) == 0x1AC00800u32 {
-        true -> divs + 1u64,
-        false -> divs
-    };
-    // B.cond, CBZ / CBNZ, TBZ / TBNZ
-    let next_branches: u64 = match (word & 0xFF000010u32) == 0x54000000u32 || (word & 0x7E000000u32) == 0x34000000u32 || (word & 0x7E000000u32) == 0x36000000u32 {
-        true -> cond_branches + 1u64,
-        false -> cond_branches
-    };
-    // Scalar register-offset LDR / STR: size 111 V=0 00 opc 1 Rm option S 10 Rn Rt
-    let next_reg_mem: u64 = match (word & 0x3B200C00u32) == 0x38200800u32 {
-        true -> reg_mem + 1u64,
-        false -> reg_mem
-    };
-    // Indirect branch / call: BR Xn (0xD61F0000) and BLR Xn (0xD63F0000).
-    let next_indirect: u64 = match (word & 0xFFDFFC1Fu32) == 0xD61F0000u32 {
-        true -> indirect_branches + 1u64,
-        false -> indirect_branches
-    };
-    audit_words(code, offset + 4u64, next_divs, next_branches, next_reg_mem, next_indirect)
+    let matched_copy: bool8 = is_omega_copy_bytes(code, offset);
+    transition matched_copy {
+        true -> audit_words(code, offset + 68u64, divs, cond_branches, reg_mem, indirect_branches, memcpy_loops + 1u64),
+        false -> audit_single_word(code, offset, divs, cond_branches, reg_mem, indirect_branches, memcpy_loops)
+    }
+
+    machine audit_single_word(
+        code: @[u8],
+        offset: u64,
+        divs: u64,
+        cond_branches: u64,
+        reg_mem: u64,
+        indirect_branches: u64,
+        memcpy_loops: u64
+    ) -> Arm64Audit
+        requires offset <= code.length
+            && embed(offset) + 4 <= embed(code.length)
+            && divs <= offset
+            && cond_branches <= offset
+            && reg_mem <= offset
+            && indirect_branches <= offset
+            && memcpy_loops <= offset
+        terminates by code.length - offset
+    {
+        let word: u32 = load_u32_le(code, offset);
+        // UDIV / SDIV (32-bit and 64-bit): sf 0 0 11010110 Rm 00001 o1 Rn Rd
+        let next_divs: u64 = match (word & 0x7FE0F800u32) == 0x1AC00800u32 {
+            true -> divs + 1u64,
+            false -> divs
+        };
+        // B.cond, CBZ / CBNZ, TBZ / TBNZ
+        let next_branches: u64 = match (word & 0xFF000010u32) == 0x54000000u32 || (word & 0x7E000000u32) == 0x34000000u32 || (word & 0x7E000000u32) == 0x36000000u32 {
+            true -> cond_branches + 1u64,
+            false -> cond_branches
+        };
+        // Scalar register-offset LDR / STR: size 111 V=0 00 opc 1 Rm option S 10 Rn Rt
+        let next_reg_mem: u64 = match (word & 0x3B200C00u32) == 0x38200800u32 {
+            true -> reg_mem + 1u64,
+            false -> reg_mem
+        };
+        // Indirect branch / call: BR Xn (0xD61F0000) and BLR Xn (0xD63F0000).
+        let next_indirect: u64 = match (word & 0xFFDFFC1Fu32) == 0xD61F0000u32 {
+            true -> indirect_branches + 1u64,
+            false -> indirect_branches
+        };
+        audit_words(code, offset + 4u64, next_divs, next_branches, next_reg_mem, next_indirect, memcpy_loops)
+    }
 }
 
 public machine audit_bytes(
@@ -100,14 +183,17 @@ public machine audit_bytes(
                 divs: 0u64,
                 cond_branches: 0u64,
                 reg_mem: 0u64,
-                indirect_branches: 0u64
+                indirect_branches: 0u64,
+                memcpy_loops: 0u64
             },
-        false -> audit_words(code, 0u64, 0u64, 0u64, 0u64, 0u64)
+        false -> audit_words(code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
     }
 }
 
 // Confirm injected udiv, sdiv, b.eq, cbz, tbnz, register-offset ldr, and br/blr
-// are caught (while ret is not miscounted as indirect), and unaligned slices fail closed.
+// are caught (while ret is not miscounted as indirect), Omega's exact 17-word
+// CopyBytes sequence is recognized as memcpy_loops (and fails closed if mutated),
+// and unaligned slices fail closed.
 public machine self_test(
 ) -> bool8
     reaches none
@@ -121,7 +207,19 @@ public machine self_test(
         0x37u8, 0x20u8, 0x78u8, 0x62u8, 0xF8u8, 0x00u8, 0x01u8, 0x1Fu8, 0xD6u8, 0x20u8, 0x01u8, 0x3Fu8, 0xD6u8, 0xC0u8, 0x03u8, 0x5Fu8, 0xD6u8
     ];
     let res: Arm64Audit = audit_bytes(@sample[..]);
+    let copy_seq: [u8; 68] = [
+        0x02u8, 0x01u8, 0x80u8, 0xD2u8, 0x5Fu8, 0x00u8, 0x01u8, 0xEBu8, 0xE8u8, 0x00u8, 0x00u8, 0x54u8, 0x42u8, 0x20u8, 0x00u8, 0xD1u8, 0x03u8, 0x68u8, 0x62u8,
+        0xF8u8, 0x03u8, 0x69u8, 0x22u8, 0xF8u8, 0x42u8, 0x40u8, 0x00u8, 0x91u8, 0x5Fu8, 0x00u8, 0x01u8, 0xEBu8, 0x69u8, 0xFFu8, 0xFFu8, 0x54u8, 0x42u8, 0x20u8,
+        0x00u8, 0xD1u8, 0x5Fu8, 0x00u8, 0x01u8, 0xEBu8, 0xC0u8, 0x00u8, 0x00u8, 0x54u8, 0x03u8, 0x68u8, 0x62u8, 0x38u8, 0x03u8, 0x69u8, 0x22u8, 0x38u8, 0x42u8,
+        0x04u8, 0x00u8, 0x91u8, 0x5Fu8, 0x00u8, 0x01u8, 0xEBu8, 0x81u8, 0xFFu8, 0xFFu8, 0x54u8
+    ];
+    let copy_res: Arm64Audit = audit_bytes(@copy_seq[..]);
+    mutable bad_copy: [u8; 68] = copy_seq;
+    bad_copy[64] = 0x80u8;
+    let bad_copy_res: Arm64Audit = audit_bytes(@bad_copy[..]);
     let bad_len: [u8; 3] = [0x00u8, 0x00u8, 0x00u8];
     let bad_res: Arm64Audit = audit_bytes(@bad_len[..]);
-    res.ok && res.divs == 2u64 && res.cond_branches == 3u64 && res.reg_mem == 1u64 && res.indirect_branches == 2u64 && !bad_res.ok
+    res.ok && res.divs == 2u64 && res.cond_branches == 3u64 && res.reg_mem == 1u64 && res.indirect_branches == 2u64 && res.memcpy_loops == 0u64
+        && copy_res.ok && copy_res.cond_branches == 0u64 && copy_res.reg_mem == 0u64 && copy_res.memcpy_loops == 1u64 && bad_copy_res.ok && bad_copy_res.cond_branches == 4u64
+        && bad_copy_res.reg_mem == 4u64 && bad_copy_res.memcpy_loops == 0u64 && !bad_res.ok
 }

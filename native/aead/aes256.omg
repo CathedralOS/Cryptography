@@ -13,6 +13,7 @@
 use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/secret.omg;
 use {omega}/language/core/types/reflect.omg;
 
 public const KEY_BYTES: u64 = 32;
@@ -1359,4 +1360,390 @@ machine gctr_quad_loop_in_place(
         xor_bytes64_in_place(@ks, buffer, offset, remaining, 0u64);
         |wipe|::wipe(@mutable ks[..]);
     }
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end `Secret<u64>` bitsliced AES-256 core (`reaches none`).
+// All 14 rounds (115-gate Boyar-Peralta S-box, ShiftRows, MixColumns,
+// AddRoundKey) execute strictly on `Secret<u64>` bit-planes so Omega's
+// x86-64 DOIT and AArch64 DIT lowering guard every round register.
+// ---------------------------------------------------------------------------
+
+data SecretBitPlanes64 [copy] {
+    b0: |secret|::Secret<u64>;
+    b1: |secret|::Secret<u64>;
+    b2: |secret|::Secret<u64>;
+    b3: |secret|::Secret<u64>;
+    b4: |secret|::Secret<u64>;
+    b5: |secret|::Secret<u64>;
+    b6: |secret|::Secret<u64>;
+    b7: |secret|::Secret<u64>;
+}
+
+machine planes_to_secret(
+    p: BitPlanes64
+) -> SecretBitPlanes64
+    reaches none
+{
+    SecretBitPlanes64 {
+        b0: p.b0 as |secret|::Secret<u64>,
+        b1: p.b1 as |secret|::Secret<u64>,
+        b2: p.b2 as |secret|::Secret<u64>,
+        b3: p.b3 as |secret|::Secret<u64>,
+        b4: p.b4 as |secret|::Secret<u64>,
+        b5: p.b5 as |secret|::Secret<u64>,
+        b6: p.b6 as |secret|::Secret<u64>,
+        b7: p.b7 as |secret|::Secret<u64>
+    }
+}
+
+machine transpose8x8_secret(
+    word: |secret|::Secret<u64>
+) -> |secret|::Secret<u64>
+    reaches none
+{
+    let m1: |secret|::Secret<u64> = 0x00AA00AA00AA00AAu64 as |secret|::Secret<u64>;
+    let m2: |secret|::Secret<u64> = 0x0000CCCC0000CCCCu64 as |secret|::Secret<u64>;
+    let m3: |secret|::Secret<u64> = 0x00000000F0F0F0F0u64 as |secret|::Secret<u64>;
+    let t1: |secret|::Secret<u64> = (word ^ (word >> 7u64)) & m1;
+    let x1: |secret|::Secret<u64> = word ^ t1 ^ (t1 <<% 7u64);
+    let t2: |secret|::Secret<u64> = (x1 ^ (x1 >> 14u64)) & m2;
+    let x2: |secret|::Secret<u64> = x1 ^ t2 ^ (t2 <<% 14u64);
+    let t3: |secret|::Secret<u64> = (x2 ^ (x2 >> 28u64)) & m3;
+    x2 ^ t3 ^ (t3 <<% 28u64)
+}
+
+machine unpack_chunk8_secret(
+    p: @SecretBitPlanes64,
+    shift: u64
+) -> |secret|::Secret<u64>
+    requires shift < 64u64
+    reaches none
+{
+    let m: |secret|::Secret<u64> = 0xFFu64 as |secret|::Secret<u64>;
+    let w: |secret|::Secret<u64> = ((p.b0 >> shift) & m) | (((p.b1 >> shift) & m) <<% 8u64) | (((p.b2 >> shift) & m) <<% 16u64) | (((p.b3 >> shift) & m) <<% 24u64) | (((p.b4 >> shift) & m) <<% 32u64) | (((p.b5 >> shift) & m) <<% 40u64) | (((p.b6 >> shift) & m) <<% 48u64) | (((p.b7 >> shift) & m) <<% 56u64);
+    transpose8x8_secret(w)
+}
+
+machine unpack_block16_secret(
+    p: @SecretBitPlanes64
+) -> [|secret|::Secret<u8>; 16]
+    reaches none
+{
+    let m: |secret|::Secret<u64> = 0xFFu64 as |secret|::Secret<u64>;
+    let w0: |secret|::Secret<u64> = unpack_chunk8_secret(p, 0u64);
+    let w1: |secret|::Secret<u64> = unpack_chunk8_secret(p, 8u64);
+    [
+        (w0 & m) as |secret|::Secret<u8>,
+        ((w0 >> 8u64) & m) as |secret|::Secret<u8>,
+        ((w0 >> 16u64) & m) as |secret|::Secret<u8>,
+        ((w0 >> 24u64) & m) as |secret|::Secret<u8>,
+        ((w0 >> 32u64) & m) as |secret|::Secret<u8>,
+        ((w0 >> 40u64) & m) as |secret|::Secret<u8>,
+        ((w0 >> 48u64) & m) as |secret|::Secret<u8>,
+        ((w0 >> 56u64) & m) as |secret|::Secret<u8>,
+        (w1 & m) as |secret|::Secret<u8>,
+        ((w1 >> 8u64) & m) as |secret|::Secret<u8>,
+        ((w1 >> 16u64) & m) as |secret|::Secret<u8>,
+        ((w1 >> 24u64) & m) as |secret|::Secret<u8>,
+        ((w1 >> 32u64) & m) as |secret|::Secret<u8>,
+        ((w1 >> 40u64) & m) as |secret|::Secret<u8>,
+        ((w1 >> 48u64) & m) as |secret|::Secret<u8>,
+        ((w1 >> 56u64) & m) as |secret|::Secret<u8>
+    ]
+}
+
+machine sbox_planes64_secret(
+    x: SecretBitPlanes64
+) -> SecretBitPlanes64
+    reaches none
+{
+    let x0: |secret|::Secret<u64> = x.b7;
+    let x1: |secret|::Secret<u64> = x.b6;
+    let x2: |secret|::Secret<u64> = x.b5;
+    let x3: |secret|::Secret<u64> = x.b4;
+    let x4: |secret|::Secret<u64> = x.b3;
+    let x5: |secret|::Secret<u64> = x.b2;
+    let x6: |secret|::Secret<u64> = x.b1;
+    let x7: |secret|::Secret<u64> = x.b0;
+
+    let y14: |secret|::Secret<u64> = x3 ^ x5;
+    let y13: |secret|::Secret<u64> = x0 ^ x6;
+    let y9: |secret|::Secret<u64> = x0 ^ x3;
+    let y8: |secret|::Secret<u64> = x0 ^ x5;
+    let t0: |secret|::Secret<u64> = x1 ^ x2;
+    let y1: |secret|::Secret<u64> = t0 ^ x7;
+    let y4: |secret|::Secret<u64> = y1 ^ x3;
+    let y12: |secret|::Secret<u64> = y13 ^ y14;
+    let y2: |secret|::Secret<u64> = y1 ^ x0;
+    let y5: |secret|::Secret<u64> = y1 ^ x6;
+    let y3: |secret|::Secret<u64> = y5 ^ y8;
+    let t1: |secret|::Secret<u64> = x4 ^ y12;
+    let y15: |secret|::Secret<u64> = t1 ^ x5;
+    let y20: |secret|::Secret<u64> = t1 ^ x1;
+    let y6: |secret|::Secret<u64> = y15 ^ x7;
+    let y10: |secret|::Secret<u64> = y15 ^ t0;
+    let y11: |secret|::Secret<u64> = y20 ^ y9;
+    let y7: |secret|::Secret<u64> = x7 ^ y11;
+    let y17: |secret|::Secret<u64> = y10 ^ y11;
+    let y19: |secret|::Secret<u64> = y10 ^ y8;
+    let y16: |secret|::Secret<u64> = t0 ^ y11;
+    let y21: |secret|::Secret<u64> = y13 ^ y16;
+    let y18: |secret|::Secret<u64> = x0 ^ y16;
+
+    let t2: |secret|::Secret<u64> = y12 & y15;
+    let t3: |secret|::Secret<u64> = y3 & y6;
+    let t4: |secret|::Secret<u64> = t3 ^ t2;
+    let t5: |secret|::Secret<u64> = y4 & x7;
+    let t6: |secret|::Secret<u64> = t5 ^ t2;
+    let t7: |secret|::Secret<u64> = y13 & y16;
+    let t8: |secret|::Secret<u64> = y5 & y1;
+    let t9: |secret|::Secret<u64> = t8 ^ t7;
+    let t10: |secret|::Secret<u64> = y2 & y7;
+    let t11: |secret|::Secret<u64> = t10 ^ t7;
+    let t12: |secret|::Secret<u64> = y9 & y11;
+    let t13: |secret|::Secret<u64> = y14 & y17;
+    let t14: |secret|::Secret<u64> = t13 ^ t12;
+    let t15: |secret|::Secret<u64> = y8 & y10;
+    let t16: |secret|::Secret<u64> = t15 ^ t12;
+    let t17: |secret|::Secret<u64> = t4 ^ t14;
+    let t18: |secret|::Secret<u64> = t6 ^ t16;
+    let t19: |secret|::Secret<u64> = t9 ^ t14;
+    let t20: |secret|::Secret<u64> = t11 ^ t16;
+    let t21: |secret|::Secret<u64> = t17 ^ y20;
+    let t22: |secret|::Secret<u64> = t18 ^ y19;
+    let t23: |secret|::Secret<u64> = t19 ^ y21;
+    let t24: |secret|::Secret<u64> = t20 ^ y18;
+    let t25: |secret|::Secret<u64> = t21 ^ t22;
+    let t26: |secret|::Secret<u64> = t21 & t23;
+    let t27: |secret|::Secret<u64> = t24 ^ t26;
+    let t28: |secret|::Secret<u64> = t25 & t27;
+    let t29: |secret|::Secret<u64> = t28 ^ t22;
+    let t30: |secret|::Secret<u64> = t23 ^ t24;
+    let t31: |secret|::Secret<u64> = t22 ^ t26;
+    let t32: |secret|::Secret<u64> = t31 & t30;
+    let t33: |secret|::Secret<u64> = t32 ^ t24;
+    let t34: |secret|::Secret<u64> = t23 ^ t33;
+    let t35: |secret|::Secret<u64> = t27 ^ t33;
+    let t36: |secret|::Secret<u64> = t24 & t35;
+    let t37: |secret|::Secret<u64> = t36 ^ t34;
+    let t38: |secret|::Secret<u64> = t27 ^ t36;
+    let t39: |secret|::Secret<u64> = t29 & t38;
+    let t40: |secret|::Secret<u64> = t25 ^ t39;
+    let t41: |secret|::Secret<u64> = t40 ^ t37;
+    let t42: |secret|::Secret<u64> = t29 ^ t33;
+    let t43: |secret|::Secret<u64> = t29 ^ t40;
+    let t44: |secret|::Secret<u64> = t33 ^ t37;
+    let t45: |secret|::Secret<u64> = t42 ^ t41;
+
+    let z0: |secret|::Secret<u64> = t44 & y15;
+    let z1: |secret|::Secret<u64> = t37 & y6;
+    let z2: |secret|::Secret<u64> = t33 & x7;
+    let z3: |secret|::Secret<u64> = t43 & y16;
+    let z4: |secret|::Secret<u64> = t40 & y1;
+    let z5: |secret|::Secret<u64> = t29 & y7;
+    let z6: |secret|::Secret<u64> = t42 & y11;
+    let z7: |secret|::Secret<u64> = t45 & y17;
+    let z8: |secret|::Secret<u64> = t41 & y10;
+    let z9: |secret|::Secret<u64> = t44 & y12;
+    let z10: |secret|::Secret<u64> = t37 & y3;
+    let z11: |secret|::Secret<u64> = t33 & y4;
+    let z12: |secret|::Secret<u64> = t43 & y13;
+    let z13: |secret|::Secret<u64> = t40 & y5;
+    let z14: |secret|::Secret<u64> = t29 & y2;
+    let z15: |secret|::Secret<u64> = t42 & y9;
+    let z16: |secret|::Secret<u64> = t45 & y14;
+    let z17: |secret|::Secret<u64> = t41 & y8;
+
+    let t46: |secret|::Secret<u64> = z15 ^ z16;
+    let t47: |secret|::Secret<u64> = z10 ^ z11;
+    let t48: |secret|::Secret<u64> = z5 ^ z13;
+    let t49: |secret|::Secret<u64> = z9 ^ z10;
+    let t50: |secret|::Secret<u64> = z2 ^ z12;
+    let t51: |secret|::Secret<u64> = z2 ^ z5;
+    let t52: |secret|::Secret<u64> = z7 ^ z8;
+    let t53: |secret|::Secret<u64> = z0 ^ z3;
+    let t54: |secret|::Secret<u64> = z6 ^ z7;
+    let t55: |secret|::Secret<u64> = z16 ^ z17;
+    let t56: |secret|::Secret<u64> = z12 ^ t48;
+    let t57: |secret|::Secret<u64> = t50 ^ t53;
+    let t58: |secret|::Secret<u64> = z4 ^ t46;
+    let t59: |secret|::Secret<u64> = z3 ^ t54;
+    let t60: |secret|::Secret<u64> = t46 ^ t57;
+    let t61: |secret|::Secret<u64> = z14 ^ t57;
+    let t62: |secret|::Secret<u64> = t52 ^ t58;
+    let t63: |secret|::Secret<u64> = t49 ^ t58;
+    let t64: |secret|::Secret<u64> = z4 ^ t59;
+    let t65: |secret|::Secret<u64> = t61 ^ t62;
+    let t66: |secret|::Secret<u64> = z1 ^ t63;
+    let t67: |secret|::Secret<u64> = t64 ^ t65;
+
+    let ones: |secret|::Secret<u64> = 0xFFFFFFFFFFFFFFFFu64 as |secret|::Secret<u64>;
+    let s0: |secret|::Secret<u64> = t59 ^ t63;
+    let s3: |secret|::Secret<u64> = t53 ^ t66;
+    let s4: |secret|::Secret<u64> = t51 ^ t66;
+    let s5: |secret|::Secret<u64> = t47 ^ t65;
+    let s1: |secret|::Secret<u64> = (t64 ^ s3) ^ ones;
+    let s2: |secret|::Secret<u64> = (t55 ^ t67) ^ ones;
+    let s6: |secret|::Secret<u64> = (t56 ^ t62) ^ ones;
+    let s7: |secret|::Secret<u64> = (t48 ^ t60) ^ ones;
+
+    SecretBitPlanes64 {
+        b0: s7,
+        b1: s6,
+        b2: s5,
+        b3: s4,
+        b4: s3,
+        b5: s2,
+        b6: s1,
+        b7: s0
+    }
+}
+
+machine shift_rows_plane_secret(
+    p: |secret|::Secret<u64>
+) -> |secret|::Secret<u64>
+    reaches none
+{
+    let r0: |secret|::Secret<u64> = p & (0x1111111111111111u64 as |secret|::Secret<u64>);
+    let r1: |secret|::Secret<u64> = ((p & (0x2220222022202220u64 as |secret|::Secret<u64>)) >> 4u64) | ((p & (0x0002000200020002u64 as |secret|::Secret<u64>)) <<% 12u64);
+    let r2: |secret|::Secret<u64> = ((p & (0x4400440044004400u64 as |secret|::Secret<u64>)) >> 8u64) | ((p & (0x0044004400440044u64 as |secret|::Secret<u64>)) <<% 8u64);
+    let r3: |secret|::Secret<u64> = ((p & (0x8000800080008000u64 as |secret|::Secret<u64>)) >> 12u64) | ((p & (0x0888088808880888u64 as |secret|::Secret<u64>)) <<% 4u64);
+    r0 | r1 | r2 | r3
+}
+
+machine shift_rows64_secret(
+    s: SecretBitPlanes64
+) -> SecretBitPlanes64
+    reaches none
+{
+    SecretBitPlanes64 {
+        b0: shift_rows_plane_secret(s.b0),
+        b1: shift_rows_plane_secret(s.b1),
+        b2: shift_rows_plane_secret(s.b2),
+        b3: shift_rows_plane_secret(s.b3),
+        b4: shift_rows_plane_secret(s.b4),
+        b5: shift_rows_plane_secret(s.b5),
+        b6: shift_rows_plane_secret(s.b6),
+        b7: shift_rows_plane_secret(s.b7)
+    }
+}
+
+machine rot1_col_secret(
+    p: |secret|::Secret<u64>
+) -> |secret|::Secret<u64>
+    reaches none
+{
+    ((p & (0xEEEEEEEEEEEEEEEEu64 as |secret|::Secret<u64>)) >> 1u64) | ((p & (0x1111111111111111u64 as |secret|::Secret<u64>)) <<% 3u64)
+}
+
+machine rot2_col_secret(
+    p: |secret|::Secret<u64>
+) -> |secret|::Secret<u64>
+    reaches none
+{
+    ((p & (0xCCCCCCCCCCCCCCCCu64 as |secret|::Secret<u64>)) >> 2u64) | ((p & (0x3333333333333333u64 as |secret|::Secret<u64>)) <<% 2u64)
+}
+
+machine mix_columns64_secret(
+    s: SecretBitPlanes64
+) -> SecretBitPlanes64
+    reaches none
+{
+    let r1_0: |secret|::Secret<u64> = rot1_col_secret(s.b0);
+    let r1_1: |secret|::Secret<u64> = rot1_col_secret(s.b1);
+    let r1_2: |secret|::Secret<u64> = rot1_col_secret(s.b2);
+    let r1_3: |secret|::Secret<u64> = rot1_col_secret(s.b3);
+    let r1_4: |secret|::Secret<u64> = rot1_col_secret(s.b4);
+    let r1_5: |secret|::Secret<u64> = rot1_col_secret(s.b5);
+    let r1_6: |secret|::Secret<u64> = rot1_col_secret(s.b6);
+    let r1_7: |secret|::Secret<u64> = rot1_col_secret(s.b7);
+
+    let d0: |secret|::Secret<u64> = s.b0 ^ r1_0;
+    let d1: |secret|::Secret<u64> = s.b1 ^ r1_1;
+    let d2: |secret|::Secret<u64> = s.b2 ^ r1_2;
+    let d3: |secret|::Secret<u64> = s.b3 ^ r1_3;
+    let d4: |secret|::Secret<u64> = s.b4 ^ r1_4;
+    let d5: |secret|::Secret<u64> = s.b5 ^ r1_5;
+    let d6: |secret|::Secret<u64> = s.b6 ^ r1_6;
+    let d7: |secret|::Secret<u64> = s.b7 ^ r1_7;
+
+    let x0: |secret|::Secret<u64> = d7;
+    let x1: |secret|::Secret<u64> = d0 ^ d7;
+    let x2: |secret|::Secret<u64> = d1;
+    let x3: |secret|::Secret<u64> = d2 ^ d7;
+    let x4: |secret|::Secret<u64> = d3 ^ d7;
+    let x5: |secret|::Secret<u64> = d4;
+    let x6: |secret|::Secret<u64> = d5;
+    let x7: |secret|::Secret<u64> = d6;
+
+    SecretBitPlanes64 {
+        b0: x0 ^ r1_0 ^ rot2_col_secret(d0),
+        b1: x1 ^ r1_1 ^ rot2_col_secret(d1),
+        b2: x2 ^ r1_2 ^ rot2_col_secret(d2),
+        b3: x3 ^ r1_3 ^ rot2_col_secret(d3),
+        b4: x4 ^ r1_4 ^ rot2_col_secret(d4),
+        b5: x5 ^ r1_5 ^ rot2_col_secret(d5),
+        b6: x6 ^ r1_6 ^ rot2_col_secret(d6),
+        b7: x7 ^ r1_7 ^ rot2_col_secret(d7)
+    }
+}
+
+machine xor_planes64_secret(
+    left: SecretBitPlanes64,
+    right: SecretBitPlanes64
+) -> SecretBitPlanes64
+    reaches none
+{
+    SecretBitPlanes64 {
+        b0: left.b0 ^ right.b0,
+        b1: left.b1 ^ right.b1,
+        b2: left.b2 ^ right.b2,
+        b3: left.b3 ^ right.b3,
+        b4: left.b4 ^ right.b4,
+        b5: left.b5 ^ right.b5,
+        b6: left.b6 ^ right.b6,
+        b7: left.b7 ^ right.b7
+    }
+}
+
+machine full_round64_secret(
+    state: SecretBitPlanes64,
+    rk: SecretBitPlanes64
+) -> SecretBitPlanes64
+    reaches none
+{
+    let s1: SecretBitPlanes64 = sbox_planes64_secret(state);
+    let s2: SecretBitPlanes64 = shift_rows64_secret(s1);
+    let s3: SecretBitPlanes64 = mix_columns64_secret(s2);
+    xor_planes64_secret(s3, rk)
+}
+
+// Encrypt one 16-byte block under AES-256 running all 14 bitsliced rounds in
+// `Secret<u64>`, returning `[Secret<u8>; 16]` with zero public intermediate rounds.
+public machine encrypt_block_secret(
+    rk: @[u8; 240],
+    block: @[u8; 16]
+) -> [|secret|::Secret<u8>; 16]
+    reaches none
+{
+    let init: SecretBitPlanes64 = planes_to_secret(pack_block16(block));
+    let s0: SecretBitPlanes64 = xor_planes64_secret(init, planes_to_secret(pack_rk_broadcast(rk, 0u64)));
+    let s1: SecretBitPlanes64 = full_round64_secret(s0, planes_to_secret(pack_rk_broadcast(rk, 16u64)));
+    let s2: SecretBitPlanes64 = full_round64_secret(s1, planes_to_secret(pack_rk_broadcast(rk, 32u64)));
+    let s3: SecretBitPlanes64 = full_round64_secret(s2, planes_to_secret(pack_rk_broadcast(rk, 48u64)));
+    let s4: SecretBitPlanes64 = full_round64_secret(s3, planes_to_secret(pack_rk_broadcast(rk, 64u64)));
+    let s5: SecretBitPlanes64 = full_round64_secret(s4, planes_to_secret(pack_rk_broadcast(rk, 80u64)));
+    let s6: SecretBitPlanes64 = full_round64_secret(s5, planes_to_secret(pack_rk_broadcast(rk, 96u64)));
+    let s7: SecretBitPlanes64 = full_round64_secret(s6, planes_to_secret(pack_rk_broadcast(rk, 112u64)));
+    let s8: SecretBitPlanes64 = full_round64_secret(s7, planes_to_secret(pack_rk_broadcast(rk, 128u64)));
+    let s9: SecretBitPlanes64 = full_round64_secret(s8, planes_to_secret(pack_rk_broadcast(rk, 144u64)));
+    let s10: SecretBitPlanes64 = full_round64_secret(s9, planes_to_secret(pack_rk_broadcast(rk, 160u64)));
+    let s11: SecretBitPlanes64 = full_round64_secret(s10, planes_to_secret(pack_rk_broadcast(rk, 176u64)));
+    let s12: SecretBitPlanes64 = full_round64_secret(s11, planes_to_secret(pack_rk_broadcast(rk, 192u64)));
+    let s13: SecretBitPlanes64 = full_round64_secret(s12, planes_to_secret(pack_rk_broadcast(rk, 208u64)));
+    let f1: SecretBitPlanes64 = sbox_planes64_secret(s13);
+    let f2: SecretBitPlanes64 = shift_rows64_secret(f1);
+    let out: SecretBitPlanes64 = xor_planes64_secret(f2, planes_to_secret(pack_rk_broadcast(rk, 224u64)));
+    unpack_block16_secret(@out)
 }

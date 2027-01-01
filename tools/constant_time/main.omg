@@ -7,7 +7,7 @@
 //      branches/calls (`call`/`jmp` r/m, `br`/`blr`) across the entire emitted `.text`
 //      of all 14 native crypto binaries.
 //   3. Enforces per-symbol conditional-branch and register-indexed memory
-//      budgets across all 117 secret-touching and core routines on x86-64 and ARM64.
+//      budgets across all 130 secret-touching and core routines on x86-64 and ARM64.
 
 use arm64.omg;
 use elf64.omg;
@@ -849,17 +849,30 @@ machine audit_secret(
     let s1: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "secret.omg::select_bytes", 1u64, 2u64, false, s0);
     let s2: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "secret.omg::step", 1u64, 1u64, true, s1);
     let s3: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::wipe_secret_remaining", 1u64, 1u64, true, s2);
-    let s4: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_poly1305.omg::xor_select_secret_chunk", 1u64, 1u64, false, s3);
-    let s5: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_poly1305.omg::decrypt_secret_blocks", 4u64, 4u64, true, s4);
+    let s4: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20.omg::block_secret", 0u64, 0u64, true, s3);
+    let s4a: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20.omg::hchacha20_secret", 0u64, 0u64, true, s4);
+    let s4b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20.omg::run_secret_double_rounds", 1u64, 1u64, true, s4a);
+    let s4c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_poly1305.omg::xor_select_secret_chunk", 1u64, 1u64, false, s4b);
+    let s5: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_poly1305.omg::decrypt_secret_blocks", 4u64, 4u64, true, s4c);
     let s5b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/xchacha20_poly1305.omg::open_secret", 2u64, 2u64, true, s5);
-    let s6: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::xor_select_secret_chunk", 1u64, 1u64, false, s5b);
+    let s5c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::shift_rows64_secret", 0u64, 0u64, true, s5b);
+    let s5d: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::full_round64_secret", 0u64, 0u64, true, s5c);
+    let s5e: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::encrypt_block_secret", 0u64, 0u64, true, s5d);
+    let s5f: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::clmul64_secret", 0u64, 0u64, true, s5e);
+    let s5g: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::ghash_aead_secret", 0u64, 0u64, false, s5f);
+    let s5h: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/poly1305.omg::aead_tag_secret", 0u64, 0u64, true, s5g);
+    let s6: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::xor_select_secret_chunk", 1u64, 1u64, false, s5h);
     let s7: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::decrypt_secret_blocks", 4u64, 4u64, true, s6);
-    let s8: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/hkdf_sha256.omg::emit_secret", 1u64, 1u64, false, s7);
+    let s7a: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/field.omg::mul_secret", 0u64, 0u64, true, s7);
+    let s7b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/x25519.omg::ladder_step_secret", 0u64, 0u64, true, s7a);
+    let s7c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/x25519.omg::scalarmult_secret", 2u64, 2u64, false, s7b);
+    let s7d: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::expand_blocks_secret", 2u64, 2u64, true, s7c);
+    let s8: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/hkdf_sha256.omg::emit_secret", 1u64, 1u64, false, s7d);
     let s9: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/hkdf_sha256.omg::expand_secret", 3u64, 3u64, true, s8);
     let s10: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "mac/kmac256.omg::accept_secret", 1u64, 1u64, true, s9);
     let s11: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_kem768.omg::classify32", 1u64, 1u64, false, s10);
     let s12: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::copy_secret32_into_64", 1u64, 1u64, true, s11);
-    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::decapsulate_secret", 13u64, 21u64, false, s12)
+    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::decapsulate_secret", 14u64, 18u64, false, s12)
 }
 
 machine fail_with(
@@ -987,7 +1000,7 @@ machine run_all_suites()
         true -> c0.checked_symbols + c1.checked_symbols + c2.checked_symbols + c3.checked_symbols + c4.checked_symbols + c5.checked_symbols + c6.checked_symbols,
         false -> 0u64
     };
-    transition all_ok && total == 117u64 {
+    transition all_ok && total == 130u64 {
         false -> fail_with("CONSTANT-TIME GATE FAILED"),
         true -> report_passed(total)
     }

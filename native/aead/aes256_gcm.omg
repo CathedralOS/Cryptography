@@ -508,6 +508,46 @@ public machine open_secret<'s>(
         false as |secret|::Secret<bool8>
     }
 
+    machine compute_tag_secret(
+        rk: @[u8; 240],
+        nonce: @[u8; 12],
+        aad: @[u8],
+        ciphertext: @[u8]
+    ) -> [|secret|::Secret<u8>; 16]
+        requires aad.length in |ghash|::GhashLength && ciphertext.length in |ghash|::GhashLength
+        reaches none
+    {
+        let zero_block: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        mutable h: [|secret|::Secret<u8>; 16] = |aes256|::encrypt_block_secret(rk, @zero_block);
+        let j0: [u8; 16] = j0_block(nonce);
+        mutable mask: [|secret|::Secret<u8>; 16] = |aes256|::encrypt_block_secret(rk, @j0);
+        let s: [|secret|::Secret<u8>; 16] = |ghash|::ghash_aead_secret(@h, aad, ciphertext);
+        let tag: [|secret|::Secret<u8>; 16] = [
+            mask[0] ^ s[0],
+            mask[1] ^ s[1],
+            mask[2] ^ s[2],
+            mask[3] ^ s[3],
+            mask[4] ^ s[4],
+            mask[5] ^ s[5],
+            mask[6] ^ s[6],
+            mask[7] ^ s[7],
+            mask[8] ^ s[8],
+            mask[9] ^ s[9],
+            mask[10] ^ s[10],
+            mask[11] ^ s[11],
+            mask[12] ^ s[12],
+            mask[13] ^ s[13],
+            mask[14] ^ s[14],
+            mask[15] ^ s[15]
+        ];
+        |wipe|::wipe_secret(@mutable h[..]);
+        |wipe|::wipe_secret(@mutable mask[..]);
+        tag
+    }
+
+    // End-to-end secret-typed AES-256-GCM open (`reaches none`):
+    // Computes AES-256 rounds, GHASH subkey/tag, tag comparison, CTR keystream,
+    // and plaintext masking strictly in `Secret<u64>` / `Secret<u8>`.
     machine open_secret_valid<'k>(
         key: @Key<'k>,
         nonce: @Nonce,
@@ -520,8 +560,10 @@ public machine open_secret<'s>(
     {
         mutable rk: [u8; 240];
         |aes256|::expand_key(key.bytes, @mutable rk);
-        let expected: [u8; 16] = compute_tag(@rk, @nonce.bytes, aad, ciphertext);
-        let ok: |secret|::Secret<bool8> = equal16_secret(@expected, @tag.bytes);
+        mutable expected: [|secret|::Secret<u8>; 16] = compute_tag_secret(@rk, @nonce.bytes, aad, ciphertext);
+        let tag_sec: @[|secret|::Secret<u8>] = (@tag.bytes[..]) as @[|secret|::Secret<u8>];
+        let ok: |secret|::Secret<bool8> = |ct_secret|::equal_bytes::<|secret|::Secrecy::Secret>(@expected[..], tag_sec);
+        |wipe|::wipe_secret(@mutable expected[..]);
         decrypt_secret_blocks(@rk, 2u32, @nonce.bytes, ok, ciphertext, plaintext, 0u64);
         |wipe|::wipe(@mutable rk[..]);
         |aes256|::clear_round_keys(@mutable rk, 0);
@@ -581,14 +623,14 @@ machine decrypt_secret_blocks(
             ((counter >> 8u32) & 0xFFu32) as u8,
             (counter & 0xFFu32) as u8
         ];
-        mutable keystream: [u8; 16] = |aes256|::encrypt_block(rk, @cb);
+        mutable keystream: [|secret|::Secret<u8>; 16] = |aes256|::encrypt_block_secret(rk, @cb);
         let remaining: u64 = ciphertext.length - offset;
         let chunk: u64 = match remaining > 16u64 {
             true -> 16u64,
             false -> remaining
         };
         xor_select_secret_chunk(@keystream, ok, @ciphertext[offset..offset + chunk], @mutable plaintext[offset..offset + chunk], 0u64);
-        |wipe|::wipe(@mutable keystream[..]);
+        |wipe|::wipe_secret(@mutable keystream[..]);
         transition counter < 4294967295u32 && remaining > 16u64 {
             false -> {},
             true -> decrypt_secret_blocks(rk, counter + 1u32, nonce, ok, ciphertext, plaintext, offset + 16u64)
@@ -597,7 +639,7 @@ machine decrypt_secret_blocks(
 }
 
 machine xor_select_secret_chunk(
-    keystream: @[u8; 16],
+    keystream: @[|secret|::Secret<u8>; 16],
     ok: |secret|::Secret<bool8>,
     ct_chunk: @[u8],
     pt_chunk: @mutable [|secret|::Secret<u8>],
@@ -613,7 +655,7 @@ machine xor_select_secret_chunk(
     }
 
     machine step_byte(
-        keystream: @[u8; 16],
+        keystream: @[|secret|::Secret<u8>; 16],
         ok: |secret|::Secret<bool8>,
         ct_chunk: @[u8],
         pt_chunk: @mutable [|secret|::Secret<u8>],
@@ -622,7 +664,7 @@ machine xor_select_secret_chunk(
         requires ct_chunk.length <= 16u64 && pt_chunk.length == ct_chunk.length && index < ct_chunk.length
         terminates by ct_chunk.length - index
     {
-        let dec: |secret|::Secret<u8> = (ct_chunk[index] ^ keystream[index]) as |secret|::Secret<u8>;
+        let dec: |secret|::Secret<u8> = (ct_chunk[index] as |secret|::Secret<u8>) ^ keystream[index];
         pt_chunk[index] = |ct_secret|::select_u8::<|secret|::Secrecy::Secret>(ok, dec, 0u8 as |secret|::Secret<u8>);
         xor_select_secret_chunk(keystream, ok, ct_chunk, pt_chunk, index + 1u64)
     }

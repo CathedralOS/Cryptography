@@ -4,6 +4,8 @@
 // reflected reduction. Zero lookup tables, zero secret-dependent branches,
 // zero divisions.
 // Maximum byte length whose bit count (len * 8) fits in a u64 without overflow.
+use {omega}/language/core/secret.omg;
+
 public const MAX_GHASH_BYTES: u64 = 2305843009213693951;
 
 public domain u64::GhashLength requires self <= MAX_GHASH_BYTES;
@@ -265,4 +267,234 @@ public machine ghash_aead(
     let lengths: Block128 = Block128 { hi: aad.length * 8u64, lo: ciphertext.length * 8u64 };
     let final_acc: Block128 = absorb_block(after_ct, h, lengths);
     block_to_bytes(final_acc)
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end `Secret<u64>` GHASH core (`reaches none`) using BearSSL `bmul64`.
+// Keeps the GHASH subkey `H` and accumulator strictly `Secret<u64>` through
+// every carryless multiply and GF(2^128) reduction step.
+// ---------------------------------------------------------------------------
+
+public data SecretBlock128 [copy] {
+    hi: |secret|::Secret<u64>;
+    lo: |secret|::Secret<u64>;
+}
+
+machine load_be64_secret(
+    bytes: @[|secret|::Secret<u8>; 16],
+    offset: u64
+) -> |secret|::Secret<u64>
+    requires offset <= 8u64
+    reaches none
+{
+    ((bytes[offset] as |secret|::Secret<u64>) <<% 56u64) | ((bytes[offset + 1u64] as |secret|::Secret<u64>) <<% 48u64) | ((bytes[offset + 2u64] as |secret|::Secret<u64>) <<% 40u64) | ((bytes[offset + 3u64] as |secret|::Secret<u64>) <<% 32u64) | ((bytes[offset + 4u64] as |secret|::Secret<u64>) <<% 24u64) | ((bytes[offset + 5u64] as |secret|::Secret<u64>) <<% 16u64) | ((bytes[offset + 6u64] as |secret|::Secret<u64>) <<% 8u64) | (bytes[offset + 7u64] as |secret|::Secret<u64>)
+}
+
+public machine secret_block_from_bytes(
+    bytes: @[|secret|::Secret<u8>; 16]
+) -> SecretBlock128
+    reaches none
+{
+    SecretBlock128 {
+        hi: load_be64_secret(bytes, 0u64),
+        lo: load_be64_secret(bytes, 8u64)
+    }
+}
+
+public machine secret_block_to_bytes(
+    b: SecretBlock128
+) -> [|secret|::Secret<u8>; 16]
+    reaches none
+{
+    let m: |secret|::Secret<u64> = 0xFFu64 as |secret|::Secret<u64>;
+    [
+        ((b.hi >> 56u64) & m) as |secret|::Secret<u8>,
+        ((b.hi >> 48u64) & m) as |secret|::Secret<u8>,
+        ((b.hi >> 40u64) & m) as |secret|::Secret<u8>,
+        ((b.hi >> 32u64) & m) as |secret|::Secret<u8>,
+        ((b.hi >> 24u64) & m) as |secret|::Secret<u8>,
+        ((b.hi >> 16u64) & m) as |secret|::Secret<u8>,
+        ((b.hi >> 8u64) & m) as |secret|::Secret<u8>,
+        (b.hi & m) as |secret|::Secret<u8>,
+        ((b.lo >> 56u64) & m) as |secret|::Secret<u8>,
+        ((b.lo >> 48u64) & m) as |secret|::Secret<u8>,
+        ((b.lo >> 40u64) & m) as |secret|::Secret<u8>,
+        ((b.lo >> 32u64) & m) as |secret|::Secret<u8>,
+        ((b.lo >> 24u64) & m) as |secret|::Secret<u8>,
+        ((b.lo >> 16u64) & m) as |secret|::Secret<u8>,
+        ((b.lo >> 8u64) & m) as |secret|::Secret<u8>,
+        (b.lo & m) as |secret|::Secret<u8>
+    ]
+}
+
+machine bmul64_secret(
+    x: |secret|::Secret<u32>,
+    y: |secret|::Secret<u32>
+) -> |secret|::Secret<u64>
+    reaches none
+{
+    let m0: |secret|::Secret<u64> = 0x1111111111111111u64 as |secret|::Secret<u64>;
+    let m1: |secret|::Secret<u64> = 0x2222222222222222u64 as |secret|::Secret<u64>;
+    let m2: |secret|::Secret<u64> = 0x4444444444444444u64 as |secret|::Secret<u64>;
+    let m3: |secret|::Secret<u64> = 0x8888888888888888u64 as |secret|::Secret<u64>;
+    let xw: |secret|::Secret<u64> = x as |secret|::Secret<u64>;
+    let yw: |secret|::Secret<u64> = y as |secret|::Secret<u64>;
+    let x0: |secret|::Secret<u64> = xw & m0;
+    let x1: |secret|::Secret<u64> = xw & m1;
+    let x2: |secret|::Secret<u64> = xw & m2;
+    let x3: |secret|::Secret<u64> = xw & m3;
+    let y0: |secret|::Secret<u64> = yw & m0;
+    let y1: |secret|::Secret<u64> = yw & m1;
+    let y2: |secret|::Secret<u64> = yw & m2;
+    let y3: |secret|::Secret<u64> = yw & m3;
+
+    let z0: |secret|::Secret<u64> = ((x0 *% y0) ^ (x1 *% y3) ^ (x2 *% y2) ^ (x3 *% y1)) & m0;
+    let z1: |secret|::Secret<u64> = ((x0 *% y1) ^ (x1 *% y0) ^ (x2 *% y3) ^ (x3 *% y2)) & m1;
+    let z2: |secret|::Secret<u64> = ((x0 *% y2) ^ (x1 *% y1) ^ (x2 *% y0) ^ (x3 *% y3)) & m2;
+    let z3: |secret|::Secret<u64> = ((x0 *% y3) ^ (x1 *% y2) ^ (x2 *% y1) ^ (x3 *% y0)) & m3;
+
+    z0 | z1 | z2 | z3
+}
+
+machine clmul64_secret(
+    a: |secret|::Secret<u64>,
+    b: |secret|::Secret<u64>
+) -> SecretBlock128
+    reaches none
+{
+    let low32: |secret|::Secret<u64> = 0xFFFFFFFFu64 as |secret|::Secret<u64>;
+    let a_lo: |secret|::Secret<u32> = (a & low32) as |secret|::Secret<u32>;
+    let a_hi: |secret|::Secret<u32> = (a >> 32u64) as |secret|::Secret<u32>;
+    let b_lo: |secret|::Secret<u32> = (b & low32) as |secret|::Secret<u32>;
+    let b_hi: |secret|::Secret<u32> = (b >> 32u64) as |secret|::Secret<u32>;
+    let p0: |secret|::Secret<u64> = bmul64_secret(a_lo, b_lo);
+    let p2: |secret|::Secret<u64> = bmul64_secret(a_hi, b_hi);
+    let p1: |secret|::Secret<u64> = bmul64_secret(a_lo ^ a_hi, b_lo ^ b_hi) ^ p0 ^ p2;
+    SecretBlock128 { hi: p2 ^ (p1 >> 32u64), lo: p0 ^ (p1 <<% 32u64) }
+}
+
+public machine gf128_mul_secret(
+    x: SecretBlock128,
+    y: SecretBlock128
+) -> SecretBlock128
+    reaches none
+{
+    let l: SecretBlock128 = clmul64_secret(x.lo, y.lo);
+    let h: SecretBlock128 = clmul64_secret(x.hi, y.hi);
+    let m: SecretBlock128 = clmul64_secret(x.hi ^ x.lo, y.hi ^ y.lo);
+    let mid_lo: |secret|::Secret<u64> = m.lo ^ l.lo ^ h.lo;
+    let mid_hi: |secret|::Secret<u64> = m.hi ^ l.hi ^ h.hi;
+
+    let raw0: |secret|::Secret<u64> = l.lo;
+    let raw1: |secret|::Secret<u64> = l.hi ^ mid_lo;
+    let raw2: |secret|::Secret<u64> = h.lo ^ mid_hi;
+    let raw3: |secret|::Secret<u64> = h.hi;
+
+    let s3: |secret|::Secret<u64> = (raw3 <<% 1u64) | (raw2 >> 63u64);
+    let s2: |secret|::Secret<u64> = (raw2 <<% 1u64) | (raw1 >> 63u64);
+    let s1: |secret|::Secret<u64> = (raw1 <<% 1u64) | (raw0 >> 63u64);
+    let s0: |secret|::Secret<u64> = raw0 <<% 1u64;
+
+    let r2: |secret|::Secret<u64> = s2 ^ s0 ^ (s0 >> 1u64) ^ (s0 >> 2u64) ^ (s0 >> 7u64);
+    let r1: |secret|::Secret<u64> = s1 ^ (s0 <<% 63u64) ^ (s0 <<% 62u64) ^ (s0 <<% 57u64);
+
+    let out_hi: |secret|::Secret<u64> = s3 ^ r1 ^ (r1 >> 1u64) ^ (r1 >> 2u64) ^ (r1 >> 7u64);
+    let out_lo: |secret|::Secret<u64> = r2 ^ (r1 <<% 63u64) ^ (r1 <<% 62u64) ^ (r1 <<% 57u64);
+    SecretBlock128 { hi: out_hi, lo: out_lo }
+}
+
+machine absorb_block_secret(
+    acc: SecretBlock128,
+    h: SecretBlock128,
+    block: Block128
+) -> SecretBlock128
+    reaches none
+{
+    gf128_mul_secret(SecretBlock128 { hi: acc.hi ^ (block.hi as |secret|::Secret<u64>), lo: acc.lo ^ (block.lo as |secret|::Secret<u64>) }, h)
+}
+
+machine absorb_padded_secret(
+    acc: SecretBlock128,
+    h: SecretBlock128,
+    input: @[u8],
+    offset: u64
+) -> SecretBlock128
+    requires offset <= input.length
+    terminates by input.length - offset
+    reaches none
+{
+    transition offset == input.length {
+        true -> acc,
+        false -> step(acc, h, input, offset)
+    }
+
+    machine step(
+        acc: SecretBlock128,
+        h: SecretBlock128,
+        input: @[u8],
+        offset: u64
+    ) -> SecretBlock128
+        requires offset < input.length
+        terminates by input.length - offset
+        reaches none
+    {
+        let remaining: u64 = input.length - offset;
+        transition remaining >= 16u64 {
+            true -> full(acc, h, input, offset),
+            false -> partial(acc, h, input, offset)
+        }
+    }
+
+    machine full(
+        acc: SecretBlock128,
+        h: SecretBlock128,
+        input: @[u8],
+        offset: u64
+    ) -> SecretBlock128
+        requires offset <= input.length && input.length - offset >= 16u64
+        terminates by input.length - offset
+        reaches none
+    {
+        let blk: Block128 = Block128 {
+            hi: load_be64(input, offset),
+            lo: load_be64(input, offset + 8u64)
+        };
+        let next: SecretBlock128 = absorb_block_secret(acc, h, blk);
+        absorb_padded_secret(next, h, input, offset + 16u64)
+    }
+
+    machine partial(
+        acc: SecretBlock128,
+        h: SecretBlock128,
+        input: @[u8],
+        offset: u64
+    ) -> SecretBlock128
+        requires offset < input.length && input.length - offset < 16u64
+        reaches none
+    {
+        mutable buf: [u8; 16];
+        copy_tail(input, offset, input.length - offset, @mutable buf, 0u64);
+        let blk: Block128 = block_from_bytes(@buf);
+        absorb_block_secret(acc, h, blk)
+    }
+}
+
+public machine ghash_aead_secret(
+    h_bytes: @[|secret|::Secret<u8>; 16],
+    aad: @[u8],
+    ciphertext: @[u8]
+) -> [|secret|::Secret<u8>; 16]
+    requires aad.length in GhashLength && ciphertext.length in GhashLength
+    reaches none
+{
+    let h: SecretBlock128 = secret_block_from_bytes(h_bytes);
+    let zero: SecretBlock128 = SecretBlock128 {
+        hi: 0u64 as |secret|::Secret<u64>,
+        lo: 0u64 as |secret|::Secret<u64>
+    };
+    let after_aad: SecretBlock128 = absorb_padded_secret(zero, h, aad, 0u64);
+    let after_ct: SecretBlock128 = absorb_padded_secret(after_aad, h, ciphertext, 0u64);
+    let lengths: Block128 = Block128 { hi: aad.length * 8u64, lo: ciphertext.length * 8u64 };
+    let final_acc: SecretBlock128 = absorb_block_secret(after_ct, h, lengths);
+    secret_block_to_bytes(final_acc)
 }

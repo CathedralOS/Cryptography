@@ -12,6 +12,7 @@
 //   little-endian encoding with top bit cleared.
 // - Branchless constant-time fe_cswap, fe_select, and canonical reduction.
 use {omega}/language/core/proof/foundation.omg as proof;
+use {omega}/language/core/secret.omg;
 
 const BASE26: u64 = 67108864;
 const BASE25: u64 = 33554432;
@@ -976,4 +977,490 @@ public machine pow22523(
 {
     let base: PowBase = pow_250_minus_1(z);
     mul(sq_n(base.z_250_minus_1, 2), z)
+}
+
+// ============================================================================
+// First-class Secret<u64> Field25519 arithmetic (DOIT/DIT end-to-end)
+// ============================================================================
+// All carry propagation uses pure bitwise AND + public constant shifts (zero
+// divisions, zero branches) so secret field elements stay classified across
+// the entire X25519 Montgomery ladder, inversion, and canonical encoding.
+
+public data SecretFieldElement [copy] {
+    l0: |secret|::Secret<u64>;
+    l1: |secret|::Secret<u64>;
+    l2: |secret|::Secret<u64>;
+    l3: |secret|::Secret<u64>;
+    l4: |secret|::Secret<u64>;
+    l5: |secret|::Secret<u64>;
+    l6: |secret|::Secret<u64>;
+    l7: |secret|::Secret<u64>;
+    l8: |secret|::Secret<u64>;
+    l9: |secret|::Secret<u64>;
+}
+
+public data SecretFieldPair [copy] {
+    first: SecretFieldElement;
+    second: SecretFieldElement;
+}
+
+data SecretPowBase [copy] {
+    z11: SecretFieldElement;
+    z_250_minus_1: SecretFieldElement;
+}
+
+public machine zero_secret(
+) -> SecretFieldElement
+    reaches none
+{
+    let z: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
+    SecretFieldElement {
+        l0: z,
+        l1: z,
+        l2: z,
+        l3: z,
+        l4: z,
+        l5: z,
+        l6: z,
+        l7: z,
+        l8: z,
+        l9: z
+    }
+}
+
+public machine one_secret(
+) -> SecretFieldElement
+    reaches none
+{
+    let z: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
+    SecretFieldElement {
+        l0: 1u64 as |secret|::Secret<u64>,
+        l1: z,
+        l2: z,
+        l3: z,
+        l4: z,
+        l5: z,
+        l6: z,
+        l7: z,
+        l8: z,
+        l9: z
+    }
+}
+
+public machine to_secret(
+    value: FieldElement
+) -> SecretFieldElement
+    reaches none
+{
+    SecretFieldElement {
+        l0: value.l0 as |secret|::Secret<u64>,
+        l1: value.l1 as |secret|::Secret<u64>,
+        l2: value.l2 as |secret|::Secret<u64>,
+        l3: value.l3 as |secret|::Secret<u64>,
+        l4: value.l4 as |secret|::Secret<u64>,
+        l5: value.l5 as |secret|::Secret<u64>,
+        l6: value.l6 as |secret|::Secret<u64>,
+        l7: value.l7 as |secret|::Secret<u64>,
+        l8: value.l8 as |secret|::Secret<u64>,
+        l9: value.l9 as |secret|::Secret<u64>
+    }
+}
+
+machine carry_reduce_secret(
+    raw: SecretFieldElement
+) -> SecretFieldElement
+    reaches none
+{
+    let m26: |secret|::Secret<u64> = MASK26 as |secret|::Secret<u64>;
+    let m25: |secret|::Secret<u64> = MASK25 as |secret|::Secret<u64>;
+    let k19: |secret|::Secret<u64> = 19u64 as |secret|::Secret<u64>;
+
+    let s0_lo: |secret|::Secret<u64> = raw.l0 & m26;
+    let s0_hi: |secret|::Secret<u64> = raw.l0 >> 26u64;
+    let w1: |secret|::Secret<u64> = raw.l1 +% s0_hi;
+    let s1_lo: |secret|::Secret<u64> = w1 & m25;
+    let s1_hi: |secret|::Secret<u64> = w1 >> 25u64;
+    let w2: |secret|::Secret<u64> = raw.l2 +% s1_hi;
+    let s2_lo: |secret|::Secret<u64> = w2 & m26;
+    let s2_hi: |secret|::Secret<u64> = w2 >> 26u64;
+    let w3: |secret|::Secret<u64> = raw.l3 +% s2_hi;
+    let s3_lo: |secret|::Secret<u64> = w3 & m25;
+    let s3_hi: |secret|::Secret<u64> = w3 >> 25u64;
+    let w4: |secret|::Secret<u64> = raw.l4 +% s3_hi;
+    let s4_lo: |secret|::Secret<u64> = w4 & m26;
+    let s4_hi: |secret|::Secret<u64> = w4 >> 26u64;
+    let w5: |secret|::Secret<u64> = raw.l5 +% s4_hi;
+    let s5_lo: |secret|::Secret<u64> = w5 & m25;
+    let s5_hi: |secret|::Secret<u64> = w5 >> 25u64;
+    let w6: |secret|::Secret<u64> = raw.l6 +% s5_hi;
+    let s6_lo: |secret|::Secret<u64> = w6 & m26;
+    let s6_hi: |secret|::Secret<u64> = w6 >> 26u64;
+    let w7: |secret|::Secret<u64> = raw.l7 +% s6_hi;
+    let s7_lo: |secret|::Secret<u64> = w7 & m25;
+    let s7_hi: |secret|::Secret<u64> = w7 >> 25u64;
+    let w8: |secret|::Secret<u64> = raw.l8 +% s7_hi;
+    let s8_lo: |secret|::Secret<u64> = w8 & m26;
+    let s8_hi: |secret|::Secret<u64> = w8 >> 26u64;
+    let w9: |secret|::Secret<u64> = raw.l9 +% s8_hi;
+    let s9_lo: |secret|::Secret<u64> = w9 & m25;
+    let q: |secret|::Secret<u64> = w9 >> 25u64;
+
+    let w10: |secret|::Secret<u64> = s0_lo +% (q *% k19);
+    let s10_lo: |secret|::Secret<u64> = w10 & m26;
+    let s10_hi: |secret|::Secret<u64> = w10 >> 26u64;
+    let w11: |secret|::Secret<u64> = s1_lo +% s10_hi;
+    let s11_lo: |secret|::Secret<u64> = w11 & m25;
+    let s11_hi: |secret|::Secret<u64> = w11 >> 25u64;
+
+    SecretFieldElement {
+        l0: s10_lo,
+        l1: s11_lo,
+        l2: s2_lo +% s11_hi,
+        l3: s3_lo,
+        l4: s4_lo,
+        l5: s5_lo,
+        l6: s6_lo,
+        l7: s7_lo,
+        l8: s8_lo,
+        l9: s9_lo
+    }
+}
+
+public machine add_secret(
+    left: SecretFieldElement,
+    right: SecretFieldElement
+) -> SecretFieldElement
+    reaches none
+{
+    carry_reduce_secret(SecretFieldElement {
+        l0: left.l0 +% right.l0,
+        l1: left.l1 +% right.l1,
+        l2: left.l2 +% right.l2,
+        l3: left.l3 +% right.l3,
+        l4: left.l4 +% right.l4,
+        l5: left.l5 +% right.l5,
+        l6: left.l6 +% right.l6,
+        l7: left.l7 +% right.l7,
+        l8: left.l8 +% right.l8,
+        l9: left.l9 +% right.l9
+    })
+}
+
+public machine sub_secret(
+    left: SecretFieldElement,
+    right: SecretFieldElement
+) -> SecretFieldElement
+    reaches none
+{
+    let p0: |secret|::Secret<u64> = TWO_P0 as |secret|::Secret<u64>;
+    let pe: |secret|::Secret<u64> = TWO_P_EVEN as |secret|::Secret<u64>;
+    let po: |secret|::Secret<u64> = TWO_P_ODD as |secret|::Secret<u64>;
+    carry_reduce_secret(SecretFieldElement {
+        l0: (left.l0 +% p0) -% right.l0,
+        l1: (left.l1 +% po) -% right.l1,
+        l2: (left.l2 +% pe) -% right.l2,
+        l3: (left.l3 +% po) -% right.l3,
+        l4: (left.l4 +% pe) -% right.l4,
+        l5: (left.l5 +% po) -% right.l5,
+        l6: (left.l6 +% pe) -% right.l6,
+        l7: (left.l7 +% po) -% right.l7,
+        l8: (left.l8 +% pe) -% right.l8,
+        l9: (left.l9 +% po) -% right.l9
+    })
+}
+
+public machine mul_secret(
+    a: SecretFieldElement,
+    b: SecretFieldElement
+) -> SecretFieldElement
+    reaches none
+{
+    let k2: |secret|::Secret<u64> = 2u64 as |secret|::Secret<u64>;
+    let k19: |secret|::Secret<u64> = 19u64 as |secret|::Secret<u64>;
+
+    let a1_2: |secret|::Secret<u64> = k2 *% a.l1;
+    let a3_2: |secret|::Secret<u64> = k2 *% a.l3;
+    let a5_2: |secret|::Secret<u64> = k2 *% a.l5;
+    let a7_2: |secret|::Secret<u64> = k2 *% a.l7;
+    let a9_2: |secret|::Secret<u64> = k2 *% a.l9;
+
+    let b1_19: |secret|::Secret<u64> = k19 *% b.l1;
+    let b2_19: |secret|::Secret<u64> = k19 *% b.l2;
+    let b3_19: |secret|::Secret<u64> = k19 *% b.l3;
+    let b4_19: |secret|::Secret<u64> = k19 *% b.l4;
+    let b5_19: |secret|::Secret<u64> = k19 *% b.l5;
+    let b6_19: |secret|::Secret<u64> = k19 *% b.l6;
+    let b7_19: |secret|::Secret<u64> = k19 *% b.l7;
+    let b8_19: |secret|::Secret<u64> = k19 *% b.l8;
+    let b9_19: |secret|::Secret<u64> = k19 *% b.l9;
+
+    let c0: |secret|::Secret<u64> = (a.l0 *% b.l0) +% (a1_2 *% b9_19) +% (a.l2 *% b8_19) +% (a3_2 *% b7_19) +% (a.l4 *% b6_19) +% (a5_2 *% b5_19) +% (a.l6 *% b4_19) +% (a7_2 *% b3_19) +% (a.l8 *% b2_19) +% (a9_2 *% b1_19);
+    let c1: |secret|::Secret<u64> = (a.l0 *% b.l1) +% (a.l1 *% b.l0) +% (a.l2 *% b9_19) +% (a.l3 *% b8_19) +% (a.l4 *% b7_19) +% (a.l5 *% b6_19) +% (a.l6 *% b5_19) +% (a.l7 *% b4_19) +% (a.l8 *% b3_19) +% (a.l9 *% b2_19);
+    let c2: |secret|::Secret<u64> = (a.l0 *% b.l2) +% (a1_2 *% b.l1) +% (a.l2 *% b.l0) +% (a3_2 *% b9_19) +% (a.l4 *% b8_19) +% (a5_2 *% b7_19) +% (a.l6 *% b6_19) +% (a7_2 *% b5_19) +% (a.l8 *% b4_19) +% (a9_2 *% b3_19);
+    let c3: |secret|::Secret<u64> = (a.l0 *% b.l3) +% (a.l1 *% b.l2) +% (a.l2 *% b.l1) +% (a.l3 *% b.l0) +% (a.l4 *% b9_19) +% (a.l5 *% b8_19) +% (a.l6 *% b7_19) +% (a.l7 *% b6_19) +% (a.l8 *% b5_19) +% (a.l9 *% b4_19);
+    let c4: |secret|::Secret<u64> = (a.l0 *% b.l4) +% (a1_2 *% b.l3) +% (a.l2 *% b.l2) +% (a3_2 *% b.l1) +% (a.l4 *% b.l0) +% (a5_2 *% b9_19) +% (a.l6 *% b8_19) +% (a7_2 *% b7_19) +% (a.l8 *% b6_19) +% (a9_2 *% b5_19);
+    let c5: |secret|::Secret<u64> = (a.l0 *% b.l5) +% (a.l1 *% b.l4) +% (a.l2 *% b.l3) +% (a.l3 *% b.l2) +% (a.l4 *% b.l1) +% (a.l5 *% b.l0) +% (a.l6 *% b9_19) +% (a.l7 *% b8_19) +% (a.l8 *% b7_19) +% (a.l9 *% b6_19);
+    let c6: |secret|::Secret<u64> = (a.l0 *% b.l6) +% (a1_2 *% b.l5) +% (a.l2 *% b.l4) +% (a3_2 *% b.l3) +% (a.l4 *% b.l2) +% (a5_2 *% b.l1) +% (a.l6 *% b.l0) +% (a7_2 *% b9_19) +% (a.l8 *% b8_19) +% (a9_2 *% b7_19);
+    let c7: |secret|::Secret<u64> = (a.l0 *% b.l7) +% (a.l1 *% b.l6) +% (a.l2 *% b.l5) +% (a.l3 *% b.l4) +% (a.l4 *% b.l3) +% (a.l5 *% b.l2) +% (a.l6 *% b.l1) +% (a.l7 *% b.l0) +% (a.l8 *% b9_19) +% (a.l9 *% b8_19);
+    let c8: |secret|::Secret<u64> = (a.l0 *% b.l8) +% (a1_2 *% b.l7) +% (a.l2 *% b.l6) +% (a3_2 *% b.l5) +% (a.l4 *% b.l4) +% (a5_2 *% b.l3) +% (a.l6 *% b.l2) +% (a7_2 *% b.l1) +% (a.l8 *% b.l0) +% (a9_2 *% b9_19);
+    let c9: |secret|::Secret<u64> = (a.l0 *% b.l9) +% (a.l1 *% b.l8) +% (a.l2 *% b.l7) +% (a.l3 *% b.l6) +% (a.l4 *% b.l5) +% (a.l5 *% b.l4) +% (a.l6 *% b.l3) +% (a.l7 *% b.l2) +% (a.l8 *% b.l1) +% (a.l9 *% b.l0);
+
+    carry_reduce_secret(SecretFieldElement { l0: c0, l1: c1, l2: c2, l3: c3, l4: c4, l5: c5, l6: c6, l7: c7, l8: c8, l9: c9 })
+}
+
+public machine sq_secret(
+    value: SecretFieldElement
+) -> SecretFieldElement
+    reaches none
+{
+    mul_secret(value, value)
+}
+
+public machine mul_a24_secret(
+    value: SecretFieldElement
+) -> SecretFieldElement
+    reaches none
+{
+    let a24: |secret|::Secret<u64> = 121665u64 as |secret|::Secret<u64>;
+    carry_reduce_secret(SecretFieldElement {
+        l0: value.l0 *% a24,
+        l1: value.l1 *% a24,
+        l2: value.l2 *% a24,
+        l3: value.l3 *% a24,
+        l4: value.l4 *% a24,
+        l5: value.l5 *% a24,
+        l6: value.l6 *% a24,
+        l7: value.l7 *% a24,
+        l8: value.l8 *% a24,
+        l9: value.l9 *% a24
+    })
+}
+
+public machine cswap_secret(
+    swap: |secret|::Secret<u64>,
+    first: SecretFieldElement,
+    second: SecretFieldElement
+) -> SecretFieldPair
+    reaches none
+{
+    let mask: |secret|::Secret<u64> = (0u64 as |secret|::Secret<u64>) -% swap;
+    let d0: |secret|::Secret<u64> = mask & (first.l0 ^ second.l0);
+    let d1: |secret|::Secret<u64> = mask & (first.l1 ^ second.l1);
+    let d2: |secret|::Secret<u64> = mask & (first.l2 ^ second.l2);
+    let d3: |secret|::Secret<u64> = mask & (first.l3 ^ second.l3);
+    let d4: |secret|::Secret<u64> = mask & (first.l4 ^ second.l4);
+    let d5: |secret|::Secret<u64> = mask & (first.l5 ^ second.l5);
+    let d6: |secret|::Secret<u64> = mask & (first.l6 ^ second.l6);
+    let d7: |secret|::Secret<u64> = mask & (first.l7 ^ second.l7);
+    let d8: |secret|::Secret<u64> = mask & (first.l8 ^ second.l8);
+    let d9: |secret|::Secret<u64> = mask & (first.l9 ^ second.l9);
+    SecretFieldPair {
+        first: SecretFieldElement {
+            l0: first.l0 ^ d0,
+            l1: first.l1 ^ d1,
+            l2: first.l2 ^ d2,
+            l3: first.l3 ^ d3,
+            l4: first.l4 ^ d4,
+            l5: first.l5 ^ d5,
+            l6: first.l6 ^ d6,
+            l7: first.l7 ^ d7,
+            l8: first.l8 ^ d8,
+            l9: first.l9 ^ d9
+        },
+        second: SecretFieldElement {
+            l0: second.l0 ^ d0,
+            l1: second.l1 ^ d1,
+            l2: second.l2 ^ d2,
+            l3: second.l3 ^ d3,
+            l4: second.l4 ^ d4,
+            l5: second.l5 ^ d5,
+            l6: second.l6 ^ d6,
+            l7: second.l7 ^ d7,
+            l8: second.l8 ^ d8,
+            l9: second.l9 ^ d9
+        }
+    }
+}
+
+machine canonicalize_secret(
+    value: SecretFieldElement
+) -> SecretFieldElement
+    reaches none
+{
+    let m26: |secret|::Secret<u64> = MASK26 as |secret|::Secret<u64>;
+    let m25: |secret|::Secret<u64> = MASK25 as |secret|::Secret<u64>;
+    let k19: |secret|::Secret<u64> = 19u64 as |secret|::Secret<u64>;
+
+    // Step 1: normalize l2..l9 so all limbs fit strictly within radix 2^26 / 2^25.
+    let s2_lo: |secret|::Secret<u64> = value.l2 & m26;
+    let s2_hi: |secret|::Secret<u64> = value.l2 >> 26u64;
+    let w3: |secret|::Secret<u64> = value.l3 +% s2_hi;
+    let s3_lo: |secret|::Secret<u64> = w3 & m25;
+    let s3_hi: |secret|::Secret<u64> = w3 >> 25u64;
+    let w4: |secret|::Secret<u64> = value.l4 +% s3_hi;
+    let s4_lo: |secret|::Secret<u64> = w4 & m26;
+    let s4_hi: |secret|::Secret<u64> = w4 >> 26u64;
+    let w5: |secret|::Secret<u64> = value.l5 +% s4_hi;
+    let s5_lo: |secret|::Secret<u64> = w5 & m25;
+    let s5_hi: |secret|::Secret<u64> = w5 >> 25u64;
+    let w6: |secret|::Secret<u64> = value.l6 +% s5_hi;
+    let s6_lo: |secret|::Secret<u64> = w6 & m26;
+    let s6_hi: |secret|::Secret<u64> = w6 >> 26u64;
+    let w7: |secret|::Secret<u64> = value.l7 +% s6_hi;
+    let s7_lo: |secret|::Secret<u64> = w7 & m25;
+    let s7_hi: |secret|::Secret<u64> = w7 >> 25u64;
+    let w8: |secret|::Secret<u64> = value.l8 +% s7_hi;
+    let s8_lo: |secret|::Secret<u64> = w8 & m26;
+    let s8_hi: |secret|::Secret<u64> = w8 >> 26u64;
+    let w9: |secret|::Secret<u64> = value.l9 +% s8_hi;
+    let n9: |secret|::Secret<u64> = w9 & m25;
+    let q: |secret|::Secret<u64> = w9 >> 25u64;
+
+    let w0: |secret|::Secret<u64> = value.l0 +% (q *% k19);
+    let n0: |secret|::Secret<u64> = w0 & m26;
+    let s0_hi: |secret|::Secret<u64> = w0 >> 26u64;
+    let w1: |secret|::Secret<u64> = value.l1 +% s0_hi;
+    let n1: |secret|::Secret<u64> = w1 & m25;
+    let s1_hi: |secret|::Secret<u64> = w1 >> 25u64;
+    let n2: |secret|::Secret<u64> = s2_lo +% s1_hi;
+
+    // Step 2: compute n + 19; top carry is 1 iff n >= 2^255 - 19.
+    let c0: |secret|::Secret<u64> = n0 +% k19;
+    let t0: |secret|::Secret<u64> = c0 & m26;
+    let c1: |secret|::Secret<u64> = n1 +% (c0 >> 26u64);
+    let t1: |secret|::Secret<u64> = c1 & m25;
+    let c2: |secret|::Secret<u64> = n2 +% (c1 >> 25u64);
+    let t2: |secret|::Secret<u64> = c2 & m26;
+    let c3: |secret|::Secret<u64> = s3_lo +% (c2 >> 26u64);
+    let t3: |secret|::Secret<u64> = c3 & m25;
+    let c4: |secret|::Secret<u64> = s4_lo +% (c3 >> 25u64);
+    let t4: |secret|::Secret<u64> = c4 & m26;
+    let c5: |secret|::Secret<u64> = s5_lo +% (c4 >> 26u64);
+    let t5: |secret|::Secret<u64> = c5 & m25;
+    let c6: |secret|::Secret<u64> = s6_lo +% (c5 >> 25u64);
+    let t6: |secret|::Secret<u64> = c6 & m26;
+    let c7: |secret|::Secret<u64> = s7_lo +% (c6 >> 26u64);
+    let t7: |secret|::Secret<u64> = c7 & m25;
+    let c8: |secret|::Secret<u64> = s8_lo +% (c7 >> 25u64);
+    let t8: |secret|::Secret<u64> = c8 & m26;
+    let c9: |secret|::Secret<u64> = n9 +% (c8 >> 26u64);
+    let t9: |secret|::Secret<u64> = c9 & m25;
+    let borrow: |secret|::Secret<u64> = c9 >> 25u64;
+
+    let mask: |secret|::Secret<u64> = (0u64 as |secret|::Secret<u64>) -% borrow;
+    let inv: |secret|::Secret<u64> = ~mask;
+    SecretFieldElement {
+        l0: (n0 & inv) | (t0 & mask),
+        l1: (n1 & inv) | (t1 & mask),
+        l2: (n2 & inv) | (t2 & mask),
+        l3: (s3_lo & inv) | (t3 & mask),
+        l4: (s4_lo & inv) | (t4 & mask),
+        l5: (s5_lo & inv) | (t5 & mask),
+        l6: (s6_lo & inv) | (t6 & mask),
+        l7: (s7_lo & inv) | (t7 & mask),
+        l8: (s8_lo & inv) | (t8 & mask),
+        l9: (n9 & inv) | (t9 & mask)
+    }
+}
+
+public machine to_bytes_secret(
+    value: SecretFieldElement
+) -> [|secret|::Secret<u8>; 32]
+    reaches none
+{
+    let f: SecretFieldElement = canonicalize_secret(value);
+    let m255: |secret|::Secret<u64> = 255u64 as |secret|::Secret<u64>;
+    let m127: |secret|::Secret<u64> = 127u64 as |secret|::Secret<u64>;
+    let m63: |secret|::Secret<u64> = 63u64 as |secret|::Secret<u64>;
+    let m31: |secret|::Secret<u64> = 31u64 as |secret|::Secret<u64>;
+    let m15: |secret|::Secret<u64> = 15u64 as |secret|::Secret<u64>;
+    let m7: |secret|::Secret<u64> = 7u64 as |secret|::Secret<u64>;
+    let m3: |secret|::Secret<u64> = 3u64 as |secret|::Secret<u64>;
+    let m1: |secret|::Secret<u64> = 1u64 as |secret|::Secret<u64>;
+    [
+        (f.l0 & m255) as |secret|::Secret<u8>,
+        ((f.l0 >> 8u64) & m255) as |secret|::Secret<u8>,
+        ((f.l0 >> 16u64) & m255) as |secret|::Secret<u8>,
+        ((((f.l0 >> 24u64) & m3) | ((f.l1 & m63) <<% 2u64)) & m255) as |secret|::Secret<u8>,
+        ((f.l1 >> 6u64) & m255) as |secret|::Secret<u8>,
+        ((f.l1 >> 14u64) & m255) as |secret|::Secret<u8>,
+        ((((f.l1 >> 22u64) & m7) | ((f.l2 & m31) <<% 3u64)) & m255) as |secret|::Secret<u8>,
+        ((f.l2 >> 5u64) & m255) as |secret|::Secret<u8>,
+        ((f.l2 >> 13u64) & m255) as |secret|::Secret<u8>,
+        ((((f.l2 >> 21u64) & m31) | ((f.l3 & m7) <<% 5u64)) & m255) as |secret|::Secret<u8>,
+        ((f.l3 >> 3u64) & m255) as |secret|::Secret<u8>,
+        ((f.l3 >> 11u64) & m255) as |secret|::Secret<u8>,
+        ((((f.l3 >> 19u64) & m63) | ((f.l4 & m3) <<% 6u64)) & m255) as |secret|::Secret<u8>,
+        ((f.l4 >> 2u64) & m255) as |secret|::Secret<u8>,
+        ((f.l4 >> 10u64) & m255) as |secret|::Secret<u8>,
+        ((f.l4 >> 18u64) & m255) as |secret|::Secret<u8>,
+        (f.l5 & m255) as |secret|::Secret<u8>,
+        ((f.l5 >> 8u64) & m255) as |secret|::Secret<u8>,
+        ((f.l5 >> 16u64) & m255) as |secret|::Secret<u8>,
+        ((((f.l5 >> 24u64) & m1) | ((f.l6 & m127) <<% 1u64)) & m255) as |secret|::Secret<u8>,
+        ((f.l6 >> 7u64) & m255) as |secret|::Secret<u8>,
+        ((f.l6 >> 15u64) & m255) as |secret|::Secret<u8>,
+        ((((f.l6 >> 23u64) & m7) | ((f.l7 & m31) <<% 3u64)) & m255) as |secret|::Secret<u8>,
+        ((f.l7 >> 5u64) & m255) as |secret|::Secret<u8>,
+        ((f.l7 >> 13u64) & m255) as |secret|::Secret<u8>,
+        ((((f.l7 >> 21u64) & m15) | ((f.l8 & m15) <<% 4u64)) & m255) as |secret|::Secret<u8>,
+        ((f.l8 >> 4u64) & m255) as |secret|::Secret<u8>,
+        ((f.l8 >> 12u64) & m255) as |secret|::Secret<u8>,
+        ((((f.l8 >> 20u64) & m63) | ((f.l9 & m3) <<% 6u64)) & m255) as |secret|::Secret<u8>,
+        ((f.l9 >> 2u64) & m255) as |secret|::Secret<u8>,
+        ((f.l9 >> 10u64) & m255) as |secret|::Secret<u8>,
+        ((f.l9 >> 18u64) & m127) as |secret|::Secret<u8>
+    ]
+}
+
+machine sq_n_secret(
+    value: SecretFieldElement,
+    count: u64
+) -> SecretFieldElement
+    terminates by count
+    reaches none
+{
+    transition {
+        count == 0 -> value,
+        _ -> step(value, count)
+    }
+
+    machine step(
+        value: SecretFieldElement,
+        count: u64
+    ) -> SecretFieldElement
+        requires count > 0
+        terminates by count
+    {
+        let squared: SecretFieldElement = sq_secret(value);
+        sq_n_secret(squared, count - 1)
+    }
+}
+
+machine pow_250_minus_1_secret(
+    z: SecretFieldElement
+) -> SecretPowBase
+    reaches none
+{
+    let z2: SecretFieldElement = sq_secret(z);
+    let z9: SecretFieldElement = mul_secret(sq_secret(sq_secret(z2)), z);
+    let z11: SecretFieldElement = mul_secret(z9, z2);
+    let t0: SecretFieldElement = mul_secret(sq_secret(z11), z9);
+    let t1: SecretFieldElement = mul_secret(sq_n_secret(t0, 5), t0);
+    let t2: SecretFieldElement = mul_secret(sq_n_secret(t1, 10), t1);
+    let t3: SecretFieldElement = mul_secret(sq_n_secret(t2, 20), t2);
+    let t4: SecretFieldElement = mul_secret(sq_n_secret(t3, 10), t1);
+    let t5: SecretFieldElement = mul_secret(sq_n_secret(t4, 50), t4);
+    let t6: SecretFieldElement = mul_secret(sq_n_secret(t5, 100), t5);
+    let t7: SecretFieldElement = mul_secret(sq_n_secret(t6, 50), t4);
+    SecretPowBase { z11: z11, z_250_minus_1: t7 }
+}
+
+public machine invert_secret(
+    z: SecretFieldElement
+) -> SecretFieldElement
+    reaches none
+{
+    let base: SecretPowBase = pow_250_minus_1_secret(z);
+    mul_secret(sq_n_secret(base.z_250_minus_1, 5), base.z11)
 }

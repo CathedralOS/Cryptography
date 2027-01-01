@@ -9,6 +9,7 @@
 // Multiplying High by 2^52 and adding Low cancels c_mid*2^52 identically and
 // yields eval(a) == eval(b) + q*(2^130 - 5) with zero approximation.
 use {omega}/language/core/proof/foundation.omg as proof;
+use {omega}/language/core/secret.omg;
 
 public data Limbs [copy] {
     l0: u64;
@@ -705,7 +706,7 @@ machine copy_tail(
 }
 
 // RFC 8439 section 2.8 AEAD MAC construction.
-machine aead_tag(
+public machine aead_tag(
     otk: @[u8; 32],
     aad: @[u8],
     ciphertext: @[u8]
@@ -761,4 +762,302 @@ machine encode_lengths(
         ((ciphertext_length >> 48) & 255) as u8,
         ((ciphertext_length >> 56) & 255) as u8
     ]
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end `Secret<u64>` Poly1305 core (`reaches none`).
+// Keeps the clamped one-time key `r`, `s`, 5x26-bit accumulator, schoolbook
+// multiply, carry propagation, and canonical reduction mod 2^130 - 5 strictly
+// `Secret<u64>`, engaging Omega's x86-64 DOIT and AArch64 DIT lowering.
+// ---------------------------------------------------------------------------
+
+data SecretLimbs [copy] {
+    l0: |secret|::Secret<u64>;
+    l1: |secret|::Secret<u64>;
+    l2: |secret|::Secret<u64>;
+    l3: |secret|::Secret<u64>;
+    l4: |secret|::Secret<u64>;
+}
+
+data SecretClampedR [copy] {
+    r0: |secret|::Secret<u64>;
+    r1: |secret|::Secret<u64>;
+    r2: |secret|::Secret<u64>;
+    r3: |secret|::Secret<u64>;
+    r4: |secret|::Secret<u64>;
+    s1: |secret|::Secret<u64>;
+    s2: |secret|::Secret<u64>;
+    s3: |secret|::Secret<u64>;
+    s4: |secret|::Secret<u64>;
+}
+
+machine load_le32_secret_u64(
+    b0: |secret|::Secret<u8>,
+    b1: |secret|::Secret<u8>,
+    b2: |secret|::Secret<u8>,
+    b3: |secret|::Secret<u8>
+) -> |secret|::Secret<u64>
+    reaches none
+{
+    (b0 as |secret|::Secret<u64>) | ((b1 as |secret|::Secret<u64>) <<% 8u64) | ((b2 as |secret|::Secret<u64>) <<% 16u64) | ((b3 as |secret|::Secret<u64>) <<% 24u64)
+}
+
+machine clamp_r_secret(
+    key: @[|secret|::Secret<u8>; 32]
+) -> SecretClampedR
+    reaches none
+{
+    let m15: |secret|::Secret<u8> = 15u8 as |secret|::Secret<u8>;
+    let m252: |secret|::Secret<u8> = 252u8 as |secret|::Secret<u8>;
+    let w0: |secret|::Secret<u64> = load_le32_secret_u64(key[0], key[1], key[2], key[3] & m15);
+    let w1: |secret|::Secret<u64> = load_le32_secret_u64(key[4] & m252, key[5], key[6], key[7] & m15);
+    let w2: |secret|::Secret<u64> = load_le32_secret_u64(key[8] & m252, key[9], key[10], key[11] & m15);
+    let w3: |secret|::Secret<u64> = load_le32_secret_u64(key[12] & m252, key[13], key[14], key[15] & m15);
+    let mask26: |secret|::Secret<u64> = 0x3FFFFFFu64 as |secret|::Secret<u64>;
+    let five: |secret|::Secret<u64> = 5u64 as |secret|::Secret<u64>;
+    let r0: |secret|::Secret<u64> = w0 & mask26;
+    let r1: |secret|::Secret<u64> = ((w0 >> 26u64) | (w1 <<% 6u64)) & mask26;
+    let r2: |secret|::Secret<u64> = ((w1 >> 20u64) | (w2 <<% 12u64)) & mask26;
+    let r3: |secret|::Secret<u64> = ((w2 >> 14u64) | (w3 <<% 18u64)) & mask26;
+    let r4: |secret|::Secret<u64> = w3 >> 8u64;
+    SecretClampedR {
+        r0: r0,
+        r1: r1,
+        r2: r2,
+        r3: r3,
+        r4: r4,
+        s1: r1 *% five,
+        s2: r2 *% five,
+        s3: r3 *% five,
+        s4: r4 *% five
+    }
+}
+
+machine absorb_block_secret(
+    acc: SecretLimbs,
+    key_r: SecretClampedR,
+    block: @[u8; 16],
+    hibit: u64
+) -> SecretLimbs
+    requires hibit == 0 || hibit == 16777216
+    reaches none
+{
+    let msg: Limbs = unpack_block(block, hibit);
+    let a0: |secret|::Secret<u64> = acc.l0 +% (msg.l0 as |secret|::Secret<u64>);
+    let a1: |secret|::Secret<u64> = acc.l1 +% (msg.l1 as |secret|::Secret<u64>);
+    let a2: |secret|::Secret<u64> = acc.l2 +% (msg.l2 as |secret|::Secret<u64>);
+    let a3: |secret|::Secret<u64> = acc.l3 +% (msg.l3 as |secret|::Secret<u64>);
+    let a4: |secret|::Secret<u64> = acc.l4 +% (msg.l4 as |secret|::Secret<u64>);
+
+    let d0: |secret|::Secret<u64> = (a0 *% key_r.r0) +% (a1 *% key_r.s4) +% (a2 *% key_r.s3) +% (a3 *% key_r.s2) +% (a4 *% key_r.s1);
+    let d1: |secret|::Secret<u64> = (a0 *% key_r.r1) +% (a1 *% key_r.r0) +% (a2 *% key_r.s4) +% (a3 *% key_r.s3) +% (a4 *% key_r.s2);
+    let d2: |secret|::Secret<u64> = (a0 *% key_r.r2) +% (a1 *% key_r.r1) +% (a2 *% key_r.r0) +% (a3 *% key_r.s4) +% (a4 *% key_r.s3);
+    let d3: |secret|::Secret<u64> = (a0 *% key_r.r3) +% (a1 *% key_r.r2) +% (a2 *% key_r.r1) +% (a3 *% key_r.r0) +% (a4 *% key_r.s4);
+    let d4: |secret|::Secret<u64> = (a0 *% key_r.r4) +% (a1 *% key_r.r3) +% (a2 *% key_r.r2) +% (a3 *% key_r.r1) +% (a4 *% key_r.r0);
+
+    let mask26: |secret|::Secret<u64> = 0x3FFFFFFu64 as |secret|::Secret<u64>;
+    let five: |secret|::Secret<u64> = 5u64 as |secret|::Secret<u64>;
+    let c0: |secret|::Secret<u64> = d0 >> 26u64;
+    let l0_a: |secret|::Secret<u64> = d0 & mask26;
+    let s1: |secret|::Secret<u64> = d1 +% c0;
+    let c1: |secret|::Secret<u64> = s1 >> 26u64;
+    let l1_a: |secret|::Secret<u64> = s1 & mask26;
+    let s2: |secret|::Secret<u64> = d2 +% c1;
+    let c2: |secret|::Secret<u64> = s2 >> 26u64;
+    let l2: |secret|::Secret<u64> = s2 & mask26;
+    let s3: |secret|::Secret<u64> = d3 +% c2;
+    let c3: |secret|::Secret<u64> = s3 >> 26u64;
+    let l3: |secret|::Secret<u64> = s3 & mask26;
+    let s4: |secret|::Secret<u64> = d4 +% c3;
+    let c4: |secret|::Secret<u64> = s4 >> 26u64;
+    let l4: |secret|::Secret<u64> = s4 & mask26;
+    let folded: |secret|::Secret<u64> = l0_a +% (c4 *% five);
+    let l0: |secret|::Secret<u64> = folded & mask26;
+    let l1: |secret|::Secret<u64> = l1_a +% (folded >> 26u64);
+    SecretLimbs { l0: l0, l1: l1, l2: l2, l3: l3, l4: l4 }
+}
+
+machine absorb_padded16_secret(
+    acc: SecretLimbs,
+    key_r: SecretClampedR,
+    input: @[u8],
+    offset: u64
+) -> SecretLimbs
+    requires offset <= input.length
+    terminates by input.length - offset
+    reaches none
+{
+    transition offset == input.length {
+        true -> acc,
+        false -> step(acc, key_r, input, offset)
+    }
+
+    machine step(
+        acc: SecretLimbs,
+        key_r: SecretClampedR,
+        input: @[u8],
+        offset: u64
+    ) -> SecretLimbs
+        requires offset < input.length
+        terminates by input.length - offset
+        reaches none
+    {
+        let remaining: u64 = input.length - offset;
+        transition remaining >= 16u64 {
+            true -> full(acc, key_r, input, offset),
+            false -> partial(acc, key_r, input, offset)
+        }
+    }
+
+    machine full(
+        acc: SecretLimbs,
+        key_r: SecretClampedR,
+        input: @[u8],
+        offset: u64
+    ) -> SecretLimbs
+        requires offset <= input.length && input.length - offset >= 16u64
+        terminates by input.length - offset
+        reaches none
+    {
+        let block: [u8; 16] = [
+            input[offset],
+            input[offset + 1],
+            input[offset + 2],
+            input[offset + 3],
+            input[offset + 4],
+            input[offset + 5],
+            input[offset + 6],
+            input[offset + 7],
+            input[offset + 8],
+            input[offset + 9],
+            input[offset + 10],
+            input[offset + 11],
+            input[offset + 12],
+            input[offset + 13],
+            input[offset + 14],
+            input[offset + 15]
+        ];
+        let next: SecretLimbs = absorb_block_secret(acc, key_r, @block, 16777216);
+        absorb_padded16_secret(next, key_r, input, offset + 16u64)
+    }
+
+    machine partial(
+        acc: SecretLimbs,
+        key_r: SecretClampedR,
+        input: @[u8],
+        offset: u64
+    ) -> SecretLimbs
+        requires offset < input.length && input.length - offset < 16u64
+        reaches none
+    {
+        mutable block: [u8; 16];
+        copy_tail(@mutable block, @input[offset..], 0);
+        absorb_block_secret(acc, key_r, @block, 16777216)
+    }
+}
+
+machine finalize_secret(
+    acc: SecretLimbs,
+    key: @[|secret|::Secret<u8>; 32]
+) -> [|secret|::Secret<u8>; 16]
+    reaches none
+{
+    let mask26: |secret|::Secret<u64> = 0x3FFFFFFu64 as |secret|::Secret<u64>;
+    let five: |secret|::Secret<u64> = 5u64 as |secret|::Secret<u64>;
+    let zero: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
+    let ones: |secret|::Secret<u64> = 0xFFFFFFFFFFFFFFFFu64 as |secret|::Secret<u64>;
+
+    // Normalize l1..l4..l0..l1 into tight 26-bit limbs.
+    let c1: |secret|::Secret<u64> = acc.l1 >> 26u64;
+    let h1_a: |secret|::Secret<u64> = acc.l1 & mask26;
+    let s2: |secret|::Secret<u64> = acc.l2 +% c1;
+    let c2: |secret|::Secret<u64> = s2 >> 26u64;
+    let h2: |secret|::Secret<u64> = s2 & mask26;
+    let s3: |secret|::Secret<u64> = acc.l3 +% c2;
+    let c3: |secret|::Secret<u64> = s3 >> 26u64;
+    let h3: |secret|::Secret<u64> = s3 & mask26;
+    let s4: |secret|::Secret<u64> = acc.l4 +% c3;
+    let c4: |secret|::Secret<u64> = s4 >> 26u64;
+    let h4: |secret|::Secret<u64> = s4 & mask26;
+    let s0: |secret|::Secret<u64> = acc.l0 +% (c4 *% five);
+    let c0: |secret|::Secret<u64> = s0 >> 26u64;
+    let h0: |secret|::Secret<u64> = s0 & mask26;
+    let h1: |secret|::Secret<u64> = h1_a +% c0;
+
+    // Candidate g = h + 5 - 2^130; top carry bit selects g iff h >= 2^130 - 5.
+    let g0_s: |secret|::Secret<u64> = h0 +% five;
+    let g0: |secret|::Secret<u64> = g0_s & mask26;
+    let g1_s: |secret|::Secret<u64> = h1 +% (g0_s >> 26u64);
+    let g1: |secret|::Secret<u64> = g1_s & mask26;
+    let g2_s: |secret|::Secret<u64> = h2 +% (g1_s >> 26u64);
+    let g2: |secret|::Secret<u64> = g2_s & mask26;
+    let g3_s: |secret|::Secret<u64> = h3 +% (g2_s >> 26u64);
+    let g3: |secret|::Secret<u64> = g3_s & mask26;
+    let g4_s: |secret|::Secret<u64> = h4 +% (g3_s >> 26u64);
+    let g4: |secret|::Secret<u64> = g4_s & mask26;
+    let take_g: |secret|::Secret<u64> = zero -% (g4_s >> 26u64);
+    let keep_h: |secret|::Secret<u64> = take_g ^ ones;
+
+    let r0: |secret|::Secret<u64> = (h0 & keep_h) | (g0 & take_g);
+    let r1: |secret|::Secret<u64> = (h1 & keep_h) | (g1 & take_g);
+    let r2: |secret|::Secret<u64> = (h2 & keep_h) | (g2 & take_g);
+    let r3: |secret|::Secret<u64> = (h3 & keep_h) | (g3 & take_g);
+    let r4: |secret|::Secret<u64> = (h4 & keep_h) | (g4 & take_g);
+
+    let f0: |secret|::Secret<u64> = r0 +% ((r1 & (63u64 as |secret|::Secret<u64>)) <<% 26u64);
+    let f1: |secret|::Secret<u64> = (r1 >> 6u64) +% ((r2 & (4095u64 as |secret|::Secret<u64>)) <<% 20u64);
+    let f2: |secret|::Secret<u64> = (r2 >> 12u64) +% ((r3 & (262143u64 as |secret|::Secret<u64>)) <<% 14u64);
+    let f3: |secret|::Secret<u64> = (r3 >> 18u64) +% ((r4 & (16777215u64 as |secret|::Secret<u64>)) <<% 8u64);
+
+    let k0: |secret|::Secret<u64> = load_le32_secret_u64(key[16], key[17], key[18], key[19]);
+    let k1: |secret|::Secret<u64> = load_le32_secret_u64(key[20], key[21], key[22], key[23]);
+    let k2: |secret|::Secret<u64> = load_le32_secret_u64(key[24], key[25], key[26], key[27]);
+    let k3: |secret|::Secret<u64> = load_le32_secret_u64(key[28], key[29], key[30], key[31]);
+
+    let low32: |secret|::Secret<u64> = 0xFFFFFFFFu64 as |secret|::Secret<u64>;
+    let sum0: |secret|::Secret<u64> = f0 +% k0;
+    let out0: |secret|::Secret<u64> = sum0 & low32;
+    let sum1: |secret|::Secret<u64> = f1 +% k1 +% (sum0 >> 32u64);
+    let out1: |secret|::Secret<u64> = sum1 & low32;
+    let sum2: |secret|::Secret<u64> = f2 +% k2 +% (sum1 >> 32u64);
+    let out2: |secret|::Secret<u64> = sum2 & low32;
+    let sum3: |secret|::Secret<u64> = f3 +% k3 +% (sum2 >> 32u64);
+    let out3: |secret|::Secret<u64> = sum3 & low32;
+
+    let mb: |secret|::Secret<u64> = 0xFFu64 as |secret|::Secret<u64>;
+    [
+        (out0 & mb) as |secret|::Secret<u8>,
+        ((out0 >> 8u64) & mb) as |secret|::Secret<u8>,
+        ((out0 >> 16u64) & mb) as |secret|::Secret<u8>,
+        ((out0 >> 24u64) & mb) as |secret|::Secret<u8>,
+        (out1 & mb) as |secret|::Secret<u8>,
+        ((out1 >> 8u64) & mb) as |secret|::Secret<u8>,
+        ((out1 >> 16u64) & mb) as |secret|::Secret<u8>,
+        ((out1 >> 24u64) & mb) as |secret|::Secret<u8>,
+        (out2 & mb) as |secret|::Secret<u8>,
+        ((out2 >> 8u64) & mb) as |secret|::Secret<u8>,
+        ((out2 >> 16u64) & mb) as |secret|::Secret<u8>,
+        ((out2 >> 24u64) & mb) as |secret|::Secret<u8>,
+        (out3 & mb) as |secret|::Secret<u8>,
+        ((out3 >> 8u64) & mb) as |secret|::Secret<u8>,
+        ((out3 >> 16u64) & mb) as |secret|::Secret<u8>,
+        ((out3 >> 24u64) & mb) as |secret|::Secret<u8>
+    ]
+}
+
+public machine aead_tag_secret(
+    otk: @[|secret|::Secret<u8>; 32],
+    aad: @[u8],
+    ciphertext: @[u8]
+) -> [|secret|::Secret<u8>; 16]
+    reaches none
+{
+    let key_r: SecretClampedR = clamp_r_secret(otk);
+    let z: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
+    let zero: SecretLimbs = SecretLimbs { l0: z, l1: z, l2: z, l3: z, l4: z };
+    let after_aad: SecretLimbs = absorb_padded16_secret(zero, key_r, aad, 0);
+    let after_ct: SecretLimbs = absorb_padded16_secret(after_aad, key_r, ciphertext, 0);
+    let lengths: [u8; 16] = encode_lengths(aad.length, ciphertext.length);
+    let final_acc: SecretLimbs = absorb_block_secret(after_ct, key_r, @lengths, 16777216);
+    finalize_secret(final_acc, otk)
 }
