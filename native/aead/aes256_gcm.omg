@@ -5,7 +5,9 @@
 use aead/aes256.omg;
 use aead/ghash.omg;
 use mac/comparison.omg;
+use secret.omg as ct_secret;
 use wipe.omg;
+use {omega}/language/core/secret.omg;
 
 public const KEY_BYTES: u64 = 32;
 public const NONCE_BYTES: u64 = 12;
@@ -40,6 +42,16 @@ public machine equal16(
     reaches none
 {
     |comparison|::difference16::<16, 0>(first, second) == 0
+}
+
+// Opt-in secret 16-byte tag equality returning a sealed `Secret<bool8>` (`reaches none`).
+public machine equal16_secret(
+    first: @[u8; 16],
+    second: @[u8; 16]
+) -> |secret|::Secret<bool8>
+    reaches none
+{
+    |ct_secret|::equal16_secret(first, second)
 }
 
 machine j0_block(
