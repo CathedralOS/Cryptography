@@ -1,0 +1,619 @@
+// Pure-Omega fixed-width multi-precision modular arithmetic (2048..4096-bit RSA moduli,
+// reaches none, zero allocation, zero FFI) using CIOS Montgomery multiplication.
+
+public const MIN_MOD_BYTES: u64 = 256;
+public const MAX_MOD_BYTES: u64 = 512;
+public const MAX_LIMBS: u64 = 64;
+
+public data BigUint [copy] {
+    limbs: [u64; 64];
+}
+
+public data Modulus [copy]
+    requires self.byte_len <= MAX_MOD_BYTES && self.limb_count <= MAX_LIMBS
+    requires !self.valid
+        || (self.byte_len >= MIN_MOD_BYTES && self.limb_count >= 32 && self.limb_count <= MAX_LIMBS && self.bit_len >= 2048 && self.bit_len <= 4096 && (self.n.limbs[0] & 1u64) == 1u64)
+{
+    valid: bool8;
+    byte_len: u64;
+    limb_count: u64;
+    bit_len: u64;
+    n: BigUint;
+    n0_inv: u64;
+    r2: BigUint;
+}
+
+machine top_bit_width(
+    byte: u8
+) -> u64
+    requires byte > 0u8
+    ensures result >= 1 && result <= 8
+    reaches none
+{
+    transition {
+        byte >= 128u8 -> 8,
+        byte >= 64u8 -> 7,
+        byte >= 32u8 -> 6,
+        byte >= 16u8 -> 5,
+        byte >= 8u8 -> 4,
+        byte >= 4u8 -> 3,
+        byte >= 2u8 -> 2,
+        _ -> 1
+    }
+}
+
+// Compute -n0^{-1} mod 2^64 for odd n0 via 6 Newton-Raphson iterations.
+machine compute_n0_inv(
+    n0: u64
+) -> u64
+    requires (n0 & 1u64) == 1u64
+    reaches none
+{
+    let x1: u64 = 1u64 *% (2u64 -% (n0 *% 1u64));
+    let x2: u64 = x1 *% (2u64 -% (n0 *% x1));
+    let x3: u64 = x2 *% (2u64 -% (n0 *% x2));
+    let x4: u64 = x3 *% (2u64 -% (n0 *% x3));
+    let x5: u64 = x4 *% (2u64 -% (n0 *% x4));
+    let x6: u64 = x5 *% (2u64 -% (n0 *% x5));
+    0u64 -% x6
+}
+
+// Decode a big-endian byte slice (`src.length <= 512`) into little-endian 64-bit limbs.
+public machine from_be_bytes(
+    src: @[u8]
+) -> BigUint
+    requires src.length <= MAX_MOD_BYTES
+    reaches none
+{
+    mutable out: BigUint;
+    walk(src, @mutable out, 0);
+    out
+
+    machine walk(
+        s: @[u8],
+        dst: @mutable BigUint,
+        pos: u64
+    )
+        requires pos <= s.length && s.length <= MAX_MOD_BYTES
+        terminates by s.length - pos
+    {
+        match pos < s.length {
+            true -> {
+                let rev: u64 = s.length - 1 - pos;
+                let limb_idx: u64 = rev / 8;
+                let shift: u64 = (rev % 8) * 8;
+                let b: u64 = s[pos] as u64;
+                dst.limbs[limb_idx] = dst.limbs[limb_idx] | (b << shift);
+            },
+            false -> {}
+        };
+        transition pos == s.length {
+            true -> {},
+            false -> walk(s, dst, pos + 1)
+        }
+    }
+}
+
+// Encode `val` into big-endian bytes of exact width `byte_len` (`<= dst.length` and `<= 512`).
+public machine to_be_bytes(
+    val: @BigUint,
+    byte_len: u64,
+    dst: @mutable [u8]
+)
+    requires byte_len <= MAX_MOD_BYTES && byte_len <= dst.length
+    reaches none
+{
+    walk(val, byte_len, dst, 0);
+
+    machine walk(
+        v: @BigUint,
+        len: u64,
+        out: @mutable [u8],
+        pos: u64
+    )
+        requires pos <= len && len <= MAX_MOD_BYTES && len <= out.length
+        terminates by len - pos
+    {
+        match pos < len {
+            true -> {
+                let rev: u64 = len - 1 - pos;
+                let limb_idx: u64 = rev / 8;
+                let shift: u64 = (rev % 8) * 8;
+                out[pos] = ((v.limbs[limb_idx] >> shift) & 0xffu64) as u8;
+            },
+            false -> {}
+        };
+        transition pos == len {
+            true -> {},
+            false -> walk(v, len, out, pos + 1)
+        }
+    }
+}
+
+// Compare `a[0..k]` against `b[0..k]`: returns true iff `a < b`.
+public machine limbs_lt(
+    a: @BigUint,
+    b: @BigUint,
+    k: u64
+) -> bool8
+    requires k <= MAX_LIMBS
+    reaches none
+{
+    walk(a, b, k)
+
+    machine walk(
+        x: @BigUint,
+        y: @BigUint,
+        rem: u64
+    ) -> bool8
+        requires rem <= MAX_LIMBS
+        terminates by rem
+    {
+        let idx: u64 = match rem > 0 {
+            true -> rem - 1,
+            false -> 0
+        };
+        let lt_here: bool8 = rem > 0 && x.limbs[idx] < y.limbs[idx];
+        let gt_here: bool8 = rem > 0 && x.limbs[idx] > y.limbs[idx];
+        transition {
+            rem == 0 -> false,
+            lt_here -> true,
+            gt_here -> false,
+            _ -> walk(x, y, rem - 1)
+        }
+    }
+}
+
+// Subtract `b[0..k]` from `a[0..k]` in place, returning the final borrow bit (0 or 1).
+machine sub_limbs(
+    a: @mutable BigUint,
+    b: @BigUint,
+    k: u64
+) -> u64
+    requires k <= MAX_LIMBS
+    reaches none
+{
+    walk(a, b, k, 0, 0u64)
+
+    machine walk(
+        x: @mutable BigUint,
+        y: @BigUint,
+        n: u64,
+        i: u64,
+        borrow: u64
+    ) -> u64
+        requires i <= n && n <= MAX_LIMBS && borrow <= 1u64
+        terminates by n - i
+    {
+        let next_borrow: u64 = match i < n {
+            true -> {
+                let xi: u64 = x.limbs[i];
+                let yi: u64 = y.limbs[i];
+                let d1: u64 = xi -% yi;
+                let b1: u64 = match xi < yi {
+                    true -> 1u64,
+                    false -> 0u64
+                };
+                let d2: u64 = d1 -% borrow;
+                let b2: u64 = match d1 < borrow {
+                    true -> 1u64,
+                    false -> 0u64
+                };
+                x.limbs[i] = d2;
+                match b1 == 1u64 || b2 == 1u64 {
+                    true -> 1u64,
+                    false -> 0u64
+                }
+            },
+            false -> borrow
+        };
+        transition i == n {
+            true -> next_borrow,
+            false -> walk(x, y, n, i + 1, next_borrow)
+        }
+    }
+}
+
+// Compute `2 * a mod n` for `a < n`.
+machine double_mod(
+    a: @BigUint,
+    n: @BigUint,
+    k: u64
+) -> BigUint
+    requires k > 0 && k <= MAX_LIMBS
+    reaches none
+{
+    mutable res: BigUint;
+    let carry: u64 = shift_left_one(a, @mutable res, k, 0, 0u64);
+    let need_sub: bool8 = carry != 0u64 || !limbs_lt(@res, n, k);
+    match need_sub {
+        true -> {
+            _ = sub_limbs(@mutable res, n, k);
+        },
+        false -> {}
+    };
+    res
+
+    machine shift_left_one(
+        src: @BigUint,
+        dst: @mutable BigUint,
+        lim: u64,
+        i: u64,
+        carry_in: u64
+    ) -> u64
+        requires i <= lim && lim <= MAX_LIMBS && carry_in <= 1u64
+        terminates by lim - i
+    {
+        let carry_out: u64 = match i < lim {
+            true -> {
+                let v: u64 = src.limbs[i];
+                dst.limbs[i] = (v <<% 1u64) | carry_in;
+                v >> 63u64
+            },
+            false -> carry_in
+        };
+        transition i == lim {
+            true -> carry_out,
+            false -> shift_left_one(src, dst, lim, i + 1, carry_out)
+        }
+    }
+}
+
+machine double_mod_repeat(
+    val: BigUint,
+    n: @BigUint,
+    k: u64,
+    steps: u64
+) -> BigUint
+    requires k > 0 && k <= MAX_LIMBS && steps <= 128
+    terminates by steps
+    reaches none
+{
+    transition steps == 0 {
+        true -> val,
+        false -> step_once(val, n, k, steps)
+    }
+
+    machine step_once(
+        v: BigUint,
+        mod_n: @BigUint,
+        lim: u64,
+        rem: u64
+    ) -> BigUint
+        requires lim > 0 && lim <= MAX_LIMBS && rem > 0 && rem <= 128
+        terminates by rem
+    {
+        let next_v: BigUint = double_mod(@v, mod_n, lim);
+        double_mod_repeat(next_v, mod_n, lim, rem - 1)
+    }
+}
+
+// CIOS Montgomery multiplication: returns `a * b * R^{-1} mod n` where `R = 2^{64 * k}`.
+machine mont_mul_raw(
+    a: @BigUint,
+    b: @BigUint,
+    n: @BigUint,
+    n0_inv: u64,
+    k: u64
+) -> BigUint
+    requires k > 0 && k <= MAX_LIMBS
+    reaches none
+{
+    mutable acc: [u64; 66];
+    outer(a, b, n, n0_inv, k, @mutable acc, 0);
+    mutable out: BigUint;
+    copy_low(@acc, @mutable out, k, 0);
+    let need_sub: bool8 = acc[k] != 0u64 || !limbs_lt(@out, n, k);
+    match need_sub {
+        true -> {
+            _ = sub_limbs(@mutable out, n, k);
+        },
+        false -> {}
+    };
+    out
+
+    machine outer(
+        x: @BigUint,
+        y: @BigUint,
+        mod_n: @BigUint,
+        inv0: u64,
+        lim: u64,
+        t: @mutable [u64; 66],
+        i: u64
+    )
+        requires i <= lim && lim > 0 && lim <= MAX_LIMBS
+        terminates by lim - i
+    {
+        match i < lim {
+            true -> {
+                let xi: u64 = x.limbs[i];
+                let c_mul: u64 = mul_add_row(xi, y, lim, t, 0, 0u64);
+                let s1: u128 = (t[lim] as u128) +% (c_mul as u128);
+                t[lim] = (s1 & 0xffffffffffffffffu128) as u64;
+                let c1: u64 = (s1 >> 64u128) as u64;
+                let s2: u128 = (t[lim + 1] as u128) +% (c1 as u128);
+                t[lim + 1] = (s2 & 0xffffffffffffffffu128) as u64;
+
+                let m: u64 = t[0] *% inv0;
+                let r0: u128 = (t[0] as u128) +% ((m as u128) *% (mod_n.limbs[0] as u128));
+                let c_red0: u64 = (r0 >> 64u128) as u64;
+                let c_red: u64 = reduce_shift_row(m, mod_n, lim, t, 1, c_red0);
+                let r_top: u128 = (t[lim] as u128) +% (c_red as u128);
+                t[lim - 1] = (r_top & 0xffffffffffffffffu128) as u64;
+                let c_top: u64 = (r_top >> 64u128) as u64;
+                t[lim] = t[lim + 1] +% c_top;
+                t[lim + 1] = 0u64;
+            },
+            false -> {}
+        };
+        transition i == lim {
+            true -> {},
+            false -> outer(x, y, mod_n, inv0, lim, t, i + 1)
+        }
+    }
+
+    machine mul_add_row(
+        xi: u64,
+        y: @BigUint,
+        lim: u64,
+        t: @mutable [u64; 66],
+        j: u64,
+        carry: u64
+    ) -> u64
+        requires j <= lim && lim <= MAX_LIMBS
+        terminates by lim - j
+    {
+        let next_c: u64 = match j < lim {
+            true -> {
+                let prod: u128 = (xi as u128) *% (y.limbs[j] as u128);
+                let sum: u128 = prod +% (t[j] as u128) +% (carry as u128);
+                t[j] = (sum & 0xffffffffffffffffu128) as u64;
+                (sum >> 64u128) as u64
+            },
+            false -> carry
+        };
+        transition j == lim {
+            true -> next_c,
+            false -> mul_add_row(xi, y, lim, t, j + 1, next_c)
+        }
+    }
+
+    machine reduce_shift_row(
+        m: u64,
+        mod_n: @BigUint,
+        lim: u64,
+        t: @mutable [u64; 66],
+        j: u64,
+        carry: u64
+    ) -> u64
+        requires j >= 1 && j <= lim && lim <= MAX_LIMBS
+        terminates by lim - j
+    {
+        let next_c: u64 = match j < lim {
+            true -> {
+                let prod: u128 = (m as u128) *% (mod_n.limbs[j] as u128);
+                let sum: u128 = prod +% (t[j] as u128) +% (carry as u128);
+                t[j - 1] = (sum & 0xffffffffffffffffu128) as u64;
+                (sum >> 64u128) as u64
+            },
+            false -> carry
+        };
+        transition j == lim {
+            true -> next_c,
+            false -> reduce_shift_row(m, mod_n, lim, t, j + 1, next_c)
+        }
+    }
+
+    machine copy_low(
+        t: @[u64; 66],
+        dst: @mutable BigUint,
+        lim: u64,
+        i: u64
+    )
+        requires i <= lim && lim <= MAX_LIMBS
+        terminates by lim - i
+    {
+        match i < lim {
+            true -> {
+                dst.limbs[i] = t[i];
+            },
+            false -> {}
+        };
+        transition i == lim {
+            true -> {},
+            false -> copy_low(t, dst, lim, i + 1)
+        }
+    }
+}
+
+// Compute `R^2 mod n` where `R = 2^{64 * k}`:
+//   1. Start at `x = 2^{bit_len - 1} < n`, double `(64 * k) - (bit_len - 1)` times -> `t0 = R mod n`.
+//   2. Double `t0` 64 times mod `n` -> `t64 = (2^64 * R) mod n` (Montgomery form of `2^64`).
+//   3. Raise `t64` to the power `k` in Montgomery form -> `(2^64)^k * R = R^2 mod n`.
+machine compute_r2(
+    n: @BigUint,
+    n0_inv: u64,
+    k: u64,
+    bit_len: u64
+) -> BigUint
+    requires k >= 32 && k <= MAX_LIMBS && bit_len >= 2048 && bit_len <= k * 64 && bit_len >(k - 1) * 64
+    reaches none
+{
+    mutable seed: BigUint;
+    let top_bit: u64 = bit_len - 1;
+    let seed_limb: u64 = top_bit / 64;
+    let seed_shift: u64 = top_bit % 64;
+    seed.limbs[seed_limb] = 1u64 << seed_shift;
+    let to_r_steps: u64 = (k * 64) - top_bit;
+    let r_mod_n: BigUint = double_mod_repeat(seed, n, k, to_r_steps);
+    let step64: BigUint = double_mod_repeat(r_mod_n, n, k, 64);
+    mont_pow_small(r_mod_n, @step64, k, n, n0_inv, k, 7)
+
+    machine mont_pow_small(
+        acc: BigUint,
+        base: @BigUint,
+        exp: u64,
+        mod_n: @BigUint,
+        inv0: u64,
+        lim: u64,
+        bit_rem: u64
+    ) -> BigUint
+        requires lim >= 32 && lim <= MAX_LIMBS && bit_rem <= 7
+        terminates by bit_rem
+    {
+        transition bit_rem == 0 {
+            true -> acc,
+            false -> step_bit(acc, base, exp, mod_n, inv0, lim, bit_rem)
+        }
+    }
+
+    machine step_bit(
+        acc: BigUint,
+        base: @BigUint,
+        exp: u64,
+        mod_n: @BigUint,
+        inv0: u64,
+        lim: u64,
+        bit_rem: u64
+    ) -> BigUint
+        requires lim >= 32 && lim <= MAX_LIMBS && bit_rem > 0 && bit_rem <= 7
+        terminates by bit_rem
+    {
+        let sq: BigUint = mont_mul_raw(@acc, @acc, mod_n, inv0, lim);
+        let shift: u64 = bit_rem - 1;
+        let next_acc: BigUint = match ((exp >> shift) & 1u64) != 0u64 {
+            true -> mont_mul_raw(@sq, base, mod_n, inv0, lim),
+            false -> sq
+        };
+        mont_pow_small(next_acc, base, exp, mod_n, inv0, lim, bit_rem - 1)
+    }
+}
+
+// Parse and validate a canonical big-endian RSA modulus (`256..=512` bytes, MSB != 0, odd).
+public machine parse_modulus(
+    n_be: @[u8]
+) -> Modulus
+    ensures !result.valid || (result.byte_len == n_be.length && result.bit_len >= 2048 && result.bit_len <= 4096)
+    reaches none
+{
+    let len_ok: bool8 = n_be.length >= MIN_MOD_BYTES && n_be.length <= MAX_MOD_BYTES;
+    let msb_ok: bool8 = len_ok && n_be[0] != 0u8;
+    let odd_ok: bool8 = msb_ok && (n_be[n_be.length - 1] & 1u8) == 1u8;
+    transition !odd_ok {
+        true -> Modulus { .. },
+        false -> build_mod(n_be)
+    }
+
+    machine build_mod(
+        src: @[u8]
+    ) -> Modulus
+        requires src.length >= MIN_MOD_BYTES && src.length <= MAX_MOD_BYTES && src[0] != 0u8 && (src[src.length - 1] & 1u8) == 1u8
+        ensures !result.valid || (result.byte_len == src.length && result.bit_len >= 2048 && result.bit_len <= 4096)
+    {
+        let blen: u64 = src.length;
+        let top_w: u64 = top_bit_width(src[0]);
+        let bits: u64 = (blen - 1) * 8 + top_w;
+        let k: u64 = (blen + 7) / 8;
+        let n_val: BigUint = from_be_bytes(src);
+        let n0: u64 = n_val.limbs[0];
+        let valid_n: bool8 = bits >= 2048 && bits <= 4096 && k >= 32 && k <= MAX_LIMBS && bits <= k * 64 && bits >(k - 1) * 64 && (n0 & 1u64) == 1u64;
+        transition !valid_n {
+            true -> Modulus { .. },
+            false -> finish_mod(blen, k, bits, n_val, n0)
+        }
+    }
+
+    machine finish_mod(
+        blen: u64,
+        k: u64,
+        bits: u64,
+        n_val: BigUint,
+        n0: u64
+    ) -> Modulus
+        requires blen >= MIN_MOD_BYTES && blen <= MAX_MOD_BYTES && k >= 32 && k <= MAX_LIMBS
+        requires bits >= 2048 && bits <= 4096 && bits <= k * 64 && bits >(k - 1) * 64 && (n0 & 1u64) == 1u64 && n_val.limbs[0] == n0
+        ensures result.valid && result.byte_len == blen && result.bit_len == bits
+    {
+        let inv0: u64 = compute_n0_inv(n0);
+        let r2_val: BigUint = compute_r2(@n_val, inv0, k, bits);
+        Modulus {
+            valid: true,
+            byte_len: blen,
+            limb_count: k,
+            bit_len: bits,
+            n: n_val,
+            n0_inv: inv0,
+            r2: r2_val
+        }
+    }
+}
+
+// Compute `base^exp mod m.n` for `base < m.n` and odd public exponent `exp >= 3`.
+public machine mod_pow_u64(
+    base: @BigUint,
+    exp: u64,
+    m: @Modulus
+) -> BigUint
+    requires m.valid && exp >= 3u64 && (exp & 1u64) == 1u64
+    reaches none
+{
+    let k: u64 = m.limb_count;
+    mutable one: BigUint;
+    one.limbs[0] = 1u64;
+    let base_mont: BigUint = mont_mul_raw(base, @m.r2, @m.n, m.n0_inv, k);
+    let one_mont: BigUint = mont_mul_raw(@one, @m.r2, @m.n, m.n0_inv, k);
+    let top: u64 = exp_bit_width(exp, 64);
+    let res_mont: BigUint = pow_loop(one_mont, @base_mont, exp, m, top);
+    mont_mul_raw(@res_mont, @one, @m.n, m.n0_inv, k)
+
+    machine exp_bit_width(
+        e: u64,
+        rem: u64
+    ) -> u64
+        requires rem <= 64
+        ensures result <= 64
+        terminates by rem
+    {
+        let hit: bool8 = rem > 0 && ((e >>(rem - 1)) & 1u64) != 0u64;
+        transition {
+            rem == 0 -> 0,
+            hit -> rem,
+            _ -> exp_bit_width(e, rem - 1)
+        }
+    }
+
+    machine pow_loop(
+        acc: BigUint,
+        bm: @BigUint,
+        e: u64,
+        mod_m: @Modulus,
+        bit_rem: u64
+    ) -> BigUint
+        requires mod_m.valid && bit_rem <= 64
+        terminates by bit_rem
+    {
+        transition bit_rem == 0 {
+            true -> acc,
+            false -> step_pow(acc, bm, e, mod_m, bit_rem)
+        }
+    }
+
+    machine step_pow(
+        acc: BigUint,
+        bm: @BigUint,
+        e: u64,
+        mod_m: @Modulus,
+        bit_rem: u64
+    ) -> BigUint
+        requires mod_m.valid && bit_rem > 0 && bit_rem <= 64
+        terminates by bit_rem
+    {
+        let sq: BigUint = mont_mul_raw(@acc, @acc, @mod_m.n, mod_m.n0_inv, mod_m.limb_count);
+        let shift: u64 = bit_rem - 1;
+        let next_acc: BigUint = match ((e >> shift) & 1u64) != 0u64 {
+            true -> mont_mul_raw(@sq, bm, @mod_m.n, mod_m.n0_inv, mod_m.limb_count),
+            false -> sq
+        };
+        pow_loop(next_acc, bm, e, mod_m, bit_rem - 1)
+    }
+}
