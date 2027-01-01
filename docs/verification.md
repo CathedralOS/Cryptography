@@ -261,6 +261,20 @@ openssl kdf -keylen 8160 -binary -kdfopt digest:SHA256 -kdfopt hexkey:0b0b0b0b0b
 
 Expected SHA-256 is `06ce7419405a88a66ba5c9795579cb05130c85101924d187552a0f7f57deb091`.
 
+### Deterministic property fuzzing and empirical timing audit
+
+* `tests/fuzz/` — deterministic SplitMix64-seeded property and adversarial fuzz
+  suite (`make fuzz`, executed on both x86-64 and ARM64 in CI) exercising
+  randomized streaming vs one-shot hash/MAC splits, out-of-place/in-place/`open_secret`
+  AEAD roundtrips and single-bit tamper zeroization, X25519 commutativity/bit-255/low-order
+  points, Ed25519 non-canonical `S >= L` and `y >= p` rejection, ML-KEM-768 implicit
+  rejection and malformed `ek` rejection, and ML-DSA-65 hedged signing/tamper rejection.
+* `tools/timing_check/` — pure-Omega `dudect`-style Welch *t*-test empirical
+  timing harness (`make verify-timing-check`) using `{system}/time/time_host.omg`
+  monotonic ticks, randomized fixed-vs-random interleaving, preemption outlier
+  cropping, a mandatory leaky negative control (`|t| >= 4.50`), and 10 audited
+  public and end-to-end `Secret<T>` primitives (`|t| < 4.50`).
+
 ## Targets and measurement
 
 Run `make qualify` for the complete automated check. It includes `make verify`,

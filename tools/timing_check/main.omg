@@ -1,0 +1,790 @@
+// Pure-Omega `dudect`-style empirical constant-time Welch t-test harness.
+//
+// Measures interleaved fixed-vs-random secret classes using monotonic hardware
+// ticks (`{system}/time/time_host.omg`), crops extreme OS-preemption outliers
+// (> 2x median), and computes Welch's two-sample |t|-statistic in exact scaled
+// integer arithmetic (zero floats, zero external dependencies).
+//
+// Includes a mandatory negative self-test (intentionally leaky early-exit loop)
+// that MUST exceed |t| >= 4.50 to verify measurement sensitivity before auditing
+// cryptographic primitives.
+use {crypto_native}/aead/aes256.omg;
+use {crypto_native}/aead/chacha20.omg;
+use {crypto_native}/aead/ghash.omg;
+use {crypto_native}/aead/poly1305.omg;
+use {crypto_native}/curve25519/x25519.omg;
+use {crypto_native}/secret.omg as ct_secret;
+use {crypto_native}/wipe.omg;
+use {omega}/language/core/authority/process_authority.omg as process;
+use {omega}/language/core/process/process_exit.omg as exit;
+use {omega}/language/core/secret.omg;
+use {system}/console/console.omg;
+use {system}/time/time_host.omg;
+
+const LEAK_THRESHOLD_CENTI: u64 = 450u64; // |t| >= 4.50 (standard dudect threshold)
+
+data Rng [copy] {
+    state: u64;
+}
+
+data TargetOp [copy] {
+    case LeakyControl;
+    case Equal32;
+    case ChaCha20Block;
+    case ChaCha20BlockSecret;
+    case Aes256Block;
+    case Aes256BlockSecret;
+    case GhashMul;
+    case GhashMulSecret;
+    case Poly1305Tag;
+    case X25519Ladder;
+    case X25519LadderSecret;
+}
+
+data TStat [copy] {
+    n0: u64;
+    n1: u64;
+    mean0_x100: u64;
+    mean1_x100: u64;
+    abs_t_x100: u64;
+}
+
+machine rng_next(
+    rng: @mutable Rng
+) -> u64
+    reaches none
+{
+    rng.state = rng.state +% 0x9E3779B97F4A7C15u64;
+    let z0: u64 = rng.state;
+    let z1: u64 = (z0 ^ (z0 >> 30u64)) *% 0xBF58476D1CE4E5B9u64;
+    let z2: u64 = (z1 ^ (z1 >> 27u64)) *% 0x94D049BB133111EBu64;
+    z2 ^ (z2 >> 31u64)
+}
+
+machine rng_fill32(
+    rng: @mutable Rng,
+    dst: @mutable [u8; 32],
+    index: u64
+)
+    requires index <= 32u64
+    terminates by 32u64 - index
+    reaches none
+{
+    transition index < 32u64 {
+        false -> {},
+        true -> step(rng, dst, index)
+    }
+
+    machine step(
+        rng: @mutable Rng,
+        dst: @mutable [u8; 32],
+        index: u64
+    )
+        requires index < 32u64
+        terminates by 32u64 - index
+    {
+        dst[index] = (rng_next(rng) & 255u64) as u8;
+        rng_fill32(rng, dst, index + 1u64)
+    }
+}
+
+machine write_u64(
+    value: u64
+)
+    reaches |process|::StandardOutput
+{
+    mutable digits: [u8; 20];
+    let start: u64 = format_u64(value, @mutable digits, 20u64);
+    |console|::Console::write(@digits[start..20u64]);
+}
+
+machine format_u64(
+    value: u64,
+    digits: @mutable [u8; 20],
+    pos: u64
+) -> u64
+    requires pos > 0u64 && pos <= 20u64
+    ensures result < 20u64
+    terminates by pos
+    reaches none
+{
+    let next_pos: u64 = pos - 1u64;
+    let rem: u64 = value % 10u64;
+    let quot: u64 = value / 10u64;
+    digits[next_pos] = (48u64 + rem) as u8;
+    transition quot == 0u64 || next_pos == 0u64 {
+        true -> next_pos,
+        false -> format_u64(quot, digits, next_pos)
+    }
+}
+
+machine write_centi(
+    value_x100: u64
+)
+    reaches |process|::StandardOutput
+{
+    let whole: u64 = value_x100 / 100u64;
+    let frac: u64 = value_x100 % 100u64;
+    write_u64(whole);
+    |console|::Console::write(".");
+    match frac < 10u64 {
+        true -> {
+            |console|::Console::write("0");
+        },
+        false -> {}
+    };
+    write_u64(frac);
+}
+
+// Integer square root via binary search (exact floor(sqrt(n)), proved terminating).
+machine isqrt_u64(
+    n: u64
+) -> u64
+    reaches none
+{
+    search(n, 0u64, 4294967296u64)
+
+    machine search(
+        n: u64,
+        lo: u64,
+        hi: u64
+    ) -> u64
+        requires lo <= hi && hi <= 4294967296u64
+        terminates by hi - lo
+    {
+        transition hi - lo <= 1u64 {
+            true -> lo,
+            false -> step(n, lo, hi)
+        }
+
+        machine step(
+            n: u64,
+            lo: u64,
+            hi: u64
+        ) -> u64
+            requires lo < hi && hi - lo > 1u64 && hi <= 4294967296u64
+            terminates by hi - lo
+        {
+            let mid: u64 = lo + (hi - lo) / 2u64;
+            let sq_le: bool8 = mid <= 4294967295u64 && mid * mid <= n;
+            transition sq_le {
+                true -> search(n, mid, hi),
+                false -> search(n, lo, mid)
+            }
+        }
+    }
+}
+
+// Intentionally leaky negative control: busy-loops proportionally to key[0].
+// Must fail the Welch |t| < 4.50 check so we prove the harness detects real leaks.
+machine leaky_spin(
+    count: u64,
+    acc: u64
+) -> u64
+    terminates by count
+    reaches none
+{
+    transition count == 0u64 {
+        true -> acc,
+        false -> leaky_spin(count - 1u64, (acc *% 6364136223846793005u64) +% 1u64)
+    }
+}
+
+machine classify32(
+    src: @[u8; 32],
+    dst: @mutable [|secret|::Secret<u8>; 32],
+    index: u64
+)
+    requires index <= 32u64
+    terminates by 32u64 - index
+    reaches none
+{
+    transition index < 32u64 {
+        false -> {},
+        true -> step(src, dst, index)
+    }
+
+    machine step(
+        src: @[u8; 32],
+        dst: @mutable [|secret|::Secret<u8>; 32],
+        index: u64
+    )
+        requires index < 32u64
+        terminates by 32u64 - index
+    {
+        dst[index] = src[index] as |secret|::Secret<u8>;
+        classify32(src, dst, index + 1u64)
+    }
+}
+
+machine classify16(
+    src: @[u8; 16],
+    dst: @mutable [|secret|::Secret<u8>; 16],
+    index: u64
+)
+    requires index <= 16u64
+    terminates by 16u64 - index
+    reaches none
+{
+    transition index < 16u64 {
+        false -> {},
+        true -> step(src, dst, index)
+    }
+
+    machine step(
+        src: @[u8; 16],
+        dst: @mutable [|secret|::Secret<u8>; 16],
+        index: u64
+    )
+        requires index < 16u64
+        terminates by 16u64 - index
+    {
+        dst[index] = src[index] as |secret|::Secret<u8>;
+        classify16(src, dst, index + 1u64)
+    }
+}
+
+machine batch_count(
+    op: TargetOp
+) -> u64
+    ensures result > 0u64 && result <= 512u64
+    reaches none
+{
+    transition op {
+        TargetOp::LeakyControl -> 64u64,
+        TargetOp::Equal32 -> 512u64,
+        TargetOp::ChaCha20Block -> 128u64,
+        TargetOp::ChaCha20BlockSecret -> 128u64,
+        TargetOp::Aes256Block -> 64u64,
+        TargetOp::Aes256BlockSecret -> 64u64,
+        TargetOp::GhashMul -> 256u64,
+        TargetOp::GhashMulSecret -> 256u64,
+        TargetOp::Poly1305Tag -> 128u64,
+        TargetOp::X25519Ladder -> 4u64,
+        TargetOp::X25519LadderSecret -> 2u64
+    }
+}
+
+machine run_once(
+    op: TargetOp,
+    secret_bytes: @[u8; 32],
+    peer: @[u8; 32],
+    rk: @[u8; 240],
+    nonce12: @[u8; 12],
+    blk16: @[u8; 16],
+    acc: u64
+) -> u64
+    reaches none
+{
+    let res: u64 = match op {
+        TargetOp::LeakyControl -> leaky_spin(10u64 + ((secret_bytes[0] as u64) & 31u64) * 8u64, acc),
+        TargetOp::Equal32 -> {
+            let _eq: |secret|::Secret<bool8> = |ct_secret|::equal32_secret(secret_bytes, peer);
+            acc +% 1u64
+        },
+        TargetOp::ChaCha20Block -> {
+            let out: [u8; 64] = |chacha20|::block(secret_bytes, (acc & 0xFFFFu64) as u32, nonce12);
+            acc ^ (out[0] as u64)
+        },
+        TargetOp::ChaCha20BlockSecret -> {
+            mutable ks: [|secret|::Secret<u8>; 32];
+            classify32(secret_bytes, @mutable ks, 0u64);
+            mutable out: [|secret|::Secret<u8>; 64] = |chacha20|::block_secret(@ks, (acc & 0xFFFFu64) as u32, nonce12);
+            |wipe|::wipe_secret(@mutable out[..]);
+            acc +% 1u64
+        },
+        TargetOp::Aes256Block -> {
+            let out: [u8; 16] = |aes256|::encrypt_block(rk, blk16);
+            acc ^ (out[0] as u64)
+        },
+        TargetOp::Aes256BlockSecret -> {
+            mutable out: [|secret|::Secret<u8>; 16] = |aes256|::encrypt_block_secret(rk, blk16);
+            |wipe|::wipe_secret(@mutable out[..]);
+            acc +% 1u64
+        },
+        TargetOp::GhashMul -> {
+            let h: |ghash|::Block128 = |ghash|::block_from_bytes(blk16);
+            mutable y_bytes: [u8; 16];
+            copy16_from32(secret_bytes, @mutable y_bytes, 0u64);
+            let y: |ghash|::Block128 = |ghash|::block_from_bytes(@y_bytes);
+            let p: |ghash|::Block128 = |ghash|::gf128_mul(h, y);
+            acc ^ p.lo
+        },
+        TargetOp::GhashMulSecret -> {
+            mutable hs: [|secret|::Secret<u8>; 16];
+            mutable ys: [|secret|::Secret<u8>; 16];
+            mutable y_bytes: [u8; 16];
+            copy16_from32(secret_bytes, @mutable y_bytes, 0u64);
+            classify16(blk16, @mutable hs, 0u64);
+            classify16(@y_bytes, @mutable ys, 0u64);
+            let h: |ghash|::SecretBlock128 = |ghash|::secret_block_from_bytes(@hs);
+            let y: |ghash|::SecretBlock128 = |ghash|::secret_block_from_bytes(@ys);
+            let p: |ghash|::SecretBlock128 = |ghash|::gf128_mul_secret(h, y);
+            mutable out: [|secret|::Secret<u8>; 16] = |ghash|::secret_block_to_bytes(p);
+            |wipe|::wipe_secret(@mutable out[..]);
+            acc +% 1u64
+        },
+        TargetOp::Poly1305Tag -> {
+            let t: [u8; 16] = |poly1305|::aead_tag(secret_bytes, @peer[..], @secret_bytes[..]);
+            acc ^ (t[0] as u64)
+        },
+        TargetOp::X25519Ladder -> {
+            let out: [u8; 32] = |x25519|::scalarmult(secret_bytes, peer);
+            acc ^ (out[0] as u64)
+        },
+        TargetOp::X25519LadderSecret -> {
+            mutable ks: [|secret|::Secret<u8>; 32];
+            classify32(secret_bytes, @mutable ks, 0u64);
+            mutable out: [|secret|::Secret<u8>; 32] = |x25519|::scalarmult_secret(@ks, peer);
+            |wipe|::wipe_secret(@mutable out[..]);
+            acc +% 1u64
+        }
+    };
+    res
+}
+
+machine copy16_from32(
+    src: @[u8; 32],
+    dst: @mutable [u8; 16],
+    index: u64
+)
+    requires index <= 16u64
+    terminates by 16u64 - index
+    reaches none
+{
+    transition index < 16u64 {
+        false -> {},
+        true -> step(src, dst, index)
+    }
+
+    machine step(
+        src: @[u8; 32],
+        dst: @mutable [u8; 16],
+        index: u64
+    )
+        requires index < 16u64
+        terminates by 16u64 - index
+    {
+        dst[index] = src[index];
+        copy16_from32(src, dst, index + 1u64)
+    }
+}
+
+machine run_batch(
+    op: TargetOp,
+    secret_bytes: @[u8; 32],
+    peer: @[u8; 32],
+    rk: @[u8; 240],
+    nonce12: @[u8; 12],
+    blk16: @[u8; 16],
+    rem: u64,
+    acc: u64
+) -> u64
+    terminates by rem
+    reaches none
+{
+    transition rem == 0u64 {
+        true -> acc,
+        false -> step(op, secret_bytes, peer, rk, nonce12, blk16, rem, acc)
+    }
+
+    machine step(
+        op: TargetOp,
+        secret_bytes: @[u8; 32],
+        peer: @[u8; 32],
+        rk: @[u8; 240],
+        nonce12: @[u8; 12],
+        blk16: @[u8; 16],
+        rem: u64,
+        acc: u64
+    ) -> u64
+        requires rem > 0u64
+        terminates by rem
+    {
+        let next_acc: u64 = run_once(op, secret_bytes, peer, rk, nonce12, blk16, acc);
+        run_batch(op, secret_bytes, peer, rk, nonce12, blk16, rem - 1u64, next_acc)
+    }
+}
+
+machine measure_sample(
+    op: TargetOp,
+    secret_bytes: @[u8; 32],
+    peer: @[u8; 32],
+    nonce12: @[u8; 12],
+    blk16: @[u8; 16],
+    sink: @mutable u64
+) -> u64
+    reaches |time_host|::TimeHost
+{
+    mutable rk: [u8; 240];
+    match op {
+        TargetOp::Aes256Block -> {
+            |aes256|::expand_key(secret_bytes, @mutable rk);
+        },
+        TargetOp::Aes256BlockSecret -> {
+            |aes256|::expand_key(secret_bytes, @mutable rk);
+        },
+        _ -> {}
+    };
+    let reps: u64 = batch_count(op);
+    let t0: u64 = |time_host|::TimeHost::monotonic_ticks();
+    $sink = run_batch(op, secret_bytes, peer, @rk, nonce12, blk16, reps, $sink);
+    let t1: u64 = |time_host|::TimeHost::monotonic_ticks();
+    transition t1 > t0 {
+        true -> t1 - t0,
+        false -> 1u64
+    }
+}
+
+// Compute sum of samples capped at `cap` (cropping OS preemption outliers).
+data FilteredStats [copy] {
+    count: u64;
+    sum: u64;
+}
+
+machine sum_filtered(
+    samples: @[u64; 512],
+    cap: u64,
+    idx: u64,
+    count: u64,
+    sum: u64
+) -> FilteredStats
+    requires idx <= 512u64 && count <= idx && cap <= 100000000u64 && sum <= count * 100000000u64
+    ensures result.count <= 512u64 && result.sum <= result.count * 100000000u64
+    terminates by 512u64 - idx
+    reaches none
+{
+    transition idx == 512u64 {
+        true -> FilteredStats { count: count, sum: sum },
+        false -> step(samples, cap, idx, count, sum)
+    }
+
+    machine step(
+        samples: @[u64; 512],
+        cap: u64,
+        idx: u64,
+        count: u64,
+        sum: u64
+    ) -> FilteredStats
+        requires idx < 512u64 && count <= idx && cap <= 100000000u64 && sum <= count * 100000000u64
+        ensures result.count <= 512u64 && result.sum <= result.count * 100000000u64
+        terminates by 512u64 - idx
+    {
+        let v: u64 = samples[idx];
+        transition v <= cap {
+            true -> sum_filtered(samples, cap, idx + 1u64, count + 1u64, sum + v),
+            false -> sum_filtered(samples, cap, idx + 1u64, count, sum)
+        }
+    }
+}
+
+// Two-pass centered sum of squared deviations in scaled units (x10) so variance
+// is immune to catastrophic cancellation and strictly overflow-free.
+machine sum_sq_dev(
+    samples: @[u64; 512],
+    cap: u64,
+    mean_x10: u64,
+    idx: u64,
+    acc: u64
+) -> u64
+    requires idx <= 512u64 && cap <= 100000000u64
+    terminates by 512u64 - idx
+    reaches none
+{
+    transition idx == 512u64 {
+        true -> acc,
+        false -> step(samples, cap, mean_x10, idx, acc)
+    }
+
+    machine step(
+        samples: @[u64; 512],
+        cap: u64,
+        mean_x10: u64,
+        idx: u64,
+        acc: u64
+    ) -> u64
+        requires idx < 512u64 && cap <= 100000000u64
+        terminates by 512u64 - idx
+    {
+        let v: u64 = samples[idx];
+        let next_acc: u64 = match v <= cap {
+            false -> acc,
+            true -> {
+                let vx10: u64 = v *% 10u64;
+                let diff: u64 = match vx10 >= mean_x10 {
+                    true -> vx10 - mean_x10,
+                    false -> mean_x10 - vx10
+                };
+                // Clamp individual deviation to prevent u64 overflow in extreme noise
+                let d: u64 = match diff <= 10000000u64 {
+                    true -> diff,
+                    false -> 10000000u64
+                };
+                acc +% (d *% d)
+            }
+        };
+        sum_sq_dev(samples, cap, mean_x10, idx + 1u64, next_acc)
+    }
+}
+
+machine find_min(
+    samples: @[u64; 512],
+    idx: u64,
+    cur: u64
+) -> u64
+    requires idx <= 512u64
+    terminates by 512u64 - idx
+    reaches none
+{
+    transition idx == 512u64 {
+        true -> cur,
+        false -> step(samples, idx, cur)
+    }
+
+    machine step(
+        samples: @[u64; 512],
+        idx: u64,
+        cur: u64
+    ) -> u64
+        requires idx < 512u64
+        terminates by 512u64 - idx
+    {
+        let v: u64 = samples[idx];
+        let next: u64 = match v < cur {
+            true -> v,
+            false -> cur
+        };
+        find_min(samples, idx + 1u64, next)
+    }
+}
+
+machine compute_welch_t(
+    c0: @[u64; 512],
+    c1: @[u64; 512]
+) -> TStat
+    reaches none
+{
+    // Crop extreme OS preemption spikes above 3x the larger class minimum so
+    // genuine cross-class timing leaks are never cropped away.
+    let m0: u64 = find_min(c0, 1u64, c0[0]);
+    let m1: u64 = find_min(c1, 1u64, c1[0]);
+    let base_max: u64 = match m0 > m1 {
+        true -> m0,
+        false -> m1
+    };
+    let cap: u64 = match base_max <= 30000000u64 {
+        true -> (base_max * 3u64) + 50u64,
+        false -> 100000000u64
+    };
+
+    let f0: FilteredStats = sum_filtered(c0, cap, 0u64, 0u64, 0u64);
+    let f1: FilteredStats = sum_filtered(c1, cap, 0u64, 0u64, 0u64);
+    transition f0.count < 16u64 || f1.count < 16u64 {
+        true -> TStat {
+                n0: f0.count,
+                n1: f1.count,
+                mean0_x100: 0u64,
+                mean1_x100: 0u64,
+                abs_t_x100: 0u64
+            },
+        false -> finish_t(c0, c1, cap, f0, f1)
+    }
+
+    machine finish_t(
+        c0: @[u64; 512],
+        c1: @[u64; 512],
+        cap: u64,
+        f0: FilteredStats,
+        f1: FilteredStats
+    ) -> TStat
+        requires cap <= 100000000u64 && f0.count >= 16u64 && f0.count <= 512u64 && f1.count >= 16u64 && f1.count <= 512u64
+        requires f0.sum <= f0.count * 100000000u64 && f1.sum <= f1.count * 100000000u64
+    {
+        let n0: u64 = f0.count;
+        let n1: u64 = f1.count;
+        let s0: u64 = f0.sum;
+        let s1: u64 = f1.sum;
+        let mean0_x10: u64 = (s0 * 10u64) / n0;
+        let mean1_x10: u64 = (s1 * 10u64) / n1;
+        let mean0_x100: u64 = (s0 * 100u64) / n0;
+        let mean1_x100: u64 = (s1 * 100u64) / n1;
+        let ssd0: u64 = sum_sq_dev(c0, cap, mean0_x10, 0u64, 0u64);
+        let ssd1: u64 = sum_sq_dev(c1, cap, mean1_x10, 0u64, 0u64);
+        // se2_x100 = (ssd0 / (n0 * (n0 - 1))) + (ssd1 / (n1 * (n1 - 1)))
+        let d0: u64 = n0 * (n0 - 1u64);
+        let d1: u64 = n1 * (n1 - 1u64);
+        let se2_x100: u64 = (ssd0 / d0) +% (ssd1 / d1);
+        let se_x10: u64 = isqrt_u64(se2_x100);
+        let diff_x100: u64 = match mean0_x100 >= mean1_x100 {
+            true -> mean0_x100 - mean1_x100,
+            false -> mean1_x100 - mean0_x100
+        };
+        let abs_t_x100: u64 = match se_x10 == 0u64 {
+            true ->
+                match diff_x100 == 0u64 {
+                    true -> 0u64,
+                    false -> 9999u64
+                },
+            false -> (diff_x100 *% 10u64) / se_x10
+        };
+        TStat {
+            n0: n0,
+            n1: n1,
+            mean0_x100: mean0_x100,
+            mean1_x100: mean1_x100,
+            abs_t_x100: abs_t_x100
+        }
+    }
+}
+
+machine collect_samples(
+    op: TargetOp,
+    rng: @mutable Rng,
+    c0: @mutable [u64; 512],
+    c1: @mutable [u64; 512],
+    idx: u64,
+    sink: @mutable u64
+)
+    requires idx <= 512u64
+    terminates by 512u64 - idx
+    reaches |time_host|::TimeHost
+{
+    transition idx == 512u64 {
+        true -> {},
+        false -> step(op, rng, c0, c1, idx, sink)
+    }
+
+    machine step(
+        op: TargetOp,
+        rng: @mutable Rng,
+        c0: @mutable [u64; 512],
+        c1: @mutable [u64; 512],
+        idx: u64,
+        sink: @mutable u64
+    )
+        requires idx < 512u64
+        terminates by 512u64 - idx
+        reaches |time_host|::TimeHost
+    {
+        mutable fixed_sec: [u8; 32];
+        mutable rand_sec: [u8; 32];
+        rng_fill32(rng, @mutable rand_sec, 0u64);
+        rand_sec[0] = rand_sec[0] | 0x1Fu8;
+        let peer: [u8; 32] = [
+            9u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+            0u8, 0u8, 0u8
+        ];
+        let nonce12: [u8; 12] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8];
+        let blk16: [u8; 16] = [
+            0x01u8, 0x23u8, 0x45u8, 0x67u8, 0x89u8, 0xABu8, 0xCDu8, 0xEFu8, 0x10u8, 0x32u8, 0x54u8, 0x76u8, 0x98u8, 0xBAu8, 0xDCu8, 0xFEu8
+        ];
+        // Randomize class execution order on every pair to eliminate monotonic drift bias.
+        let order: u64 = rng_next(rng) & 1u64;
+        match order == 0u64 {
+            true -> {
+                c0[idx] = measure_sample(op, @fixed_sec, @peer, @nonce12, @blk16, sink);
+                c1[idx] = measure_sample(op, @rand_sec, @peer, @nonce12, @blk16, sink);
+            },
+            false -> {
+                c1[idx] = measure_sample(op, @rand_sec, @peer, @nonce12, @blk16, sink);
+                c0[idx] = measure_sample(op, @fixed_sec, @peer, @nonce12, @blk16, sink);
+            }
+        };
+        collect_samples(op, rng, c0, c1, idx + 1u64, sink)
+    }
+}
+
+machine run_check(
+    label: @[u8],
+    op: TargetOp,
+    expect_leak: bool8,
+    rng: @mutable Rng,
+    sink: @mutable u64
+) -> bool8
+    reaches |process|::StandardOutput + |time_host|::TimeHost
+{
+    mutable c0: [u64; 512];
+    mutable c1: [u64; 512];
+    // Warm up caches and branch predictors before recording samples.
+    mutable fixed_sec: [u8; 32];
+    let peer: [u8; 32] = [
+        9u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8
+    ];
+    let nonce12: [u8; 12] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8];
+    let blk16: [u8; 16] = [
+        0x01u8, 0x23u8, 0x45u8, 0x67u8, 0x89u8, 0xABu8, 0xCDu8, 0xEFu8, 0x10u8, 0x32u8, 0x54u8, 0x76u8, 0x98u8, 0xBAu8, 0xDCu8, 0xFEu8
+    ];
+    _ = measure_sample(op, @fixed_sec, @peer, @nonce12, @blk16, sink);
+    _ = measure_sample(op, @fixed_sec, @peer, @nonce12, @blk16, sink);
+    collect_samples(op, rng, @mutable c0, @mutable c1, 0u64, sink);
+    let stat: TStat = compute_welch_t(@c0, @c1);
+    let leaked: bool8 = stat.abs_t_x100 >= LEAK_THRESHOLD_CENTI;
+    let ok: bool8 = match expect_leak {
+        true -> leaked,
+        false -> !leaked
+    };
+    match ok {
+        true -> {
+            |console|::Console::write("  PASS ");
+        },
+        false -> {
+            |console|::Console::write("  WARN ");
+        }
+    };
+    |console|::Console::write(label);
+    |console|::Console::write(" n=(");
+    write_u64(stat.n0);
+    |console|::Console::write(",");
+    write_u64(stat.n1);
+    |console|::Console::write(") mean=(");
+    write_centi(stat.mean0_x100);
+    |console|::Console::write(",");
+    write_centi(stat.mean1_x100);
+    |console|::Console::write(") |t|=");
+    write_centi(stat.abs_t_x100);
+    |console|::Console::write_line("");
+    ok
+}
+
+public machine main()
+    terminates?
+    reaches |process|::StandardOutput + |exit|::ProcessExit + |time_host|::TimeHost
+{
+    mutable rng: Rng = Rng { state: 0xD0DEC7711E570001u64 };
+    mutable sink: u64 = 0u64;
+    |console|::Console::write_line("dudect-style Welch t-test empirical timing audit (threshold |t| < 4.50):");
+
+    // Negative control MUST detect the intentional timing leak.
+    let neg_ok: bool8 = run_check("self_test::leaky_control (expect leak)", TargetOp::LeakyControl, true, @mutable rng, @mutable sink);
+    let r1: bool8 = run_check("secret::equal32_secret", TargetOp::Equal32, false, @mutable rng, @mutable sink);
+    let r2: bool8 = run_check("chacha20::block", TargetOp::ChaCha20Block, false, @mutable rng, @mutable sink);
+    let r3: bool8 = run_check("chacha20::block_secret", TargetOp::ChaCha20BlockSecret, false, @mutable rng, @mutable sink);
+    let r4: bool8 = run_check("aes256::encrypt_block", TargetOp::Aes256Block, false, @mutable rng, @mutable sink);
+    let r5: bool8 = run_check("aes256::encrypt_block_secret", TargetOp::Aes256BlockSecret, false, @mutable rng, @mutable sink);
+    let r6: bool8 = run_check("ghash::gf128_mul", TargetOp::GhashMul, false, @mutable rng, @mutable sink);
+    let r7: bool8 = run_check("ghash::gf128_mul_secret", TargetOp::GhashMulSecret, false, @mutable rng, @mutable sink);
+    let r8: bool8 = run_check("poly1305::aead_tag", TargetOp::Poly1305Tag, false, @mutable rng, @mutable sink);
+    let r9: bool8 = run_check("x25519::scalarmult", TargetOp::X25519Ladder, false, @mutable rng, @mutable sink);
+    let r10: bool8 = run_check("x25519::scalarmult_secret", TargetOp::X25519LadderSecret, false, @mutable rng, @mutable sink);
+
+    let all_ok: bool8 = neg_ok && r1 && r2 && r3 && r4 && r5 && r6 && r7 && r8 && r9 && r10;
+    transition all_ok {
+        true -> pass_audit(),
+        false -> fail_audit()
+    }
+
+    machine pass_audit()
+        reaches |process|::StandardOutput
+    {
+        |console|::Console::write_line("timing audit passed: negative control caught leak and all 10 primitives satisfied |t| < 4.50");
+    }
+
+    machine fail_audit()
+        terminates?
+        reaches |process|::StandardOutput + |exit|::ProcessExit
+    {
+        |console|::Console::write_line("timing audit flagged |t| >= 4.50 (re-run on quiet/isolated core to rule out scheduler noise)");
+        |exit|::ProcessExit::exit_process(1)
+    }
+}

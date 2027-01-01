@@ -1,6 +1,6 @@
 OMEGA ?= omega
-SOURCES := build.omg openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg native/hash/sha2/*.omg entropy/*.omg examples/*/*.omg tests/*/*.omg benchmarks/*.omg benchmarks/compare/*.omg tools/constant_time/*.omg
-SUITES := digests authentication aead unavailable native native_aead curve25519 pq hpke secret entropy long reference differential
+SOURCES := build.omg openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg native/hash/sha2/*.omg entropy/*.omg examples/*/*.omg tests/*/*.omg benchmarks/*.omg benchmarks/compare/*.omg tools/constant_time/*.omg tools/timing_check/*.omg
+SUITES := digests authentication aead unavailable native native_aead curve25519 pq hpke secret entropy fuzz long reference differential
 EXAMPLES := native_mac hosted_records
 
 .PHONY: verify format-check verify-native verify-openssl verify-differential verify-faults interpreted $(SUITES)
@@ -91,7 +91,7 @@ interpreted: format-check
 	timeout 240 $(OMEGA) run tests/native_aead/build.omg </dev/null
 	timeout 120 $(OMEGA) run tests/secret/build.omg </dev/null
 
-verify-native: native native_aead curve25519 pq hpke secret entropy long reference interpreted
+verify-native: native native_aead curve25519 pq hpke secret entropy fuzz long reference interpreted
 	timeout 20 build/native/native_vectors </dev/null
 	timeout 20 build/native_aead/native_aead </dev/null
 	timeout 20 build/curve25519/curve25519 </dev/null
@@ -99,6 +99,7 @@ verify-native: native native_aead curve25519 pq hpke secret entropy long referen
 	timeout 20 build/hpke/hpke </dev/null
 	timeout 20 build/secret/secret_vectors </dev/null
 	timeout 20 build/entropy/entropy </dev/null
+	timeout 30 build/fuzz/fuzz </dev/null
 	timeout 20 build/reference/reference </dev/null
 	timeout 20 build/long/million </dev/null
 
@@ -135,6 +136,8 @@ build-arm64: format-check
 	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/secret tests/secret/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/entropy/build.omg </dev/null
 	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/entropy tests/entropy/build.omg </dev/null
+	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/fuzz/build.omg </dev/null
+	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/fuzz tests/fuzz/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/reference/build.omg </dev/null
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/arm64/reference tests/reference/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/long/build.omg </dev/null
@@ -186,13 +189,22 @@ verify-constant-time: build-constant-time verify-comparison native native_aead c
 	timeout 20 build/constant_time/constant_time </dev/null >build/constant-time-audit.txt
 	cat build/constant-time-audit.txt
 
-PURE_BINARIES := build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/pq/pq build/hpke/hpke build/secret/secret_vectors build/entropy/entropy build/reference/reference build/long/million build/examples/native_mac/native_mac build/faults/faults build/comparison/comparison build/constant_time/constant_time \
-                 build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/pq/pq build/arm64/hpke/hpke build/arm64/secret/secret_vectors build/arm64/entropy/entropy build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison build/arm64/constant_time/constant_time
+.PHONY: build-timing-check verify-timing-check
+build-timing-check: format-check
+	timeout 120 $(OMEGA) --check --verify tools/timing_check/build.omg </dev/null
+	timeout 120 $(OMEGA) build --every-validator --build-dir build/timing_check tools/timing_check/build.omg </dev/null
+	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/arm64/timing_check tools/timing_check/build.omg </dev/null
+
+verify-timing-check: build-timing-check
+	timeout 120 build/timing_check/timing_check </dev/null
+
+PURE_BINARIES := build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/pq/pq build/hpke/hpke build/secret/secret_vectors build/entropy/entropy build/fuzz/fuzz build/reference/reference build/long/million build/examples/native_mac/native_mac build/faults/faults build/comparison/comparison build/constant_time/constant_time build/timing_check/timing_check \
+                 build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/pq/pq build/arm64/hpke/hpke build/arm64/secret/secret_vectors build/arm64/entropy/entropy build/arm64/fuzz/fuzz build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison build/arm64/constant_time/constant_time build/arm64/timing_check/timing_check
 
 # Compile representative consumers again with all stage validators enabled.
 # Compare the resulting files to the ordinary binaries under test.
 .PHONY: qualify
-qualify: verify build-arm64 verify-comparison build-comparator verify-constant-time
+qualify: verify build-arm64 verify-comparison build-comparator verify-constant-time build-timing-check
 	LC_ALL=C readelf -d $(PURE_BINARIES) >build/native-linkage.txt
 	grep -Fxc 'There is no dynamic section in this file.' build/native-linkage.txt | grep -Fx '$(words $(PURE_BINARIES))'
 	LC_ALL=C readelf -lW $(PURE_BINARIES) >build/native-segments.txt
@@ -211,6 +223,8 @@ qualify: verify build-arm64 verify-comparison build-comparator verify-constant-t
 	cmp build/secret/secret_vectors build/validated/secret/secret_vectors
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/entropy tests/entropy/build.omg </dev/null
 	cmp build/entropy/entropy build/validated/entropy/entropy
+	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/fuzz tests/fuzz/build.omg </dev/null
+	cmp build/fuzz/fuzz build/validated/fuzz/fuzz
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/reference tests/reference/build.omg </dev/null
 	cmp build/reference/reference build/validated/reference/reference
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/validated/aead tests/aead/build.omg </dev/null
@@ -231,6 +245,8 @@ qualify: verify build-arm64 verify-comparison build-comparator verify-constant-t
 	cmp build/arm64/secret/secret_vectors build/validated/arm64_secret/secret_vectors
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/validated/arm64_entropy tests/entropy/build.omg </dev/null
 	cmp build/arm64/entropy/entropy build/validated/arm64_entropy/entropy
+	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/validated/arm64_fuzz tests/fuzz/build.omg </dev/null
+	cmp build/arm64/fuzz/fuzz build/validated/arm64_fuzz/fuzz
 	# Keep timed batches separate from parallel compilation and tests.
 	$(MAKE) benchmark
 	# Exercise the comparator on a real report. Its self-tests include
@@ -238,5 +254,5 @@ qualify: verify build-arm64 verify-comparison build-comparator verify-constant-t
 	paste -d'|' build/benchmarks/results.csv build/benchmarks/results.csv >build/compare/control.txt
 	timeout 10 build/compare/compare <build/compare/control.txt
 	sha256sum build/benchmarks/measure build/arm64/benchmarks/measure build/compare/compare build/arm64/compare/compare >build/benchmark-sha256.txt
-	sha256sum build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/pq/pq build/hpke/hpke build/secret/secret_vectors build/entropy/entropy build/reference/reference build/aead/records build/differential/differential build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/pq/pq build/arm64/hpke/hpke build/arm64/secret/secret_vectors build/arm64/entropy/entropy build/arm64/reference/reference build/arm64/long/million >build/consumer-sha256.txt
+	sha256sum build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/pq/pq build/hpke/hpke build/secret/secret_vectors build/entropy/entropy build/fuzz/fuzz build/reference/reference build/aead/records build/differential/differential build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/pq/pq build/arm64/hpke/hpke build/arm64/secret/secret_vectors build/arm64/entropy/entropy build/arm64/fuzz/fuzz build/arm64/reference/reference build/arm64/long/million >build/consumer-sha256.txt
 	cat build/consumer-sha256.txt
