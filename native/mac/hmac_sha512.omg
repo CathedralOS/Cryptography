@@ -2,6 +2,8 @@
 use hash/sha512.omg;
 use mac/comparison.omg;
 use mac/hmac_pads.omg as pads;
+use secret.omg as ct_secret;
+use {omega}/language/core/secret.omg;
 
 public const MAX_MESSAGE: u64 = 0xffffffffffffffffu64 - 128;
 public domain u64::MessageLength requires self <= MAX_MESSAGE;
@@ -33,6 +35,18 @@ public machine accept<'s>(
     reaches none
 {
     verify(@key.bytes[..], message, @tag.bytes)
+}
+
+// Opt-in secret tag acceptance returning a sealed `Secret<bool8>` (`reaches none`).
+public machine accept_secret<'s>(
+    key: @Key<'s>,
+    message: @[u8],
+    tag: @Tag
+) -> |secret|::Secret<bool8>
+    requires message.length in MessageLength
+    reaches none
+{
+    verify_secret(@key.bytes[..], message, @tag.bytes)
 }
 
 public machine authenticate(
@@ -81,4 +95,17 @@ public machine verify(
 {
     let expected: [u8; 64] = authenticate(key, message);
     |comparison|::equal64(@expected, tag)
+}
+
+// Opt-in secret tag verification returning a sealed `Secret<bool8>` (`reaches none`).
+public machine verify_secret(
+    key: @[u8],
+    message: @[u8],
+    tag: @[u8; 64]
+) -> |secret|::Secret<bool8>
+    requires message.length in MessageLength
+    reaches none
+{
+    let expected: [u8; 64] = authenticate(key, message);
+    |ct_secret|::equal64_secret(@expected, tag)
 }

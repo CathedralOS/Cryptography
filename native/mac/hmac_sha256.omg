@@ -2,6 +2,8 @@
 use hash/sha256.omg;
 use mac/comparison.omg;
 use mac/hmac_pads.omg as pads;
+use secret.omg as ct_secret;
+use {omega}/language/core/secret.omg;
 
 public const MAX_MESSAGE: u64 = |sha256|::MAX_BYTES - 64;
 
@@ -38,6 +40,18 @@ public machine accept<'s>(
     verify(@key.bytes[..], message, @tag.bytes)
 }
 
+// Opt-in secret tag acceptance returning a sealed `Secret<bool8>` (`reaches none`).
+public machine accept_secret<'s>(
+    key: @Key<'s>,
+    message: @[u8],
+    tag: @Tag
+) -> |secret|::Secret<bool8>
+    requires message.length in MessageLength
+    reaches none
+{
+    verify_secret(@key.bytes[..], message, @tag.bytes)
+}
+
 public machine authenticate(
     key: @[u8],
     message: @[u8]
@@ -60,6 +74,19 @@ public machine verify(
 {
     let expected: [u8; 32] = authenticate(key, message);
     |comparison|::equal32(@expected, tag)
+}
+
+// Opt-in secret tag verification returning a sealed `Secret<bool8>` (`reaches none`).
+public machine verify_secret(
+    key: @[u8],
+    message: @[u8],
+    tag: @[u8; 32]
+) -> |secret|::Secret<bool8>
+    requires key.length in |sha256|::InputLength && message.length in MessageLength
+    reaches none
+{
+    let expected: [u8; 32] = authenticate(key, message);
+    |ct_secret|::equal32_secret(@expected, tag)
 }
 
 // HKDF supplies T(i-1), info and the counter separately.
