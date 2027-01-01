@@ -1,0 +1,880 @@
+// Pure-Omega deterministic seeded property & adversarial fuzz suite.
+//
+// Exercises randomized inputs and single-bit / non-canonical adversarial
+// mutations across hashes, MACs, AEADs (out-of-place, in-place, and end-to-end
+// Secret<T> decryption), Curve25519 (X25519 + Ed25519), HPKE, ML-KEM-768, and
+// ML-DSA-65 using a deterministic SplitMix64 PRNG.
+use {crypto_native}/aead/aes256_gcm.omg as aes_gcm;
+use {crypto_native}/aead/chacha20_poly1305.omg as chacha_poly;
+use {crypto_native}/aead/xchacha20_poly1305.omg as xchacha_poly;
+use {crypto_native}/curve25519/ed25519.omg;
+use {crypto_native}/curve25519/x25519.omg;
+use {crypto_native}/hash/blake3.omg;
+use {crypto_native}/hash/sha256.omg;
+use {crypto_native}/hash/sha3.omg;
+use {crypto_native}/hash/sha512.omg;
+use {crypto_native}/mac/hmac_sha256.omg as hmac256;
+use {crypto_native}/mac/hmac_sha512.omg as hmac512;
+use {crypto_native}/mac/kmac256.omg as kmac;
+use {crypto_native}/pq/ml_dsa65.omg;
+use {crypto_native}/pq/ml_kem768.omg;
+use {crypto_native}/secret.omg as ct_secret;
+use {omega}/language/core/secret.omg;
+
+data Rng [copy] {
+    state: u64;
+}
+
+machine assert_true(
+    cond: bool8
+)
+    ensures cond
+    crashes? Trap
+    reaches none
+{
+    transition cond {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    }
+}
+
+machine rng_next(
+    rng: @mutable Rng
+) -> u64
+    reaches none
+{
+    rng.state = rng.state +% 0x9E3779B97F4A7C15u64;
+    let z0: u64 = rng.state;
+    let z1: u64 = (z0 ^ (z0 >> 30u64)) *% 0xBF58476D1CE4E5B9u64;
+    let z2: u64 = (z1 ^ (z1 >> 27u64)) *% 0x94D049BB133111EBu64;
+    z2 ^ (z2 >> 31u64)
+}
+
+machine rng_fill(
+    rng: @mutable Rng,
+    dst: @mutable [u8],
+    index: u64
+)
+    requires index <= dst.length
+    terminates by dst.length - index
+    reaches none
+{
+    transition index < dst.length {
+        false -> {},
+        true -> step(rng, dst, index)
+    }
+
+    machine step(
+        rng: @mutable Rng,
+        dst: @mutable [u8],
+        index: u64
+    )
+        requires index < dst.length
+        terminates by dst.length - index
+    {
+        dst[index] = (rng_next(rng) & 255u64) as u8;
+        rng_fill(rng, dst, index + 1u64)
+    }
+}
+
+machine slices_equal(
+    a: @[u8],
+    b: @[u8],
+    index: u64
+) -> bool8
+    requires a.length == b.length && index <= a.length
+    terminates by a.length - index
+    reaches none
+{
+    transition {
+        index == a.length -> true,
+        a[index] != b[index] -> false,
+        _ -> slices_equal(a, b, index + 1u64)
+    }
+}
+
+machine all_zero(
+    s: @[u8],
+    index: u64
+) -> bool8
+    requires index <= s.length
+    terminates by s.length - index
+    reaches none
+{
+    transition {
+        index == s.length -> true,
+        s[index] != 0u8 -> false,
+        _ -> all_zero(s, index + 1u64)
+    }
+}
+
+machine copy_slice(
+    src: @[u8],
+    dst: @mutable [u8],
+    index: u64
+)
+    requires src.length == dst.length && index <= src.length
+    terminates by src.length - index
+    reaches none
+{
+    transition index < src.length {
+        false -> {},
+        true -> step(src, dst, index)
+    }
+
+    machine step(
+        src: @[u8],
+        dst: @mutable [u8],
+        index: u64
+    )
+        requires src.length == dst.length && index < src.length
+        terminates by src.length - index
+    {
+        dst[index] = src[index];
+        copy_slice(src, dst, index + 1u64)
+    }
+}
+
+// ============================================================================
+// 1. Streaming vs one-shot hash & MAC property fuzzing
+// ============================================================================
+
+machine feed_sha256_random(
+    rng: @mutable Rng,
+    stream: @mutable |sha256|::Stream,
+    msg: @[u8],
+    offset: u64
+)
+    requires offset <= msg.length && stream.total == offset && msg.length <= 2048u64
+    terminates by msg.length - offset
+    reaches none
+{
+    transition offset == msg.length {
+        true -> {},
+        false -> step(rng, stream, msg, offset)
+    }
+
+    machine step(
+        rng: @mutable Rng,
+        stream: @mutable |sha256|::Stream,
+        msg: @[u8],
+        offset: u64
+    )
+        requires offset < msg.length && stream.total == offset && msg.length <= 2048u64
+        terminates by msg.length - offset
+    {
+        let rem: u64 = msg.length - offset;
+        let pick: u64 = (rng_next(rng) % 73u64) + 1u64;
+        let take: u64 = match pick < rem {
+            true -> pick,
+            false -> rem
+        };
+        let end_pos: u64 = offset + take;
+        |sha256|::update(stream, @msg[offset..end_pos]);
+        feed_sha256_random(rng, stream, msg, end_pos)
+    }
+}
+
+machine feed_sha512_random(
+    rng: @mutable Rng,
+    stream: @mutable |sha512|::Stream,
+    msg: @[u8],
+    offset: u64
+)
+    requires offset <= msg.length && stream.total == offset && msg.length <= 2048u64
+    terminates by msg.length - offset
+    reaches none
+{
+    transition offset == msg.length {
+        true -> {},
+        false -> step(rng, stream, msg, offset)
+    }
+
+    machine step(
+        rng: @mutable Rng,
+        stream: @mutable |sha512|::Stream,
+        msg: @[u8],
+        offset: u64
+    )
+        requires offset < msg.length && stream.total == offset && msg.length <= 2048u64
+        terminates by msg.length - offset
+    {
+        let rem: u64 = msg.length - offset;
+        let pick: u64 = (rng_next(rng) % 141u64) + 1u64;
+        let take: u64 = match pick < rem {
+            true -> pick,
+            false -> rem
+        };
+        let end_pos: u64 = offset + take;
+        |sha512|::update(stream, @msg[offset..end_pos]);
+        feed_sha512_random(rng, stream, msg, end_pos)
+    }
+}
+
+machine feed_sha3_random(
+    rng: @mutable Rng,
+    stream: @mutable |sha3|::Stream,
+    msg: @[u8],
+    offset: u64
+)
+    requires offset <= msg.length && msg.length <= 2048u64
+    terminates by msg.length - offset
+    reaches none
+{
+    transition offset == msg.length {
+        true -> {},
+        false -> step(rng, stream, msg, offset)
+    }
+
+    machine step(
+        rng: @mutable Rng,
+        stream: @mutable |sha3|::Stream,
+        msg: @[u8],
+        offset: u64
+    )
+        requires offset < msg.length && msg.length <= 2048u64
+        terminates by msg.length - offset
+    {
+        let rem: u64 = msg.length - offset;
+        let pick: u64 = (rng_next(rng) % 149u64) + 1u64;
+        let take: u64 = match pick < rem {
+            true -> pick,
+            false -> rem
+        };
+        let end_pos: u64 = offset + take;
+        |sha3|::update(stream, @msg[offset..end_pos]);
+        feed_sha3_random(rng, stream, msg, end_pos)
+    }
+}
+
+machine feed_blake3_random(
+    rng: @mutable Rng,
+    stream: @mutable |blake3|::Stream,
+    msg: @[u8],
+    offset: u64
+)
+    requires offset <= msg.length && stream.total == offset && msg.length <= 2048u64
+    terminates by msg.length - offset
+    reaches none
+{
+    transition offset == msg.length {
+        true -> {},
+        false -> step(rng, stream, msg, offset)
+    }
+
+    machine step(
+        rng: @mutable Rng,
+        stream: @mutable |blake3|::Stream,
+        msg: @[u8],
+        offset: u64
+    )
+        requires offset < msg.length && stream.total == offset && msg.length <= 2048u64
+        terminates by msg.length - offset
+    {
+        let rem: u64 = msg.length - offset;
+        let pick: u64 = (rng_next(rng) % 199u64) + 1u64;
+        let take: u64 = match pick < rem {
+            true -> pick,
+            false -> rem
+        };
+        let end_pos: u64 = offset + take;
+        |blake3|::update(stream, @msg[offset..end_pos]);
+        feed_blake3_random(rng, stream, msg, end_pos)
+    }
+}
+
+machine fuzz_hashes_and_macs(
+    rng: @mutable Rng,
+    trial: u64,
+    limit: u64
+)
+    requires trial <= limit
+    terminates by limit - trial
+    crashes? Trap
+    reaches none
+{
+    transition trial == limit {
+        true -> {},
+        false -> step(rng, trial, limit)
+    }
+
+    machine step(
+        rng: @mutable Rng,
+        trial: u64,
+        limit: u64
+    )
+        requires trial < limit
+        terminates by limit - trial
+        crashes? Trap
+    {
+        mutable buf: [u8; 1300];
+        let msg_len: u64 = rng_next(rng) % 1300u64;
+        rng_fill(rng, @mutable buf[0u64..msg_len], 0u64);
+        let msg: @[u8] = @buf[0u64..msg_len];
+
+        // SHA-256 streaming == one-shot
+        let d256_one: |sha256|::Digest = |sha256|::hash(msg);
+        mutable s256: |sha256|::Stream = |sha256|::start();
+        feed_sha256_random(rng, @mutable s256, msg, 0u64);
+        let d256_str: |sha256|::Digest = |sha256|::finish(move s256);
+        assert_true(slices_equal(@d256_one.bytes[..], @d256_str.bytes[..], 0u64));
+
+        // SHA-512 streaming == one-shot
+        let d512_one: |sha512|::Digest = |sha512|::hash(|sha512|::Variant::Sha512, msg);
+        mutable s512: |sha512|::Stream = |sha512|::start(|sha512|::Variant::Sha512);
+        feed_sha512_random(rng, @mutable s512, msg, 0u64);
+        let d512_str: |sha512|::Digest = |sha512|::finish(move s512);
+        assert_true(slices_equal(@d512_one.bytes[..64], @d512_str.bytes[..64], 0u64));
+
+        // SHA3-256 streaming == one-shot
+        let d3_one: |sha3|::Digest = |sha3|::hash(|sha3|::Variant::Sha3_256, msg);
+        mutable s3: |sha3|::Stream = |sha3|::start(|sha3|::Variant::Sha3_256);
+        feed_sha3_random(rng, @mutable s3, msg, 0u64);
+        let d3_str: |sha3|::Digest = |sha3|::finish(move s3);
+        assert_true(slices_equal(@d3_one.bytes[..32], @d3_str.bytes[..32], 0u64));
+
+        // BLAKE3 streaming == one-shot (spans multi-chunk CV tree when msg_len > 1024)
+        let db3_one: |blake3|::Digest = |blake3|::hash(msg);
+        mutable sb3: |blake3|::Stream = |blake3|::start();
+        feed_blake3_random(rng, @mutable sb3, msg, 0u64);
+        let db3_str: |blake3|::Digest = |blake3|::finish(move sb3);
+        assert_true(slices_equal(@db3_one.bytes[..], @db3_str.bytes[..], 0u64));
+
+        // HMAC-SHA256 / HMAC-SHA512 / KMAC256 verify + 1-bit tamper rejection
+        mutable k32: [u8; 32];
+        mutable k64: [u8; 64];
+        rng_fill(rng, @mutable k32[..], 0u64);
+        rng_fill(rng, @mutable k64[..], 0u64);
+        let hk256: |hmac256|::Key<'_> = |hmac256|::Key { bytes: @k32 };
+        let t256: |hmac256|::Tag = |hmac256|::sign(@hk256, msg);
+        assert_true(|hmac256|::accept(@hk256, msg, @t256));
+        mutable bad256: |hmac256|::Tag = t256;
+        let flip256_idx: u64 = rng_next(rng) % 32u64;
+        let flip256_bit: u8 = (1u64 << (rng_next(rng) % 8u64)) as u8;
+        bad256.bytes[flip256_idx] = bad256.bytes[flip256_idx] ^ flip256_bit;
+        assert_true(!|hmac256|::accept(@hk256, msg, @bad256));
+
+        let hk512: |hmac512|::Key<'_> = |hmac512|::Key { bytes: @k64 };
+        let t512: |hmac512|::Tag = |hmac512|::sign(@hk512, msg);
+        assert_true(|hmac512|::accept(@hk512, msg, @t512));
+        mutable bad512: |hmac512|::Tag = t512;
+        let flip512_idx: u64 = rng_next(rng) % 64u64;
+        bad512.bytes[flip512_idx] = bad512.bytes[flip512_idx] ^ flip256_bit;
+        assert_true(!|hmac512|::accept(@hk512, msg, @bad512));
+
+        let kk: |kmac|::Key<'_> = |kmac|::Key { bytes: @k32 };
+        let tk: |kmac|::Tag = |kmac|::sign(@kk, msg, "fuzz-kmac");
+        assert_true(|kmac|::accept(@kk, msg, "fuzz-kmac", @tk));
+        mutable badk: |kmac|::Tag = tk;
+        badk.bytes[flip256_idx] = badk.bytes[flip256_idx] ^ flip256_bit;
+        assert_true(!|kmac|::accept(@kk, msg, "fuzz-kmac", @badk));
+
+        fuzz_hashes_and_macs(rng, trial + 1u64, limit)
+    }
+}
+
+// ============================================================================
+// 2. AEAD roundtrip, in-place, secret-core, and single-bit tamper fuzzing
+// ============================================================================
+
+machine fuzz_aead_trials(
+    rng: @mutable Rng,
+    trial: u64,
+    limit: u64
+)
+    requires trial <= limit
+    terminates by limit - trial
+    crashes? Trap
+    reaches |secret|::Declassification
+{
+    transition trial == limit {
+        true -> {},
+        false -> step(rng, trial, limit)
+    }
+
+    machine step(
+        rng: @mutable Rng,
+        trial: u64,
+        limit: u64
+    )
+        requires trial < limit
+        terminates by limit - trial
+        crashes? Trap
+        reaches |secret|::Declassification
+    {
+        mutable key: [u8; 32];
+        mutable nonce12: [u8; 12];
+        mutable nonce24: [u8; 24];
+        mutable aad_buf: [u8; 96];
+        mutable pt_buf: [u8; 260];
+        rng_fill(rng, @mutable key[..], 0u64);
+        rng_fill(rng, @mutable nonce12[..], 0u64);
+        rng_fill(rng, @mutable nonce24[..], 0u64);
+        let aad_len: u64 = rng_next(rng) % 97u64;
+        let pt_len: u64 = rng_next(rng) % 261u64;
+        rng_fill(rng, @mutable aad_buf[0u64..aad_len], 0u64);
+        rng_fill(rng, @mutable pt_buf[0u64..pt_len], 0u64);
+        let aad: @[u8] = @aad_buf[0u64..aad_len];
+        let pt: @[u8] = @pt_buf[0u64..pt_len];
+        let flip_bit: u8 = (1u64 << (rng_next(rng) % 8u64)) as u8;
+        let tag_pos: u64 = rng_next(rng) % 16u64;
+        let nonce12_pos: u64 = rng_next(rng) % 12u64;
+        let nonce24_pos: u64 = rng_next(rng) % 24u64;
+
+        // --- ChaCha20-Poly1305 ---
+        let ck: |chacha_poly|::Key<'_> = |chacha_poly|::Key { bytes: @key };
+        let cn: |chacha_poly|::Nonce = |chacha_poly|::Nonce { bytes: nonce12 };
+        mutable ct_buf: [u8; 260];
+        mutable out_buf: [u8; 260];
+        mutable ip_buf: [u8; 260];
+        mutable sec_buf: [|secret|::Secret<u8>; 260];
+        mutable ctag: |chacha_poly|::Tag = |chacha_poly|::Tag { .. };
+        mutable ctag_ip: |chacha_poly|::Tag = |chacha_poly|::Tag { .. };
+        assert_true(|chacha_poly|::seal(@ck, @cn, aad, pt, @mutable ct_buf[0u64..pt_len], @mutable ctag) in |chacha_poly|::Status::Success);
+        assert_true(|chacha_poly|::open(@ck, @cn, aad, @ct_buf[0u64..pt_len], @ctag, @mutable out_buf[0u64..pt_len]) in |chacha_poly|::Status::Success);
+        assert_true(slices_equal(@out_buf[0u64..pt_len], pt, 0u64));
+
+        // In-place equivalence + roundtrip
+        copy_slice(pt, @mutable ip_buf[0u64..pt_len], 0u64);
+        assert_true(|chacha_poly|::seal_in_place(@ck, @cn, aad, @mutable ip_buf[0u64..pt_len], @mutable ctag_ip) in |chacha_poly|::Status::Success);
+        assert_true(slices_equal(@ip_buf[0u64..pt_len], @ct_buf[0u64..pt_len], 0u64));
+        assert_true(slices_equal(@ctag_ip.bytes[..], @ctag.bytes[..], 0u64));
+        assert_true(|chacha_poly|::open_in_place(@ck, @cn, aad, @mutable ip_buf[0u64..pt_len], @ctag_ip) in |chacha_poly|::Status::Success);
+        assert_true(slices_equal(@ip_buf[0u64..pt_len], pt, 0u64));
+
+        // Secret-core decryption + tampered tag zeroing
+        let cc_sec_ok: |secret|::Secret<bool8> = |chacha_poly|::open_secret(@ck, @cn, aad, @ct_buf[0u64..pt_len], @ctag, @mutable sec_buf[0u64..pt_len]);
+        assert_true(|secret|::declassify(cc_sec_ok));
+        let pt_sec: @[|secret|::Secret<u8>] = pt as @[|secret|::Secret<u8>];
+        assert_true(|secret|::declassify(|ct_secret|::equal_bytes::<|secret|::Secrecy::Secret>(@sec_buf[0u64..pt_len], pt_sec)));
+        mutable ctag_bad: |chacha_poly|::Tag = ctag;
+        ctag_bad.bytes[tag_pos] = ctag_bad.bytes[tag_pos] ^ flip_bit;
+        assert_true(|chacha_poly|::open(@ck, @cn, aad, @ct_buf[0u64..pt_len], @ctag_bad, @mutable out_buf[0u64..pt_len]) in |chacha_poly|::Status::Rejected);
+        assert_true(all_zero(@out_buf[0u64..pt_len], 0u64));
+        assert_true(!|secret|::declassify(|chacha_poly|::open_secret(@ck, @cn, aad, @ct_buf[0u64..pt_len], @ctag_bad, @mutable sec_buf[0u64..pt_len])));
+        assert_true(|secret|::declassify(|ct_secret|::is_all_zero::<|secret|::Secrecy::Secret>(@sec_buf[0u64..pt_len])));
+
+        // Tampered nonce fails and zeroes in-place buffer
+        mutable cn_bad: |chacha_poly|::Nonce = cn;
+        cn_bad.bytes[nonce12_pos] = cn_bad.bytes[nonce12_pos] ^ flip_bit;
+        copy_slice(@ct_buf[0u64..pt_len], @mutable ip_buf[0u64..pt_len], 0u64);
+        assert_true(|chacha_poly|::open_in_place(@ck, @cn_bad, aad, @mutable ip_buf[0u64..pt_len], @ctag) in |chacha_poly|::Status::Rejected);
+        assert_true(all_zero(@ip_buf[0u64..pt_len], 0u64));
+
+        // --- AES-256-GCM ---
+        let ak: |aes_gcm|::Key<'_> = |aes_gcm|::Key { bytes: @key };
+        let an: |aes_gcm|::Nonce = |aes_gcm|::Nonce { bytes: nonce12 };
+        mutable atag: |aes_gcm|::Tag = |aes_gcm|::Tag { .. };
+        mutable atag_ip: |aes_gcm|::Tag = |aes_gcm|::Tag { .. };
+        assert_true(|aes_gcm|::seal(@ak, @an, aad, pt, @mutable ct_buf[0u64..pt_len], @mutable atag) in |aes_gcm|::Status::Success);
+        assert_true(|aes_gcm|::open(@ak, @an, aad, @ct_buf[0u64..pt_len], @atag, @mutable out_buf[0u64..pt_len]) in |aes_gcm|::Status::Success);
+        assert_true(slices_equal(@out_buf[0u64..pt_len], pt, 0u64));
+
+        copy_slice(pt, @mutable ip_buf[0u64..pt_len], 0u64);
+        assert_true(|aes_gcm|::seal_in_place(@ak, @an, aad, @mutable ip_buf[0u64..pt_len], @mutable atag_ip) in |aes_gcm|::Status::Success);
+        assert_true(slices_equal(@ip_buf[0u64..pt_len], @ct_buf[0u64..pt_len], 0u64));
+        assert_true(slices_equal(@atag_ip.bytes[..], @atag.bytes[..], 0u64));
+        assert_true(|aes_gcm|::open_in_place(@ak, @an, aad, @mutable ip_buf[0u64..pt_len], @atag_ip) in |aes_gcm|::Status::Success);
+        assert_true(slices_equal(@ip_buf[0u64..pt_len], pt, 0u64));
+
+        let ag_sec_ok: |secret|::Secret<bool8> = |aes_gcm|::open_secret(@ak, @an, aad, @ct_buf[0u64..pt_len], @atag, @mutable sec_buf[0u64..pt_len]);
+        assert_true(|secret|::declassify(ag_sec_ok));
+        assert_true(|secret|::declassify(|ct_secret|::equal_bytes::<|secret|::Secrecy::Secret>(@sec_buf[0u64..pt_len], pt_sec)));
+        mutable atag_bad: |aes_gcm|::Tag = atag;
+        atag_bad.bytes[tag_pos] = atag_bad.bytes[tag_pos] ^ flip_bit;
+        assert_true(|aes_gcm|::open(@ak, @an, aad, @ct_buf[0u64..pt_len], @atag_bad, @mutable out_buf[0u64..pt_len]) in |aes_gcm|::Status::Rejected);
+        assert_true(all_zero(@out_buf[0u64..pt_len], 0u64));
+        assert_true(!|secret|::declassify(|aes_gcm|::open_secret(@ak, @an, aad, @ct_buf[0u64..pt_len], @atag_bad, @mutable sec_buf[0u64..pt_len])));
+        assert_true(|secret|::declassify(|ct_secret|::is_all_zero::<|secret|::Secrecy::Secret>(@sec_buf[0u64..pt_len])));
+
+        // --- XChaCha20-Poly1305 ---
+        let xk: |xchacha_poly|::Key<'_> = |xchacha_poly|::Key { bytes: @key };
+        let xn: |xchacha_poly|::Nonce = |xchacha_poly|::Nonce { bytes: nonce24 };
+        mutable xtag: |xchacha_poly|::Tag = |xchacha_poly|::Tag { .. };
+        mutable xtag_ip: |xchacha_poly|::Tag = |xchacha_poly|::Tag { .. };
+        assert_true(|xchacha_poly|::seal(@xk, @xn, aad, pt, @mutable ct_buf[0u64..pt_len], @mutable xtag) in |xchacha_poly|::Status::Success);
+        assert_true(|xchacha_poly|::open(@xk, @xn, aad, @ct_buf[0u64..pt_len], @xtag, @mutable out_buf[0u64..pt_len]) in |xchacha_poly|::Status::Success);
+        assert_true(slices_equal(@out_buf[0u64..pt_len], pt, 0u64));
+
+        copy_slice(pt, @mutable ip_buf[0u64..pt_len], 0u64);
+        assert_true(|xchacha_poly|::seal_in_place(@xk, @xn, aad, @mutable ip_buf[0u64..pt_len], @mutable xtag_ip) in |xchacha_poly|::Status::Success);
+        assert_true(slices_equal(@ip_buf[0u64..pt_len], @ct_buf[0u64..pt_len], 0u64));
+        assert_true(slices_equal(@xtag_ip.bytes[..], @xtag.bytes[..], 0u64));
+        assert_true(|xchacha_poly|::open_in_place(@xk, @xn, aad, @mutable ip_buf[0u64..pt_len], @xtag_ip) in |xchacha_poly|::Status::Success);
+        assert_true(slices_equal(@ip_buf[0u64..pt_len], pt, 0u64));
+
+        let xc_sec_ok: |secret|::Secret<bool8> = |xchacha_poly|::open_secret(@xk, @xn, aad, @ct_buf[0u64..pt_len], @xtag, @mutable sec_buf[0u64..pt_len]);
+        assert_true(|secret|::declassify(xc_sec_ok));
+        assert_true(|secret|::declassify(|ct_secret|::equal_bytes::<|secret|::Secrecy::Secret>(@sec_buf[0u64..pt_len], pt_sec)));
+        mutable xn_bad: |xchacha_poly|::Nonce = xn;
+        xn_bad.bytes[nonce24_pos] = xn_bad.bytes[nonce24_pos] ^ flip_bit;
+        copy_slice(@ct_buf[0u64..pt_len], @mutable ip_buf[0u64..pt_len], 0u64);
+        assert_true(|xchacha_poly|::open_in_place(@xk, @xn_bad, aad, @mutable ip_buf[0u64..pt_len], @xtag) in |xchacha_poly|::Status::Rejected);
+        assert_true(all_zero(@ip_buf[0u64..pt_len], 0u64));
+
+        // Single-bit ciphertext mutation when pt_len > 0
+        check_ct_bitflip(rng, @xk, @xn, aad, @ct_buf[0u64..pt_len], @xtag, pt_len);
+
+        fuzz_aead_trials(rng, trial + 1u64, limit)
+    }
+}
+
+machine check_ct_bitflip<'k>(
+    rng: @mutable Rng,
+    xk: @|xchacha_poly|::Key<'k>,
+    xn: @|xchacha_poly|::Nonce,
+    aad: @[u8],
+    ct: @[u8],
+    tag: @|xchacha_poly|::Tag,
+    pt_len: u64
+)
+    requires pt_len == ct.length && pt_len <= 260u64
+    crashes? Trap
+    reaches none
+{
+    transition pt_len == 0u64 {
+        true -> {},
+        false -> do_flip(rng, xk, xn, aad, ct, tag, pt_len)
+    }
+
+    machine do_flip<'a>(
+        rng: @mutable Rng,
+        xk: @|xchacha_poly|::Key<'a>,
+        xn: @|xchacha_poly|::Nonce,
+        aad: @[u8],
+        ct: @[u8],
+        tag: @|xchacha_poly|::Tag,
+        pt_len: u64
+    )
+        requires pt_len == ct.length && pt_len > 0u64 && pt_len <= 260u64
+        crashes? Trap
+    {
+        mutable mut_ct: [u8; 260];
+        copy_slice(ct, @mutable mut_ct[0u64..pt_len], 0u64);
+        let pos: u64 = rng_next(rng) % pt_len;
+        mut_ct[pos] = mut_ct[pos] ^ ((1u64 << (rng_next(rng) % 8u64)) as u8);
+        assert_true(|xchacha_poly|::open_in_place(xk, xn, aad, @mutable mut_ct[0u64..pt_len], tag) in |xchacha_poly|::Status::Rejected);
+        assert_true(all_zero(@mut_ct[0u64..pt_len], 0u64));
+    }
+}
+
+// ============================================================================
+// 3. Curve25519 (X25519 & Ed25519) property + malformed/non-canonical fuzzing
+// ============================================================================
+
+machine check_x25519_low_order_points(
+    sk_bytes: @[u8; 32]
+)
+    crashes? Trap
+    reaches none
+{
+    mutable low0: [u8; 32];
+    let low1: [u8; 32] = [
+        1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8
+    ];
+    // Order-8 low-order point: 325606250916557431795983626356110631294008115727848805560023387167927233504
+    let low2: [u8; 32] = [
+        0xe0u8, 0xebu8, 0x7au8, 0x7cu8, 0x3bu8, 0x41u8, 0xb8u8, 0xaeu8, 0x16u8, 0x56u8, 0xe3u8, 0xfau8, 0xf1u8, 0x9fu8, 0xc4u8, 0x6au8, 0xdau8, 0x09u8, 0x8du8,
+        0xebu8, 0x9cu8, 0x32u8, 0xb1u8, 0xfdu8, 0x86u8, 0x62u8, 0x05u8, 0x16u8, 0x5fu8, 0x49u8, 0xb8u8, 0x00u8
+    ];
+    // Order-8 low-order point: 39382357235489614581723060781553021112529911719440698176882885853963445705823
+    let low3: [u8; 32] = [
+        0x5fu8, 0x9cu8, 0x95u8, 0xbcu8, 0xa3u8, 0x50u8, 0x8cu8, 0x24u8, 0xb1u8, 0xd0u8, 0xb1u8, 0x55u8, 0x9cu8, 0x83u8, 0xefu8, 0x5bu8, 0x04u8, 0x44u8, 0x5cu8,
+        0xc4u8, 0x58u8, 0x1cu8, 0x8eu8, 0x86u8, 0xd8u8, 0x22u8, 0x4eu8, 0xddu8, 0xd0u8, 0x9fu8, 0x11u8, 0x57u8
+    ];
+    // p - 1 = 2^255 - 20
+    let low4: [u8; 32] = [
+        0xecu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8,
+        0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x7fu8
+    ];
+    // p = 2^255 - 19 (non-canonical encoding of 0)
+    let low5: [u8; 32] = [
+        0xedu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8,
+        0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x7fu8
+    ];
+    // p + 1 = 2^255 - 18 (non-canonical encoding of 1)
+    let low6: [u8; 32] = [
+        0xeeu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8,
+        0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8
+    ];
+
+    mutable ss: |x25519|::SharedSecret = |x25519|::SharedSecret { .. };
+    assert_true(|x25519|::diffie_hellman(sk_bytes, @low0, @mutable ss) in |x25519|::Status::LowOrderPoint);
+    assert_true(all_zero(@ss.bytes[..], 0u64));
+    assert_true(|x25519|::diffie_hellman(sk_bytes, @low1, @mutable ss) in |x25519|::Status::LowOrderPoint);
+    assert_true(all_zero(@ss.bytes[..], 0u64));
+    assert_true(|x25519|::diffie_hellman(sk_bytes, @low2, @mutable ss) in |x25519|::Status::LowOrderPoint);
+    assert_true(all_zero(@ss.bytes[..], 0u64));
+    assert_true(|x25519|::diffie_hellman(sk_bytes, @low3, @mutable ss) in |x25519|::Status::LowOrderPoint);
+    assert_true(all_zero(@ss.bytes[..], 0u64));
+    assert_true(|x25519|::diffie_hellman(sk_bytes, @low4, @mutable ss) in |x25519|::Status::LowOrderPoint);
+    assert_true(all_zero(@ss.bytes[..], 0u64));
+    assert_true(|x25519|::diffie_hellman(sk_bytes, @low5, @mutable ss) in |x25519|::Status::LowOrderPoint);
+    assert_true(all_zero(@ss.bytes[..], 0u64));
+    assert_true(|x25519|::diffie_hellman(sk_bytes, @low6, @mutable ss) in |x25519|::Status::LowOrderPoint);
+    assert_true(all_zero(@ss.bytes[..], 0u64));
+}
+
+machine fuzz_x25519(
+    rng: @mutable Rng,
+    trial: u64,
+    limit: u64
+)
+    requires trial <= limit
+    terminates by limit - trial
+    crashes? Trap
+    reaches |secret|::Declassification
+{
+    transition trial == limit {
+        true -> {},
+        false -> step(rng, trial, limit)
+    }
+
+    machine step(
+        rng: @mutable Rng,
+        trial: u64,
+        limit: u64
+    )
+        requires trial < limit
+        terminates by limit - trial
+        crashes? Trap
+        reaches |secret|::Declassification
+    {
+        mutable sk_a: [u8; 32];
+        mutable sk_b: [u8; 32];
+        rng_fill(rng, @mutable sk_a[..], 0u64);
+        rng_fill(rng, @mutable sk_b[..], 0u64);
+        let pk_a: [u8; 32] = |x25519|::scalarmult_base(@sk_a);
+        let pk_b: [u8; 32] = |x25519|::scalarmult_base(@sk_b);
+
+        // Commutativity: DH(sk_a, pk_b) == DH(sk_b, pk_a)
+        mutable ss_ab: |x25519|::SharedSecret = |x25519|::SharedSecret { .. };
+        mutable ss_ba: |x25519|::SharedSecret = |x25519|::SharedSecret { .. };
+        assert_true(|x25519|::diffie_hellman(@sk_a, @pk_b, @mutable ss_ab) in |x25519|::Status::Success);
+        assert_true(|x25519|::diffie_hellman(@sk_b, @pk_a, @mutable ss_ba) in |x25519|::Status::Success);
+        assert_true(slices_equal(@ss_ab.bytes[..], @ss_ba.bytes[..], 0u64));
+
+        // Bit-255 invariance (RFC 7748 §5 ignores high bit of u-coordinate)
+        mutable pk_b_hibits: [u8; 32] = pk_b;
+        pk_b_hibits[31] = pk_b_hibits[31] | 0x80u8;
+        mutable ss_hi: |x25519|::SharedSecret = |x25519|::SharedSecret { .. };
+        assert_true(|x25519|::diffie_hellman(@sk_a, @pk_b_hibits, @mutable ss_hi) in |x25519|::Status::Success);
+        assert_true(slices_equal(@ss_ab.bytes[..], @ss_hi.bytes[..], 0u64));
+
+        // Secret Montgomery ladder agrees byte-for-byte with public DH
+        mutable ss_sec: [|secret|::Secret<u8>; 32];
+        let ok_sec: |secret|::Secret<bool8> = |x25519|::diffie_hellman_secret(@sk_a, @pk_b, @mutable ss_sec);
+        assert_true(|secret|::declassify(ok_sec));
+        let ab_sec: @[|secret|::Secret<u8>] = (@ss_ab.bytes[..]) as @[|secret|::Secret<u8>];
+        assert_true(|secret|::declassify(|ct_secret|::equal_bytes::<|secret|::Secrecy::Secret>(@ss_sec[..], ab_sec)));
+
+        fuzz_x25519(rng, trial + 1u64, limit)
+    }
+}
+
+machine fuzz_ed25519(
+    rng: @mutable Rng,
+    trial: u64,
+    limit: u64
+)
+    requires trial <= limit
+    terminates by limit - trial
+    crashes? Trap
+    reaches none
+{
+    transition trial == limit {
+        true -> {},
+        false -> step(rng, trial, limit)
+    }
+
+    machine step(
+        rng: @mutable Rng,
+        trial: u64,
+        limit: u64
+    )
+        requires trial < limit
+        terminates by limit - trial
+        crashes? Trap
+    {
+        mutable seed: [u8; 32];
+        mutable msg_buf: [u8; 128];
+        rng_fill(rng, @mutable seed[..], 0u64);
+        let msg_len: u64 = (rng_next(rng) % 127u64) + 1u64;
+        rng_fill(rng, @mutable msg_buf[0u64..msg_len], 0u64);
+
+        let sk: |ed25519|::SigningKey<'_> = |ed25519|::from_seed(@mutable seed);
+        let pk: |ed25519|::PublicKey = |ed25519|::public_key(@sk);
+        let sig: |ed25519|::Signature = |ed25519|::sign(@sk, @msg_buf[0u64..msg_len]);
+        |ed25519|::close(move sk);
+        assert_true(all_zero(@seed[..], 0u64));
+        assert_true(|ed25519|::verify(@pk, @msg_buf[0u64..msg_len], @sig));
+
+        // 1-bit signature mutation fails verification
+        mutable bad_sig: |ed25519|::Signature = sig;
+        let spos: u64 = rng_next(rng) % 64u64;
+        bad_sig.bytes[spos] = bad_sig.bytes[spos] ^ ((1u64 << (rng_next(rng) % 8u64)) as u8);
+        assert_true(!|ed25519|::verify(@pk, @msg_buf[0u64..msg_len], @bad_sig));
+
+        // Non-canonical S >= L (0xFF..FF in upper 32 bytes) fails verification
+        mutable noncanon_s: |ed25519|::Signature = sig;
+        noncanon_s.bytes[63] = 0xFFu8;
+        assert_true(!|ed25519|::verify(@pk, @msg_buf[0u64..msg_len], @noncanon_s));
+
+        // Non-canonical public key y = 2^255 - 19 fails verification
+        let noncanon_pk: |ed25519|::PublicKey = |ed25519|::PublicKey {
+            bytes: [
+                0xedu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8,
+                0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x7fu8
+            ]
+        };
+        assert_true(!|ed25519|::verify(@noncanon_pk, @msg_buf[0u64..msg_len], @sig));
+
+        // 1-bit message mutation fails verification
+        let mpos: u64 = rng_next(rng) % msg_len;
+        msg_buf[mpos] = msg_buf[mpos] ^ 1u8;
+        assert_true(!|ed25519|::verify(@pk, @msg_buf[0u64..msg_len], @sig));
+
+        fuzz_ed25519(rng, trial + 1u64, limit)
+    }
+}
+
+// ============================================================================
+// 4. Post-quantum (ML-KEM-768 & ML-DSA-65) adversarial fuzzing
+// ============================================================================
+
+machine fuzz_ml_kem768(
+    rng: @mutable Rng,
+    trial: u64,
+    limit: u64
+)
+    requires trial <= limit
+    terminates by limit - trial
+    crashes? Trap
+    reaches |secret|::Declassification
+{
+    transition trial == limit {
+        true -> {},
+        false -> step(rng, trial, limit)
+    }
+
+    machine step(
+        rng: @mutable Rng,
+        trial: u64,
+        limit: u64
+    )
+        requires trial < limit
+        terminates by limit - trial
+        crashes? Trap
+        reaches |secret|::Declassification
+    {
+        mutable d: [u8; 32];
+        mutable z: [u8; 32];
+        mutable m: [u8; 32];
+        rng_fill(rng, @mutable d[..], 0u64);
+        rng_fill(rng, @mutable z[..], 0u64);
+        rng_fill(rng, @mutable m[..], 0u64);
+        mutable dk_buf: [u8; 2400];
+        mutable ek: |ml_kem768|::EncapsulationKey = |ml_kem768|::EncapsulationKey { .. };
+        let dk: |ml_kem768|::DecapsulationKey<'_> = |ml_kem768|::generate(@mutable dk_buf, @d, @z, @mutable ek);
+        let enc: |ml_kem768|::EncapResult = |ml_kem768|::encapsulate_deterministic(@ek, @m);
+        assert_true(enc.status in |ml_kem768|::Status::Success);
+        let ss_pub: |ml_kem768|::SharedSecret = |ml_kem768|::decapsulate(@dk, @enc.ciphertext);
+        assert_true(slices_equal(@ss_pub.bytes[..], @enc.shared_secret.bytes[..], 0u64));
+
+        // Secret decapsulate agrees on valid AND on mutated ciphertext (implicit rejection)
+        mutable bad_ct: |ml_kem768|::Ciphertext = enc.ciphertext;
+        let cpos: u64 = rng_next(rng) % 1088u64;
+        bad_ct.bytes[cpos] = bad_ct.bytes[cpos] ^ ((1u64 << (rng_next(rng) % 8u64)) as u8);
+        let rej_pub: |ml_kem768|::SharedSecret = |ml_kem768|::decapsulate(@dk, @bad_ct);
+        assert_true(!slices_equal(@rej_pub.bytes[..], @enc.shared_secret.bytes[..], 0u64));
+        assert_true(!all_zero(@rej_pub.bytes[..], 0u64));
+        mutable rej_sec: [|secret|::Secret<u8>; 32];
+        |ml_kem768|::decapsulate_secret(@dk, @bad_ct, @mutable rej_sec);
+        let rej_pub_sec: @[|secret|::Secret<u8>] = (@rej_pub.bytes[..]) as @[|secret|::Secret<u8>];
+        assert_true(|secret|::declassify(|ct_secret|::equal_bytes::<|secret|::Secrecy::Secret>(@rej_sec[..], rej_pub_sec)));
+        |ml_kem768|::close(move dk);
+        assert_true(all_zero(@dk_buf[..], 0u64));
+
+        // Malformed ek with non-canonical 12-bit coefficient >= 3329 (0xFFF) must be rejected
+        mutable bad_ek: |ml_kem768|::EncapsulationKey = ek;
+        bad_ek.bytes[0] = 0xFFu8;
+        bad_ek.bytes[1] = 0xFFu8;
+        let bad_enc: |ml_kem768|::EncapResult = |ml_kem768|::encapsulate_deterministic(@bad_ek, @m);
+        assert_true(!(bad_enc.status in |ml_kem768|::Status::Success));
+
+        fuzz_ml_kem768(rng, trial + 1u64, limit)
+    }
+}
+
+machine fuzz_ml_dsa65(
+    rng: @mutable Rng,
+    trial: u64,
+    limit: u64
+)
+    requires trial <= limit
+    terminates by limit - trial
+    crashes? Trap
+    reaches none
+{
+    transition trial == limit {
+        true -> {},
+        false -> step(rng, trial, limit)
+    }
+
+    machine step(
+        rng: @mutable Rng,
+        trial: u64,
+        limit: u64
+    )
+        requires trial < limit
+        terminates by limit - trial
+        crashes? Trap
+    {
+        mutable seed: [u8; 32];
+        mutable rnd: [u8; 32];
+        mutable msg_buf: [u8; 96];
+        rng_fill(rng, @mutable seed[..], 0u64);
+        rng_fill(rng, @mutable rnd[..], 0u64);
+        let msg_len: u64 = (rng_next(rng) % 95u64) + 1u64;
+        rng_fill(rng, @mutable msg_buf[0u64..msg_len], 0u64);
+
+        mutable sk_buf: [u8; 4032];
+        mutable pk: |ml_dsa65|::PublicKey = |ml_dsa65|::PublicKey { .. };
+        let sk: |ml_dsa65|::SigningKey<'_> = |ml_dsa65|::generate(@mutable sk_buf, @seed, @mutable pk);
+        let sr: |ml_dsa65|::SignResult = |ml_dsa65|::sign_hedged(@sk, @msg_buf[0u64..msg_len], "fuzz", @rnd);
+        |ml_dsa65|::close(move sk);
+        assert_true(all_zero(@sk_buf[..], 0u64));
+        assert_true(sr.status in |ml_dsa65|::Status::Success);
+        assert_true(|ml_dsa65|::verify_pure(@pk, @msg_buf[0u64..msg_len], "fuzz", @sr.signature));
+
+        // 1-bit signature mutation fails verification
+        mutable bad_sig: |ml_dsa65|::Signature = sr.signature;
+        let bpos: u64 = rng_next(rng) % 3309u64;
+        bad_sig.bytes[bpos] = bad_sig.bytes[bpos] ^ ((1u64 << (rng_next(rng) % 8u64)) as u8);
+        assert_true(!|ml_dsa65|::verify_pure(@pk, @msg_buf[0u64..msg_len], "fuzz", @bad_sig));
+
+        // Wrong context fails verification
+        assert_true(!|ml_dsa65|::verify_pure(@pk, @msg_buf[0u64..msg_len], "fuzZ", @sr.signature));
+
+        fuzz_ml_dsa65(rng, trial + 1u64, limit)
+    }
+}
+
+public machine main()
+    crashes? Trap
+    reaches |secret|::Declassification
+{
+    mutable rng: Rng = Rng { state: 0xC474ED2A105C2497u64 };
+    fuzz_hashes_and_macs(@mutable rng, 0u64, 64u64);
+    fuzz_aead_trials(@mutable rng, 0u64, 48u64);
+    mutable fixed_sk: [u8; 32];
+    rng_fill(@mutable rng, @mutable fixed_sk[..], 0u64);
+    check_x25519_low_order_points(@fixed_sk);
+    fuzz_x25519(@mutable rng, 0u64, 16u64);
+    fuzz_ed25519(@mutable rng, 0u64, 12u64);
+    fuzz_ml_kem768(@mutable rng, 0u64, 6u64);
+    fuzz_ml_dsa65(@mutable rng, 0u64, 3u64);
+}

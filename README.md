@@ -169,6 +169,8 @@ make -j2 qualify
 | `make verify-faults` | Isolated Omega fault providers testing OpenSSL wrapper error paths without `libcrypto` |
 | `make verify-comparison` | Byte-for-byte hash check of reviewed constant-time MAC comparison binaries on x86-64 and ARM64 |
 | `make verify-constant-time` | Pure-Omega binary disassembly gate across 14 x86-64 + ARM64 binaries (130 policy entries / 132 symbols, 0 divisions, 0 indirect branches) |
+| `make verify-timing-check` | Pure-Omega `dudect`-style Welch *t*-test empirical timing audit (`tools/timing_check/`) with leaky negative control and 10 primitives (`|t| < 4.50`) |
+| `make fuzz` | Pure-Omega deterministic seeded property & adversarial fuzz suite (`tests/fuzz/`) covering hashes, MACs, AEADs, Curve25519, ML-KEM-768, and ML-DSA-65 |
 | `make benchmark` | 20 deterministic checksum-pinned workloads (SHA-2/3, HMAC, ChaCha20 portable vs. SIMD, AEAD, Curve25519, PQ) |
 | `make compare-benchmarks BASELINE=before.csv` | Pure-Omega comparator checking workload identity, checksums, and 25% regression ceiling |
 | `make -j2 qualify` | Everything above + ARM64 cross-builds + `readelf` zero-linkage checks on 24 binaries + `--every-validator` byte-for-byte PCC verification |
