@@ -6,9 +6,11 @@
 // AccessPlan-enforced DecapsulationKey handle.
 use curve25519/x25519.omg;
 use pq/ml_kem768.omg;
+use secret.omg as ct_secret;
 use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/secret.omg;
 use {omega}/language/core/types/reflect.omg;
 
 public const IANA_GROUP_ID: u16 = 0x11ECu16;
@@ -68,7 +70,16 @@ DecapsulationKeyAccess satisfies |layout|::AccessPolicy {
                 ]
             }
         );
-        |access|::allow_readers(@mutable plan, schema, [|reflect|::callable(client_share), |reflect|::callable(decapsulate), |reflect|::callable(close)]);
+        |access|::allow_readers(
+            @mutable plan,
+            schema,
+            [
+                |reflect|::callable(client_share),
+                |reflect|::callable(decapsulate),
+                |reflect|::callable(decapsulate_secret),
+                |reflect|::callable(close)
+            ]
+        );
         |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
         plan
     }
@@ -307,6 +318,74 @@ public machine decapsulate<'s>(
         |wipe|::wipe(@mutable shared_secret_out.bytes[..]);
         clear_array::<64>(@mutable shared_secret_out.bytes, 0, 0);
         Status::LowOrderX25519Peer
+    }
+}
+
+// Opt-in first-class secret RFC 10024 hybrid decapsulation (`reaches none`):
+// seals the 64-byte combined shared secret (`mlkem_ss || x25519_ss`) into
+// `[Secret<u8>; 64]`, branchlessly zeroes all 64 bytes whenever the X25519
+// peer share yields an all-zero shared secret, and returns `ok: Secret<bool8>`.
+public machine decapsulate_secret<'s>(
+    key: @DecapsulationKey<'s>,
+    server_share: @ServerShare,
+    shared_out: @mutable [|secret|::Secret<u8>; 64]
+) -> |secret|::Secret<bool8>
+    reaches none
+{
+    mutable mlkem_dk: [u8; 2400];
+    mutable mlkem_ct: [u8; 1088];
+    mutable x25519_sk: [u8; 32];
+    mutable x25519_peer: [u8; 32];
+    copy_from_2432::<2400>(@$key.secret, @mutable mlkem_dk, 0u64, 0u64);
+    copy_from_slice(@server_share.bytes[0..1088], @mutable mlkem_ct[..], 0);
+    copy_from_2432::<32>(@$key.secret, @mutable x25519_sk, 2400u64, 0u64);
+    copy_from_slice(@server_share.bytes[1088..1120], @mutable x25519_peer[..], 0);
+    let mlkem_ct_wrapped: |ml_kem768|::Ciphertext = |ml_kem768|::Ciphertext { bytes: mlkem_ct };
+    mutable mlkem_ss: |ml_kem768|::SharedSecret = |ml_kem768|::decapsulate_raw(@mlkem_dk, @mlkem_ct_wrapped);
+    mutable x25519_sec: [|secret|::Secret<u8>; 32];
+    let dh_ok: |secret|::Secret<bool8> = |x25519|::diffie_hellman_secret(@x25519_sk, @x25519_peer, @mutable x25519_sec);
+    mutable zeros32: [u8; 32];
+    mutable mlkem_sec: [|secret|::Secret<u8>; 32];
+    |ct_secret|::select_secret32(dh_ok, @mlkem_ss.bytes, @zeros32, @mutable mlkem_sec);
+    copy_secret32_into_64(@mlkem_sec[..], @mutable shared_out[..], 0u64, 0u64);
+    copy_secret32_into_64(@x25519_sec[..], @mutable shared_out[..], 32u64, 0u64);
+    |wipe|::wipe(@mutable mlkem_dk[..]);
+    |wipe|::wipe(@mutable x25519_sk[..]);
+    |wipe|::wipe(@mutable mlkem_ss.bytes[..]);
+    |wipe|::wipe_secret(@mutable mlkem_sec[..]);
+    |wipe|::wipe_secret(@mutable x25519_sec[..]);
+    clear_array::<2400>(@mutable mlkem_dk, 0, 0);
+    clear_array::<32>(@mutable x25519_sk, 0, 0);
+    clear_array::<32>(@mutable mlkem_ss.bytes, 0, 0);
+    dh_ok
+}
+
+machine copy_secret32_into_64(
+    src: @[|secret|::Secret<u8>],
+    dst: @mutable [|secret|::Secret<u8>],
+    dst_offset: u64,
+    index: u64
+)
+    requires src.length == 32u64 && dst.length == 64u64 && dst_offset <= 32u64 && index <= 32u64
+    terminates by 32u64 - index
+    reaches none
+{
+    transition index < 32u64 {
+        false -> {},
+        true -> step(src, dst, dst_offset, index)
+    }
+
+    machine step(
+        src: @[|secret|::Secret<u8>],
+        dst: @mutable [|secret|::Secret<u8>],
+        dst_offset: u64,
+        index: u64
+    )
+        requires src.length == 32u64 && dst.length == 64u64 && dst_offset <= 32u64 && index < 32u64
+        terminates by 32u64 - index
+    {
+        dst[dst_offset + index] = src[index];
+        copy_secret32_into_64(src, dst, dst_offset, index + 1u64)
     }
 }
 

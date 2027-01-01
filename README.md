@@ -50,7 +50,7 @@ machine seal_one(key_storage: @mutable [u8; 32], aad: @[u8], plaintext: @[u8]) -
 }
 ```
 
-Seventy-four negative tests under [`tests/compile_fail/`](tests/compile_fail/) lock in exact compiler diagnostics for misuse across every family:
+Seventy-eight negative tests under [`tests/compile_fail/`](tests/compile_fail/) lock in exact compiler diagnostics for misuse across every family:
 
 | Misuse attempted by consumer | Enforced by | Rejected across |
 | --- | --- | --- |
@@ -63,6 +63,7 @@ Seventy-four negative tests under [`tests/compile_fail/`](tests/compile_fail/) l
 | Double-closing a key or double-finalizing a stream | Linear consumption checking | All AEAD senders, asymmetric/PQ/hybrid keys, HPKE contexts, hash streams, SHAKE readers |
 | Passing a KMAC256 tag to HMAC-SHA-512 (both 64 bytes) | Distinct nominal `Tag` / `Key` types | Typed MAC APIs |
 | Supplying a zero or oversized record budget (`0` or `2²⁴ + 1`) | Refinement domain contracts | Hosted & native AEAD sessions |
+| Branching on, indexing by, or implicitly declassifying a `Secret<T>` scalar, or casting `@mutable [u8]` to `@mutable [Secret<u8>]` | First-class secret-data non-interference & `Declassification` reach | Opt-in secret APIs ([`native/secret.omg`](native/secret.omg), AEAD, MAC, KDF, X25519, PQ) |
 
 ## What is proved and verified
 
@@ -78,13 +79,14 @@ Rather than claiming blanket "verified crypto," this repository separates compil
 * **SHA-2 constants, schedules, padding, and encoders:** all 64 (SHA-256) and 80 (SHA-512) cube-root round constants and the SHA-224/256/384/512 square-root IVs are proved directly from FIPS 180-4 prime lists; schedule loading/recurrence, padding markers, 64/128-bit bit lengths, and every output byte position are checked.
 * **Proved zeroization and observable erasure:** native AEAD `open` proves every plaintext byte is zeroed on any authentication failure; `close` on every linear key handle and every ephemeral secret path (Poly1305 one-time keys, AES-256 round keys, HKDF PRKs, hybrid KEM / HPKE secrets, and `{crypto_entropy}` seeds) pairs proved zeroization with [`native/wipe.omg`](native/wipe.omg), which uses Omega's `FieldAccess::External` write policy over checked byte recasts so zero stores cannot be elided on normal return; HKDF proves rejected output lengths leave caller memory untouched.
 * **Checked, proved SIMD without `Unsafe`:** [`native/aead/chacha20_simd.omg`](native/aead/chacha20_simd.omg) uses Omega's checked `asm machine` 4-lane vector operations (`reaches none`, zero `Unsafe`) with formally proved per-lane `ensures` contracts across every vector op, quarter-round half-step, diagonal alignment, initial-state addition, and 16-byte little-endian store ([Omega #30696](https://github.com/CathedralOS/Omega/issues/30696)). It lowers to SSE2 on x86-64, NEON on ARM64, and catalog semantics under Psi (~3.4× faster block function; wired directly into `chacha20` and `chacha20_poly1305`).
-* **Proof-carrying code and zero dynamic linkage:** `make qualify` rebuilds representative x86-64 and ARM64 binaries with `--every-validator` (`TargetOperationCorrespondence`, `FixedFrameCorrespondence`, `FactTransportAccounting`), checks byte-for-byte identity against regular builds, and runs `readelf -d` / `readelf -lW` on all 22 `PURE_BINARIES` to guarantee zero dynamic sections and zero `INTERP`/`DYNAMIC` segments.
-* **Pure-Omega constant-time disassembly gate:** [`tools/constant_time/`](tools/constant_time/) is a self-tested, zero-linkage Omega ELF64 + x86-64 + ARM64 instruction decoder. `make verify-constant-time` audits 12 x86-64 and ARM64 binaries for zero whole-binary `div`/`idiv`/`udiv`/`sdiv` instructions and enforces tight branch and register-indexed load budgets across 81 secret and core policy entries (83 compiled symbols) — including all 12 4-block bitsliced AES-256 routines, `chacha20_simd::block_simd`, 100% of ML-KEM-768 and ML-DSA-65 NTT/INTT/basemul loops, `X25519MLKEM768`, `HPKE`, and [`native/wipe.omg`](native/wipe.omg).
+* **First-class opt-in secret handling (`reaches none`):** [`native/secret.omg`](native/secret.omg) and opt-in `*_secret` entry points across HMAC-SHA-256/512, KMAC256, HKDF-SHA-256, ChaCha20-Poly1305, AES-256-GCM, X25519, ML-KEM-768, X25519MLKEM768, and `native/wipe.omg` use Omega's ratified `Secret<T>` (`Classified<T, Secret>`) type and `select` primitive ([Omega #30622](https://github.com/CathedralOS/Omega/issues/30622)). Secret operations execute with compiler-enforced data-oblivious lowering (hardware DIT/DOIT gating on ARM64, no secret branches, no secret-indexed loads, no variable-time divisions) and never require `Declassification` inside `{crypto_native}`; only a caller that explicitly calls `|secret|::declassify(...)` must declare `reaches |secret|::Declassification`.
+* **Proof-carrying code and zero dynamic linkage:** `make qualify` rebuilds representative x86-64 and ARM64 binaries with `--every-validator` (`TargetOperationCorrespondence`, `FixedFrameCorrespondence`, `FactTransportAccounting`), checks byte-for-byte identity against regular builds, and runs `readelf -d` / `readelf -lW` on all 24 `PURE_BINARIES` to guarantee zero dynamic sections and zero `INTERP`/`DYNAMIC` segments.
+* **Pure-Omega constant-time disassembly gate:** [`tools/constant_time/`](tools/constant_time/) is a self-tested, zero-linkage Omega ELF64 + x86-64 + ARM64 instruction decoder. `make verify-constant-time` audits 14 x86-64 and ARM64 binaries for zero whole-binary `div`/`idiv`/`udiv`/`sdiv` instructions and enforces tight branch and register-indexed load budgets across 94 secret and core policy entries (96 compiled symbols) — including all 12 4-block bitsliced AES-256 routines, `chacha20_simd::block_simd`, 100% of ML-KEM-768 and ML-DSA-65 NTT/INTT/basemul loops, `X25519MLKEM768`, `HPKE`, [`native/secret.omg`](native/secret.omg), all opt-in `*_secret` routines, and [`native/wipe.omg`](native/wipe.omg).
 * **External test oracles on live x86-64 and ARM64 runners:** RFC 4231, RFC 5869, RFC 7748, RFC 8032, RFC 8439, RFC 9180, RFC 10024, NIST FIPS 180-4 / 197 / 203 / 204 / SP 800-38D / SP 800-185 ACVP vectors, official BLAKE3 1.8.2 vectors, Project Wycheproof edge cases, isolated fault-injection providers, and bidirectional OpenSSL 3 differential tests.
 
 ### Known boundaries (tracked upstream)
 
-Observable zeroization of supplied slices ([Omega #30623](https://github.com/CathedralOS/Omega/issues/30623), via `FieldAccess::External`), single-step dynamic byte-slice readback ([Omega #30625](https://github.com/CathedralOS/Omega/issues/30625)), per-lane SIMD contract observations ([Omega #30696](https://github.com/CathedralOS/Omega/issues/30696)), and nested-loop branchless PQ lowering ([Omega #30689](https://github.com/CathedralOS/Omega/issues/30689) / [PR #30720](https://github.com/CathedralOS/Omega/pull/30720)) have landed upstream. Remaining specification gaps are first-class constant-time secret tainting ([Omega #30622](https://github.com/CathedralOS/Omega/issues/30622)), recursive specification functions in executable contracts ([Omega #30624](https://github.com/CathedralOS/Omega/issues/30624)), and checked `asm machine` cryptographic ISA instructions (AES-NI/PMULL/SHA2/ADCS, [Omega #30626](https://github.com/CathedralOS/Omega/issues/30626)). Every open boundary is documented in [docs/proof-boundaries.md](docs/proof-boundaries.md).
+Observable zeroization of supplied slices ([Omega #30623](https://github.com/CathedralOS/Omega/issues/30623), via `FieldAccess::External`), single-step dynamic byte-slice readback ([Omega #30625](https://github.com/CathedralOS/Omega/issues/30625)), per-lane SIMD contract observations ([Omega #30696](https://github.com/CathedralOS/Omega/issues/30696)), nested-loop branchless PQ lowering ([Omega #30689](https://github.com/CathedralOS/Omega/issues/30689) / [PR #30720](https://github.com/CathedralOS/Omega/pull/30720)), and first-class constant-time secret handling ([Omega #30622](https://github.com/CathedralOS/Omega/issues/30622)) have landed upstream. Remaining specification gaps are recursive specification functions in executable contracts ([Omega #30624](https://github.com/CathedralOS/Omega/issues/30624)) and checked `asm machine` cryptographic ISA instructions (AES-NI/PMULL/SHA2/ADCS, [Omega #30626](https://github.com/CathedralOS/Omega/issues/30626)). Every open boundary is documented in [docs/proof-boundaries.md](docs/proof-boundaries.md).
 
 ## Start with a working consumer
 
@@ -110,20 +112,22 @@ All modules accept borrowed byte slices, use fixed stack storage, require no all
 | [`hash/sha3.omg`](native/hash/sha3.omg) | `hash(variant, input)`, `start(variant)`, `update(...)`, `finish(...)` | SHA3-224, SHA3-256, SHA3-384, SHA3-512 |
 | [`hash/shake.omg`](native/hash/shake.omg) | `expand(variant, input, output)`, `start`, `update`, `finish`, `read`, `close` | SHAKE128 / SHAKE256 linear `Absorber` -> `Reader` |
 | [`hash/blake3.omg`](native/hash/blake3.omg) | `hash(input)`, `start()`, `update(...)`, `finish(...)` | Unkeyed BLAKE3 (32-byte output); max 4 TiB − 1 KiB |
-| [`mac/hmac_sha256.omg`](native/mac/hmac_sha256.omg) | `sign(key, msg)`, `accept(key, msg, tag)`, `authenticate`, `verify` | Distinct 32-byte `Key<'s>` / `Tag` + raw byte API |
-| [`mac/hmac_sha512.omg`](native/mac/hmac_sha512.omg) | `sign(key, msg)`, `accept(key, msg, tag)`, `authenticate`, `verify` | Distinct 64-byte `Key<'s>` / `Tag` + raw byte API |
-| [`mac/kmac256.omg`](native/mac/kmac256.omg) | `sign(key, msg, custom)`, `accept(key, msg, custom, tag)` | NIST SP 800-185 KMAC256 (L = 512 bits) |
-| [`kdf/hkdf_sha256.omg`](native/kdf/hkdf_sha256.omg) | `derive(salt, ikm, info, output)` | RFC 5869 Extract + Expand (1–8160 bytes; leaves `output` untouched on rejection) |
-| [`aead/chacha20_poly1305.omg`](native/aead/chacha20_poly1305.omg) | `seal(...)`, `open(...)`, `open_witnessed(...)` | RFC 8439 §2.8 AEAD; provably zeroes dynamic plaintext on any failure |
+| [`secret.omg`](native/secret.omg) | `equal_bytes`, `equal16_secret`, `equal32_secret`, `equal64_secret`, `select_u8`, `select_bytes` | Compiler-checked `Secret<T>` constant-time comparison and selection (`reaches none`) |
+| [`wipe.omg`](native/wipe.omg) | `wipe(bytes)`, `wipe_secret(bytes)` | Observable `FieldAccess::External` zeroization for public and `Secret<u8>` slices |
+| [`mac/hmac_sha256.omg`](native/mac/hmac_sha256.omg) | `sign(key, msg)`, `accept(key, msg, tag)`, `accept_secret(...)`, `authenticate`, `verify`, `verify_secret(...)` | Distinct 32-byte `Key<'s>` / `Tag` + raw byte and `Secret<bool8>` APIs |
+| [`mac/hmac_sha512.omg`](native/mac/hmac_sha512.omg) | `sign(key, msg)`, `accept(key, msg, tag)`, `accept_secret(...)`, `authenticate`, `verify`, `verify_secret(...)` | Distinct 64-byte `Key<'s>` / `Tag` + raw byte and `Secret<bool8>` APIs |
+| [`mac/kmac256.omg`](native/mac/kmac256.omg) | `sign(key, msg, custom)`, `accept(key, msg, custom, tag)`, `accept_secret(...)` | NIST SP 800-185 KMAC256 (L = 512 bits) with opt-in `Secret<bool8>` verification |
+| [`kdf/hkdf_sha256.omg`](native/kdf/hkdf_sha256.omg) | `derive(salt, ikm, info, output)`, `derive_secret(salt, ikm, info, output)` | RFC 5869 Extract + Expand (1–8160 bytes; leaves `output` untouched on rejection; opt-in `@mutable [Secret<u8>]` output) |
+| [`aead/chacha20_poly1305.omg`](native/aead/chacha20_poly1305.omg) | `seal(...)`, `open(...)`, `open_witnessed(...)`, `open_secret(...)` | RFC 8439 §2.8 AEAD; provably zeroes dynamic plaintext on failure; opt-in `Secret<bool8>` / `@mutable [Secret<u8>]` decryption |
 | [`aead/chacha20_simd.omg`](native/aead/chacha20_simd.omg) | `block_simd(key, counter, nonce)` | Checked 4-lane `asm machine` SIMD (SSE2 / NEON / Psi) |
 | [`aead/session.omg`](native/aead/session.omg) | `start(...)`, `seal(...)`, `open(...)`, `close(move sender)` | Linear `AccessPlan` nonce-safe ChaCha20-Poly1305 `Sender` |
-| [`aead/aes256_gcm.omg`](native/aead/aes256_gcm.omg) | `seal(...)`, `open(...)`, `open_witnessed(...)` | FIPS 197 4-block bitsliced AES-256 + NIST SP 800-38D GHASH; provably zeroes dynamic plaintext on failure |
+| [`aead/aes256_gcm.omg`](native/aead/aes256_gcm.omg) | `seal(...)`, `open(...)`, `open_witnessed(...)`, `open_secret(...)` | FIPS 197 4-block bitsliced AES-256 + NIST SP 800-38D GHASH; opt-in `Secret<bool8>` / `@mutable [Secret<u8>]` decryption |
 | [`aead/aes256_gcm_session.omg`](native/aead/aes256_gcm_session.omg) | `start(...)`, `seal(...)`, `open(...)`, `close(move sender)` | Linear `AccessPlan` nonce-safe AES-256-GCM `Sender` |
-| [`curve25519/x25519.omg`](native/curve25519/x25519.omg) | `start(...)`, `public_key(...)`, `exchange(...)`, `close(move key)` | RFC 7748 X25519 over proved `Field25519`; rejects low-order points |
+| [`curve25519/x25519.omg`](native/curve25519/x25519.omg) | `start(...)`, `public_key(...)`, `exchange(...)`, `exchange_secret(...)`, `diffie_hellman_secret(...)`, `close(move key)` | RFC 7748 X25519 over proved `Field25519`; rejects low-order points; opt-in `[Secret<u8>; 32]` + `Secret<bool8>` output |
 | [`curve25519/ed25519.omg`](native/curve25519/ed25519.omg) | `from_seed(...)`, `public_key(...)`, `sign(...)`, `verify(...)`, `close(move key)` | RFC 8032 Ed25519; strict canonical decoding & small-order rejection |
-| [`pq/ml_kem768.omg`](native/pq/ml_kem768.omg) | `generate(...)`, `import_validated(...)`, `encapsulate_deterministic(...)`, `decapsulate(...)`, `close(move key)` | FIPS 203 ML-KEM-768 with §7.2/§7.3 validation and branchless implicit rejection |
+| [`pq/ml_kem768.omg`](native/pq/ml_kem768.omg) | `generate(...)`, `import_validated(...)`, `encapsulate_deterministic(...)`, `decapsulate(...)`, `decapsulate_secret(...)`, `close(move key)` | FIPS 203 ML-KEM-768 with §7.2/§7.3 validation, branchless implicit rejection, and opt-in `[Secret<u8>; 32]` output |
 | [`pq/ml_dsa65.omg`](native/pq/ml_dsa65.omg) | `generate(...)`, `from_bytes(...)`, `sign_deterministic(...)`, `sign_hedged(...)`, `verify_pure(...)`, `close(move key)` | FIPS 204 ML-DSA-65 (deterministic, hedged, and `externalMu`) |
-| [`pq/x25519_mlkem768.omg`](native/pq/x25519_mlkem768.omg) | `generate(...)`, `import_validated(...)`, `client_share(...)`, `encapsulate_deterministic(...)`, `decapsulate(...)`, `close(move key)` | RFC 10024 `X25519MLKEM768` (`0x11EC`) hybrid PQ KEM (ML-KEM first, 1216B/1120B/64B) |
+| [`pq/x25519_mlkem768.omg`](native/pq/x25519_mlkem768.omg) | `generate(...)`, `import_validated(...)`, `client_share(...)`, `encapsulate_deterministic(...)`, `decapsulate(...)`, `decapsulate_secret(...)`, `close(move key)` | RFC 10024 `X25519MLKEM768` (`0x11EC`) hybrid PQ KEM (ML-KEM first, 1216B/1120B/64B) with opt-in `[Secret<u8>; 64]` + `Secret<bool8>` output |
 | [`hpke/hpke.omg`](native/hpke/hpke.omg) | `derive_keypair(...)`, `setup_base_sender_deterministic(...)`, `setup_base_recipient(...)`, `sender_seal(...)`, `recipient_open(...)`, `recipient_open_witnessed(...)`, `sender_export(...)`, `recipient_export(...)`, `close_sender(...)`, `close_recipient(...)` | RFC 9180 HPKE Base Mode (`DHKEM(X25519, HKDF-SHA256)` + `HKDF-SHA256` + `AES-256-GCM` / `ChaCha20Poly1305`) with role-separated linear handles and proved dynamic-slice failure zeroization |
 
 ### `{crypto_entropy}` (`reaches {system}/random::Random`)
@@ -147,7 +151,7 @@ Requires Linux x86-64 and `libcrypto.so.3` with versioned `OPENSSL_3.0.0` symbol
 
 ## Verification and benchmarks
 
-Toolchain: [Omega `d3136856884`](https://github.com/CathedralOS/Omega/tree/d313685688405b600c43936259b9811905fe0c43) with its matching core library, GNU Make 4.2+, and GNU `timeout`. From a sibling Omega checkout built with `cargo build --locked --release -p omega`:
+Toolchain: [Omega `ecdf4ae3398`](https://github.com/CathedralOS/Omega/tree/ecdf4ae33982a7c0780e039916d7f1af86f4ddbd) with its matching core library, GNU Make 4.2+, and GNU `timeout`. From a sibling Omega checkout built with `cargo build --locked --release -p omega`:
 
 ```console
 export OMEGA_LIBRARY_ROOT="$PWD/../Omega/source/library"
@@ -161,12 +165,12 @@ make -j2 qualify
 | `make verify-native` | Native + Psi vectors, AEAD, Curve25519, ML-KEM-768, ML-DSA-65, X25519MLKEM768, HPKE Base Mode, `{crypto_entropy}` live OS-random tests, reference models, and 32×1 MB SHA-256 |
 | `make verify-openssl` | OpenSSL 3 digests, AEAD, managed sessions, MAC, STUN/TURN, and isolated null-provider refusal |
 | `make verify-differential` | Native vs. OpenSSL 3 across hashes, HMAC, HKDF, KMAC, 131 ChaCha20-Poly1305, 131 AES-256-GCM, X25519, and Ed25519 |
-| `make verify-rejections` | All 74 `tests/compile_fail/` misuse cases and exact diagnostic checks |
+| `make verify-rejections` | All 78 `tests/compile_fail/` misuse cases (including 4 `Secret<T>` non-interference rejections) and exact diagnostic checks |
 | `make verify-faults` | Isolated Omega fault providers testing OpenSSL wrapper error paths without `libcrypto` |
 | `make verify-comparison` | Byte-for-byte hash check of reviewed constant-time MAC comparison binaries on x86-64 and ARM64 |
-| `make verify-constant-time` | Pure-Omega binary disassembly gate across 12 x86-64 + ARM64 binaries (81 policy entries / 83 symbols, 0 divisions) |
+| `make verify-constant-time` | Pure-Omega binary disassembly gate across 14 x86-64 + ARM64 binaries (94 policy entries / 96 symbols, 0 divisions) |
 | `make benchmark` | 20 deterministic checksum-pinned workloads (SHA-2/3, HMAC, ChaCha20 portable vs. SIMD, AEAD, Curve25519, PQ) |
 | `make compare-benchmarks BASELINE=before.csv` | Pure-Omega comparator checking workload identity, checksums, and 25% regression ceiling |
-| `make -j2 qualify` | Everything above + ARM64 cross-builds + `readelf` zero-linkage checks on 22 binaries + `--every-validator` byte-for-byte PCC verification |
+| `make -j2 qualify` | Everything above + ARM64 cross-builds + `readelf` zero-linkage checks on 24 binaries + `--every-validator` byte-for-byte PCC verification |
 
 Further reading: [SECURITY.md](SECURITY.md) · [docs/architecture.md](docs/architecture.md) · [docs/verification.md](docs/verification.md) · [docs/proof-boundaries.md](docs/proof-boundaries.md) · [docs/qualification.md](docs/qualification.md) · [AGENTS.md](AGENTS.md)

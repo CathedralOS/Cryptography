@@ -2,6 +2,7 @@
 use mac/hmac_sha256.omg as hmac;
 use hash/sha256.omg;
 use wipe.omg;
+use {omega}/language/core/secret.omg;
 
 public const MAX_OUTPUT: u64 = 255 * 32;
 // Reserve the 64-byte inner pad, 32-byte previous block and one counter.
@@ -173,5 +174,97 @@ machine emit(
     {
         destination[byte_index] = block[byte_index];
         emit(block, destination, byte_index + 1)
+    }
+}
+
+// Opt-in secret-typed HKDF-SHA-256 derivation (`reaches none`): writes derived
+// key material directly into `@mutable [Secret<u8>]` and wipes intermediate
+// PRK and block buffers before returning.
+public machine derive_secret(
+    salt: @[u8],
+    input_key_material: @[u8],
+    info: @[u8],
+    output: @mutable [|secret|::Secret<u8>]
+) -> bool8
+    requires salt.length in |sha256|::InputLength && input_key_material.length in |hmac|::MessageLength && info.length in InfoLength
+    ensures result == (output.length in OutputLength)
+    reaches none
+{
+    transition output.length in OutputLength {
+        false -> false,
+        true -> derive_secret_valid(salt, input_key_material, info, output)
+    }
+
+    machine derive_secret_valid(
+        salt: @[u8],
+        input_key_material: @[u8],
+        info: @[u8],
+        output: @mutable [|secret|::Secret<u8>]
+    ) -> bool8
+        requires salt.length in |sha256|::InputLength && input_key_material.length in |hmac|::MessageLength && info.length in InfoLength
+        requires output.length in OutputLength
+        ensures result == true
+    {
+        mutable extracted_key: [u8; 32] = |hmac|::authenticate(salt, input_key_material);
+        mutable empty: [u8; 32];
+        let written: u64 = expand_secret(@extracted_key, info, output, 0, empty);
+        |wipe|::wipe(@mutable extracted_key[..]);
+        written == output.length
+    }
+}
+
+machine expand_secret(
+    extracted_key: @[u8; 32],
+    info: @[u8],
+    output: @mutable [|secret|::Secret<u8>],
+    block_index: u64,
+    previous: [u8; 32]
+) -> u64
+    requires info.length in InfoLength && output.length in OutputLength
+    requires block_index in BlockIndex && block_index * 32 < output.length
+    ensures result == output.length
+    terminates by 255 - block_index
+    reaches none
+{
+    let offset: u64 = block_index * 32;
+    let previous_bytes: u64 = previous_length(block_index);
+    let counter: [u8; 1] = [counter_byte(block_index)];
+    mutable block: [u8; 32] = |hmac|::parts(@extracted_key[..], @previous[..previous_bytes], info, @counter[..]);
+    let block_end: u64 = end_offset(block_index, output.length);
+    let written: u64 = emit_secret(@block, @mutable output[offset..block_end], 0);
+    let next_prev: [u8; 32] = block;
+    |wipe|::wipe(@mutable block[..]);
+    transition block_index < 254 && (block_index + 1) * 32 < output.length {
+        true -> expand_secret(extracted_key, info, output, block_index + 1, next_prev),
+        false -> offset + written
+    }
+}
+
+machine emit_secret(
+    block: @[u8; 32],
+    destination: @mutable [|secret|::Secret<u8>],
+    byte_index: u64
+) -> u64
+    requires destination.length <= 32 && byte_index <= destination.length
+    ensures result == destination.length
+    terminates by destination.length - byte_index
+    reaches none
+{
+    transition byte_index < destination.length {
+        true -> step_secret(block, destination, byte_index),
+        false -> byte_index
+    }
+
+    machine step_secret(
+        block: @[u8; 32],
+        destination: @mutable [|secret|::Secret<u8>],
+        byte_index: u64
+    ) -> u64
+        requires destination.length <= 32 && byte_index < destination.length
+        ensures result == destination.length
+        terminates by destination.length - byte_index
+    {
+        destination[byte_index] = block[byte_index] as |secret|::Secret<u8>;
+        emit_secret(block, destination, byte_index + 1)
     }
 }
