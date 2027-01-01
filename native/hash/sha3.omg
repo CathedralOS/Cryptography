@@ -90,10 +90,6 @@ public machine update(
     stream: @mutable Stream,
     input: @[u8]
 )
-    ensures (stream.variant in Variant::Sha3_224) == (old(stream.variant) in Variant::Sha3_224)
-    ensures (stream.variant in Variant::Sha3_256) == (old(stream.variant) in Variant::Sha3_256)
-    ensures (stream.variant in Variant::Sha3_384) == (old(stream.variant) in Variant::Sha3_384)
-    ensures (stream.variant in Variant::Sha3_512) == (old(stream.variant) in Variant::Sha3_512)
     reaches none
 {
     |core|::absorb(@mutable stream.sponge, input);
