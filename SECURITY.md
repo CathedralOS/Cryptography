@@ -67,7 +67,7 @@ manage key distribution/PKI, or provide replay protection.
     available.
 * **Timing and erasure boundaries:** Tag comparisons and secret arithmetic in
   `{crypto_native}` are audited on emitted x86-64 and ARM64 machine code by
-  [`tools/constant_time/`](tools/constant_time/) (112 policy entries / 114
+  [`tools/constant_time/`](tools/constant_time/) (117 policy entries / 119
   compiled symbols across 14 binaries, including X25519/Ed25519 scalar
   multiplication and signing, 100% of ML-KEM-768 and ML-DSA-65
   NTT/INTT/basemul/decryption/signing loops, `native/secret.omg`, all opt-in

@@ -4,6 +4,7 @@
 // zeroized before returning; every entropy failure fails closed and wipes
 // caller-supplied secret storage.
 use random.omg as csprng;
+use {crypto_native}/aead/xchacha20_poly1305.omg as xchacha;
 use {crypto_native}/curve25519/ed25519.omg;
 use {crypto_native}/curve25519/x25519.omg;
 use {crypto_native}/hpke/hpke.omg;
@@ -299,4 +300,15 @@ public machine generate_hpke_ephemeral_ikm(
     reaches |random|::Random
 {
     blocks? |csprng|::fill_secret::<32>(ikm_storage)
+}
+
+// Draw a fresh 24-byte (192-bit) OS-random nonce for XChaCha20-Poly1305.
+// Fails closed with full zeroization on entropy error.
+public machine generate_xchacha20_nonce(
+    nonce_out: @mutable |xchacha|::Nonce
+) -> bool8
+    blocks?
+    reaches |random|::Random
+{
+    blocks? |csprng|::fill_secret::<24>(@mutable nonce_out.bytes)
 }

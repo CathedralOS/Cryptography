@@ -1,9 +1,11 @@
 // Pure-Omega (`reaches none`) RFC 8439, edge-case, and linear session tests
 // for native ChaCha20-Poly1305.
+use {crypto_native}/aead/aes256_gcm.omg as gcm;
 use {crypto_native}/aead/chacha20.omg;
 use {crypto_native}/aead/chacha20_simd.omg;
 use {crypto_native}/aead/poly1305.omg;
 use {crypto_native}/aead/chacha20_poly1305.omg as aead;
+use {crypto_native}/aead/xchacha20_poly1305.omg as xaead;
 use {crypto_native}/aead/session.omg;
 use {crypto_native}/wipe.omg;
 use aes256_gcm_tests.omg;
@@ -20,6 +22,7 @@ machine main()
     check_wycheproof_aead_edges();
     check_linear_session();
     check_wipe();
+    check_xchacha20_poly1305_and_in_place();
     |aes256_gcm_tests|::run_all();
 }
 
@@ -595,4 +598,143 @@ machine check_wipe()
     |wipe|::wipe(@mutable bytes[1u64..4u64]);
     |wipe|::wipe(@mutable bytes[4u64..4u64]);
     require_true(bytes[0] == 71u8 && bytes[1] == 0u8 && bytes[2] == 0u8 && bytes[3] == 0u8 && bytes[4] == 85u8);
+}
+
+// draft-irtf-cfrg-xchacha §2.2.1 (HChaCha20), §A.3.1 (XChaCha20-Poly1305),
+// plus in-place AEAD seal/open and failure zeroization across all three AEADs.
+machine check_xchacha20_poly1305_and_in_place()
+    crashes? Trap
+    reaches none
+{
+    // §2.2.1 HChaCha20 vector
+    let hkey: [u8; 32] = [
+        0x00u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8, 0x09u8, 0x0au8, 0x0bu8, 0x0cu8, 0x0du8, 0x0eu8, 0x0fu8, 0x10u8, 0x11u8, 0x12u8,
+        0x13u8, 0x14u8, 0x15u8, 0x16u8, 0x17u8, 0x18u8, 0x19u8, 0x1au8, 0x1bu8, 0x1cu8, 0x1du8, 0x1eu8, 0x1fu8
+    ];
+    let hnonce: [u8; 16] = [
+        0x00u8, 0x00u8, 0x00u8, 0x09u8, 0x00u8, 0x00u8, 0x00u8, 0x4au8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x31u8, 0x41u8, 0x59u8, 0x27u8
+    ];
+    let hexp: [u8; 32] = [
+        0x82u8, 0x41u8, 0x3bu8, 0x42u8, 0x27u8, 0xb2u8, 0x7bu8, 0xfeu8, 0xd3u8, 0x0eu8, 0x42u8, 0x50u8, 0x8au8, 0x87u8, 0x7du8, 0x73u8, 0xa0u8, 0xf9u8, 0xe4u8,
+        0xd5u8, 0x8au8, 0x74u8, 0xa8u8, 0x53u8, 0xc1u8, 0x2eu8, 0xc4u8, 0x13u8, 0x26u8, 0xd3u8, 0xecu8, 0xdcu8
+    ];
+    let hgot: [u8; 32] = |xaead|::hchacha20(@hkey, @hnonce);
+    require_true(slices_equal(@hgot[..], @hexp[..], 0));
+
+    // §A.3.1 XChaCha20-Poly1305 AEAD vector
+    let key_bytes: [u8; 32] = [
+        0x80u8, 0x81u8, 0x82u8, 0x83u8, 0x84u8, 0x85u8, 0x86u8, 0x87u8, 0x88u8, 0x89u8, 0x8au8, 0x8bu8, 0x8cu8, 0x8du8, 0x8eu8, 0x8fu8, 0x90u8, 0x91u8, 0x92u8,
+        0x93u8, 0x94u8, 0x95u8, 0x96u8, 0x97u8, 0x98u8, 0x99u8, 0x9au8, 0x9bu8, 0x9cu8, 0x9du8, 0x9eu8, 0x9fu8
+    ];
+    let xnonce: |xaead|::Nonce = |xaead|::Nonce {
+        bytes: [
+            0x40u8, 0x41u8, 0x42u8, 0x43u8, 0x44u8, 0x45u8, 0x46u8, 0x47u8, 0x48u8, 0x49u8, 0x4au8, 0x4bu8, 0x4cu8, 0x4du8, 0x4eu8, 0x4fu8, 0x50u8, 0x51u8,
+            0x52u8, 0x53u8, 0x54u8, 0x55u8, 0x56u8, 0x57u8
+        ]
+    };
+    let aad: [u8; 12] = [
+        0x50u8, 0x51u8, 0x52u8, 0x53u8, 0xc0u8, 0xc1u8, 0xc2u8, 0xc3u8, 0xc4u8, 0xc5u8, 0xc6u8, 0xc7u8
+    ];
+    let pt: @[u8] = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+    let exp_ct: [u8; 114] = [
+        0xbdu8, 0x6du8, 0x17u8, 0x9du8, 0x3eu8, 0x83u8, 0xd4u8, 0x3bu8, 0x95u8, 0x76u8, 0x57u8, 0x94u8, 0x93u8, 0xc0u8, 0xe9u8, 0x39u8, 0x57u8, 0x2au8, 0x17u8,
+        0x00u8, 0x25u8, 0x2bu8, 0xfau8, 0xccu8, 0xbeu8, 0xd2u8, 0x90u8, 0x2cu8, 0x21u8, 0x39u8, 0x6cu8, 0xbbu8, 0x73u8, 0x1cu8, 0x7fu8, 0x1bu8, 0x0bu8, 0x4au8,
+        0xa6u8, 0x44u8, 0x0bu8, 0xf3u8, 0xa8u8, 0x2fu8, 0x4eu8, 0xdau8, 0x7eu8, 0x39u8, 0xaeu8, 0x64u8, 0xc6u8, 0x70u8, 0x8cu8, 0x54u8, 0xc2u8, 0x16u8, 0xcbu8,
+        0x96u8, 0xb7u8, 0x2eu8, 0x12u8, 0x13u8, 0xb4u8, 0x52u8, 0x2fu8, 0x8cu8, 0x9bu8, 0xa4u8, 0x0du8, 0xb5u8, 0xd9u8, 0x45u8, 0xb1u8, 0x1bu8, 0x69u8, 0xb9u8,
+        0x82u8, 0xc1u8, 0xbbu8, 0x9eu8, 0x3fu8, 0x3fu8, 0xacu8, 0x2bu8, 0xc3u8, 0x69u8, 0x48u8, 0x8fu8, 0x76u8, 0xb2u8, 0x38u8, 0x35u8, 0x65u8, 0xd3u8, 0xffu8,
+        0xf9u8, 0x21u8, 0xf9u8, 0x66u8, 0x4cu8, 0x97u8, 0x63u8, 0x7du8, 0xa9u8, 0x76u8, 0x88u8, 0x12u8, 0xf6u8, 0x15u8, 0xc6u8, 0x8bu8, 0x13u8, 0xb5u8, 0x2eu8
+    ];
+    let exp_tag: [u8; 16] = [
+        0xc0u8, 0x87u8, 0x59u8, 0x24u8, 0xc1u8, 0xc7u8, 0x98u8, 0x79u8, 0x47u8, 0xdeu8, 0xafu8, 0xd8u8, 0x78u8, 0x0au8, 0xcfu8, 0x49u8
+    ];
+
+    let xkey: |xaead|::Key<'_> = |xaead|::Key { bytes: @key_bytes };
+    mutable ct: [u8; 114];
+    mutable tag: |xaead|::Tag = |xaead|::Tag { .. };
+    require_true(|xaead|::seal(@xkey, @xnonce, @aad[..], pt, @mutable ct[..], @mutable tag) in |xaead|::Status::Success);
+    require_true(slices_equal(@ct[..], @exp_ct[..], 0));
+    require_true(slices_equal(@tag.bytes[..], @exp_tag[..], 0));
+
+    mutable out: [u8; 114];
+    require_true(|xaead|::open(@xkey, @xnonce, @aad[..], @ct[..], @tag, @mutable out[..]) in |xaead|::Status::Success);
+    require_true(slices_equal(@out[..], pt, 0));
+
+    // In-place XChaCha20-Poly1305 seal + open + tamper zeroization
+    mutable xbuf: [u8; 114];
+    copy_into_slice(pt, @mutable xbuf[..], 0);
+    mutable xtag_ip: |xaead|::Tag = |xaead|::Tag { .. };
+    require_true(|xaead|::seal_in_place(@xkey, @xnonce, @aad[..], @mutable xbuf[..], @mutable xtag_ip) in |xaead|::Status::Success);
+    require_true(slices_equal(@xbuf[..], @exp_ct[..], 0));
+    require_true(slices_equal(@xtag_ip.bytes[..], @exp_tag[..], 0));
+    require_true(|xaead|::open_in_place(@xkey, @xnonce, @aad[..], @mutable xbuf[..], @xtag_ip) in |xaead|::Status::Success);
+    require_true(slices_equal(@xbuf[..], pt, 0));
+    mutable bad_xtag: |xaead|::Tag = xtag_ip;
+    bad_xtag.bytes[0] = bad_xtag.bytes[0] ^ 1u8;
+    require_true(|xaead|::open_in_place(@xkey, @xnonce, @aad[..], @mutable xbuf[..], @bad_xtag) in |xaead|::Status::Rejected);
+    require_true(all_zero(@xbuf[..], 0));
+
+    // In-place ChaCha20-Poly1305 seal + open + tamper zeroization (multi-block > 64 bytes)
+    let ckey: |aead|::Key<'_> = |aead|::Key { bytes: @key_bytes };
+    let cnonce: |aead|::Nonce = |aead|::Nonce { bytes: aad };
+    mutable cbuf: [u8; 114];
+    mutable cref: [u8; 114];
+    copy_into_slice(pt, @mutable cbuf[..], 0);
+    mutable ctag: |aead|::Tag = |aead|::Tag { .. };
+    mutable ctag_ref: |aead|::Tag = |aead|::Tag { .. };
+    require_true(|aead|::seal(@ckey, @cnonce, @aad[..], pt, @mutable cref[..], @mutable ctag_ref) in |aead|::Status::Success);
+    require_true(|aead|::seal_in_place(@ckey, @cnonce, @aad[..], @mutable cbuf[..], @mutable ctag) in |aead|::Status::Success);
+    require_true(slices_equal(@cbuf[..], @cref[..], 0));
+    require_true(slices_equal(@ctag.bytes[..], @ctag_ref.bytes[..], 0));
+    require_true(|aead|::open_in_place(@ckey, @cnonce, @aad[..], @mutable cbuf[..], @ctag) in |aead|::Status::Success);
+    require_true(slices_equal(@cbuf[..], pt, 0));
+    mutable bad_ctag: |aead|::Tag = ctag;
+    bad_ctag.bytes[15] = bad_ctag.bytes[15] ^ 0x80u8;
+    require_true(|aead|::open_in_place(@ckey, @cnonce, @aad[..], @mutable cbuf[..], @bad_ctag) in |aead|::Status::Rejected);
+    require_true(all_zero(@cbuf[..], 0));
+
+    // In-place AES-256-GCM seal + open + tamper zeroization (multi-block > 64 bytes)
+    let gkey: |gcm|::Key<'_> = |gcm|::Key { bytes: @key_bytes };
+    let gnonce: |gcm|::Nonce = |gcm|::Nonce { bytes: aad };
+    mutable gbuf: [u8; 114];
+    mutable gref: [u8; 114];
+    copy_into_slice(pt, @mutable gbuf[..], 0);
+    mutable gtag: |gcm|::Tag = |gcm|::Tag { .. };
+    mutable gtag_ref: |gcm|::Tag = |gcm|::Tag { .. };
+    require_true(|gcm|::seal(@gkey, @gnonce, @aad[..], pt, @mutable gref[..], @mutable gtag_ref) in |gcm|::Status::Success);
+    require_true(|gcm|::seal_in_place(@gkey, @gnonce, @aad[..], @mutable gbuf[..], @mutable gtag) in |gcm|::Status::Success);
+    require_true(slices_equal(@gbuf[..], @gref[..], 0));
+    require_true(slices_equal(@gtag.bytes[..], @gtag_ref.bytes[..], 0));
+    require_true(|gcm|::open_in_place(@gkey, @gnonce, @aad[..], @mutable gbuf[..], @gtag) in |gcm|::Status::Success);
+    require_true(slices_equal(@gbuf[..], pt, 0));
+    mutable bad_gtag: |gcm|::Tag = gtag;
+    bad_gtag.bytes[7] = bad_gtag.bytes[7] ^ 0x04u8;
+    require_true(|gcm|::open_in_place(@gkey, @gnonce, @aad[..], @mutable gbuf[..], @bad_gtag) in |gcm|::Status::Rejected);
+    require_true(all_zero(@gbuf[..], 0));
+}
+
+machine copy_into_slice(
+    src: @[u8],
+    dst: @mutable [u8],
+    index: u64
+)
+    requires src.length == dst.length && index <= src.length
+    terminates by src.length - index
+    reaches none
+{
+    transition index < src.length {
+        true -> step(src, dst, index),
+        false -> {}
+    }
+
+    machine step(
+        src: @[u8],
+        dst: @mutable [u8],
+        index: u64
+    )
+        requires src.length == dst.length && index < src.length
+        terminates by src.length - index
+    {
+        dst[index] = src[index];
+        copy_into_slice(src, dst, index + 1)
+    }
 }

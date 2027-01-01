@@ -627,3 +627,115 @@ machine xor_select_secret_chunk(
         xor_select_secret_chunk(keystream, ok, ct_chunk, pt_chunk, index + 1u64)
     }
 }
+
+// Seal plaintext in place into ciphertext and produce the 16-byte GCM tag.
+public machine seal_in_place<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    buffer: @mutable [u8],
+    tag: @mutable Tag
+) -> Status
+    requires aad.length in |ghash|::GhashLength && buffer.length in |aes256|::GctrLength
+    reaches none
+{
+    mutable rk: [u8; 240];
+    |aes256|::expand_key(key.bytes, @mutable rk);
+    |aes256|::gctr_stream_in_place(@rk, @nonce.bytes, buffer);
+    let computed: [u8; 16] = compute_tag(@rk, @nonce.bytes, aad, @$buffer);
+    |wipe|::wipe(@mutable rk[..]);
+    |aes256|::clear_round_keys(@mutable rk, 0);
+    $tag = Tag { bytes: computed };
+    Status::Success
+}
+
+// Authenticate ciphertext in place before decrypting. Any authentication
+// failure observably and provably zeroes every byte of `buffer`.
+public machine open_in_place<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    buffer: @mutable [u8],
+    tag: @Tag
+) -> Status
+    requires aad.length in |ghash|::GhashLength && buffer.length in |aes256|::GctrLength
+    ensures (result in Status::Success) || buffer.length == 0 || buffer[0] == 0
+    reaches none
+{
+    transition buffer.length == 0 {
+        true -> open_in_place_empty(key, nonce, aad, buffer, tag),
+        false -> open_in_place_witnessed(key, nonce, aad, buffer, tag, 0)
+    }
+
+    machine open_in_place_empty<'k>(
+        key: @Key<'k>,
+        nonce: @Nonce,
+        aad: @[u8],
+        buffer: @mutable [u8],
+        tag: @Tag
+    ) -> Status
+        requires aad.length in |ghash|::GhashLength && buffer.length == 0
+    {
+        mutable rk: [u8; 240];
+        |aes256|::expand_key(key.bytes, @mutable rk);
+        let expected: [u8; 16] = compute_tag(@rk, @nonce.bytes, aad, @$buffer);
+        |wipe|::wipe(@mutable rk[..]);
+        |aes256|::clear_round_keys(@mutable rk, 0);
+        let ok: bool8 = equal16(@expected, @tag.bytes);
+        transition ok {
+            true -> Status::Success,
+            false -> Status::Rejected
+        }
+    }
+}
+
+public machine open_in_place_witnessed<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    buffer: @mutable [u8],
+    tag: @Tag,
+    target [erased]: u64
+) -> Status
+    requires aad.length in |ghash|::GhashLength && buffer.length in |aes256|::GctrLength && target < buffer.length
+    ensures (result in Status::Success) || buffer[target] == 0
+    reaches none
+{
+    mutable rk: [u8; 240];
+    |aes256|::expand_key(key.bytes, @mutable rk);
+    let expected: [u8; 16] = compute_tag(@rk, @nonce.bytes, aad, @$buffer);
+    let ok: bool8 = equal16(@expected, @tag.bytes);
+    transition ok {
+        true -> decrypt_in_place(@mutable rk, nonce, buffer),
+        false -> reject_in_place(@mutable rk, buffer, target)
+    }
+
+    machine decrypt_in_place(
+        rk: @mutable [u8; 240],
+        nonce: @Nonce,
+        buffer: @mutable [u8]
+    ) -> Status
+        requires buffer.length in |aes256|::GctrLength
+        ensures result in Status::Success
+    {
+        |aes256|::gctr_stream_in_place(@$rk, @nonce.bytes, buffer);
+        |wipe|::wipe(@mutable rk[..]);
+        |aes256|::clear_round_keys(rk, 0);
+        Status::Success
+    }
+
+    machine reject_in_place(
+        rk: @mutable [u8; 240],
+        buffer: @mutable [u8],
+        target [erased]: u64
+    ) -> Status
+        requires target < buffer.length
+        ensures result in Status::Rejected && buffer[target] == 0
+    {
+        |wipe|::wipe(@mutable rk[..]);
+        |aes256|::clear_round_keys(rk, 0);
+        |wipe|::wipe(buffer);
+        clear_slice_witnessed(buffer, 0, target);
+        Status::Rejected
+    }
+}

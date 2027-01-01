@@ -1,6 +1,7 @@
 // RFC 8439 sections 2.1-2.4: pure-Omega ChaCha20 block function and
 // counter-overflow-proved stream XOR.
 use aead/chacha20_simd.omg;
+use wipe.omg;
 use {omega}/language/core/proof/foundation.omg as proof;
 
 // RFC 8439 section 2.8 reserves block counter 0 for the Poly1305 one-time key
@@ -383,6 +384,79 @@ public machine block(
     serialize(finished)
 }
 
+// draft-irtf-cfrg-xchacha §2.2: HChaCha20 subkey derivation.
+// Initializes the ChaCha20 matrix with the 32-byte key and 16-byte input
+// nonce, runs 20 rounds WITHOUT adding the initial state back, and returns
+// words 0..3 and 12..15 serialized in little-endian (32 bytes).
+public machine hchacha20(
+    key: @[u8; 32],
+    nonce16: @[u8; 16]
+) -> [u8; 32]
+    reaches none
+{
+    let initial: BlockState = BlockState {
+        w0: CONST_0,
+        w1: CONST_1,
+        w2: CONST_2,
+        w3: CONST_3,
+        w4: load_le32(key[0], key[1], key[2], key[3]),
+        w5: load_le32(key[4], key[5], key[6], key[7]),
+        w6: load_le32(key[8], key[9], key[10], key[11]),
+        w7: load_le32(key[12], key[13], key[14], key[15]),
+        w8: load_le32(key[16], key[17], key[18], key[19]),
+        w9: load_le32(key[20], key[21], key[22], key[23]),
+        w10: load_le32(key[24], key[25], key[26], key[27]),
+        w11: load_le32(key[28], key[29], key[30], key[31]),
+        w12: load_le32(nonce16[0], nonce16[1], nonce16[2], nonce16[3]),
+        w13: load_le32(nonce16[4], nonce16[5], nonce16[6], nonce16[7]),
+        w14: load_le32(nonce16[8], nonce16[9], nonce16[10], nonce16[11]),
+        w15: load_le32(nonce16[12], nonce16[13], nonce16[14], nonce16[15])
+    };
+    let mixed: BlockState = run_double_rounds(initial, 10);
+    let b0: [u8; 4] = store_le32(mixed.w0);
+    let b1: [u8; 4] = store_le32(mixed.w1);
+    let b2: [u8; 4] = store_le32(mixed.w2);
+    let b3: [u8; 4] = store_le32(mixed.w3);
+    let b12: [u8; 4] = store_le32(mixed.w12);
+    let b13: [u8; 4] = store_le32(mixed.w13);
+    let b14: [u8; 4] = store_le32(mixed.w14);
+    let b15: [u8; 4] = store_le32(mixed.w15);
+    [
+        b0[0],
+        b0[1],
+        b0[2],
+        b0[3],
+        b1[0],
+        b1[1],
+        b1[2],
+        b1[3],
+        b2[0],
+        b2[1],
+        b2[2],
+        b2[3],
+        b3[0],
+        b3[1],
+        b3[2],
+        b3[3],
+        b12[0],
+        b12[1],
+        b12[2],
+        b12[3],
+        b13[0],
+        b13[1],
+        b13[2],
+        b13[3],
+        b14[0],
+        b14[1],
+        b14[2],
+        b14[3],
+        b15[0],
+        b15[1],
+        b15[2],
+        b15[3]
+    ]
+}
+
 // XOR input with the ChaCha20 keystream starting at initial_counter.
 // The precondition guarantees the 32-bit block counter never wraps across any
 // block of the message, so counter + 1 uses checked arithmetic.
@@ -478,5 +552,98 @@ machine xor_bytes(
         let mixed: u8 = xor_byte(input[index], keystream[index]);
         output[index] = mixed;
         xor_bytes(keystream, input, output, index + 1)
+    }
+}
+
+// In-place ChaCha20 keystream XOR with proved counter-overflow safety and
+// observable keystream zeroization after each 64-byte block.
+public machine xor_stream_in_place(
+    key: @[u8; 32],
+    initial_counter: u32,
+    nonce: @[u8; 12],
+    buffer: @mutable [u8]
+)
+    requires embed(buffer.length) + embed(initial_counter) * 64 <= 274877906944
+    reaches none
+{
+    transition {
+        buffer.length == 0 -> {},
+        _ -> xor_blocks_in_place(key, initial_counter as u64, nonce, buffer, 0)
+    }
+}
+
+machine xor_blocks_in_place(
+    key: @[u8; 32],
+    counter: u64,
+    nonce: @[u8; 12],
+    buffer: @mutable [u8],
+    offset: u64
+)
+    requires offset < buffer.length && counter <= 4294967295
+    requires embed(buffer.length) - embed(offset) + embed(counter) * 64 <= 274877906944
+    terminates by buffer.length - offset
+    reaches none
+{
+    let remaining: u64 = buffer.length - offset;
+    transition {
+        remaining > 64 -> step_more(key, counter, nonce, buffer, offset),
+        _ -> finish_tail(key, counter, nonce, @mutable buffer[offset..])
+    }
+
+    machine step_more(
+        key: @[u8; 32],
+        counter: u64,
+        nonce: @[u8; 12],
+        buffer: @mutable [u8],
+        offset: u64
+    )
+        requires offset < buffer.length && buffer.length - offset > 64
+        requires counter <= 4294967295 && embed(buffer.length) - embed(offset) + embed(counter) * 64 <= 274877906944
+        terminates by buffer.length - offset
+    {
+        mutable keystream: [u8; 64] = |chacha20_simd|::block_simd(key, counter as u32, nonce);
+        xor_bytes_in_place(@keystream, @mutable buffer[offset..offset + 64], 0);
+        |wipe|::wipe(@mutable keystream[..]);
+        xor_blocks_in_place(key, counter + 1, nonce, buffer, offset + 64)
+    }
+
+    machine finish_tail(
+        key: @[u8; 32],
+        counter: u64,
+        nonce: @[u8; 12],
+        tail: @mutable [u8]
+    )
+        requires tail.length <= 64 && counter <= 4294967295
+    {
+        mutable keystream: [u8; 64] = |chacha20_simd|::block_simd(key, counter as u32, nonce);
+        xor_bytes_in_place(@keystream, tail, 0);
+        |wipe|::wipe(@mutable keystream[..]);
+    }
+}
+
+machine xor_bytes_in_place(
+    keystream: @[u8; 64],
+    buffer: @mutable [u8],
+    index: u64
+)
+    requires buffer.length <= 64 && index <= buffer.length
+    terminates by buffer.length - index
+    reaches none
+{
+    transition {
+        index < buffer.length -> step(keystream, buffer, index),
+        _ -> {}
+    }
+
+    machine step(
+        keystream: @[u8; 64],
+        buffer: @mutable [u8],
+        index: u64
+    )
+        requires buffer.length <= 64 && index < buffer.length
+        terminates by buffer.length - index
+    {
+        buffer[index] = xor_byte(buffer[index], keystream[index]);
+        xor_bytes_in_place(keystream, buffer, index + 1)
     }
 }

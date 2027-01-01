@@ -578,3 +578,106 @@ machine xor_select_secret_chunk(
         xor_select_secret_chunk(keystream, ok, ct_chunk, pt_chunk, index + 1u64)
     }
 }
+
+// Seal plaintext in place into ciphertext and produce the 16-byte Poly1305 tag.
+public machine seal_in_place<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    buffer: @mutable [u8],
+    tag: @mutable Tag
+) -> Status
+    requires buffer.length in |chacha20|::EncryptLength
+    reaches none
+{
+    mutable otk: [u8; 32] = poly1305_key_gen(key.bytes, @nonce.bytes);
+    |chacha20|::xor_stream_in_place(key.bytes, 1, @nonce.bytes, buffer);
+    let computed: [u8; 16] = |poly1305|::aead_tag(@otk, aad, @$buffer);
+    |wipe|::wipe(@mutable otk[..]);
+    $tag = Tag { bytes: computed };
+    Status::Success
+}
+
+// Authenticate ciphertext in place before decrypting. Any authentication
+// failure observably and provably zeroes every byte of `buffer`.
+public machine open_in_place<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    buffer: @mutable [u8],
+    tag: @Tag
+) -> Status
+    requires buffer.length in |chacha20|::EncryptLength
+    ensures (result in Status::Success) || buffer.length == 0 || buffer[0] == 0
+    reaches none
+{
+    transition buffer.length == 0 {
+        true -> open_in_place_empty(key, nonce, aad, buffer, tag),
+        false -> open_in_place_witnessed(key, nonce, aad, buffer, tag, 0)
+    }
+
+    machine open_in_place_empty<'k>(
+        key: @Key<'k>,
+        nonce: @Nonce,
+        aad: @[u8],
+        buffer: @mutable [u8],
+        tag: @Tag
+    ) -> Status
+        requires buffer.length == 0
+    {
+        mutable otk: [u8; 32] = poly1305_key_gen(key.bytes, @nonce.bytes);
+        let expected: [u8; 16] = |poly1305|::aead_tag(@otk, aad, @$buffer);
+        |wipe|::wipe(@mutable otk[..]);
+        let ok: bool8 = equal16(@expected, @tag.bytes);
+        transition ok {
+            true -> Status::Success,
+            false -> Status::Rejected
+        }
+    }
+}
+
+public machine open_in_place_witnessed<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    buffer: @mutable [u8],
+    tag: @Tag,
+    target [erased]: u64
+) -> Status
+    requires buffer.length in |chacha20|::EncryptLength && target < buffer.length
+    ensures (result in Status::Success) || buffer[target] == 0
+    reaches none
+{
+    mutable otk: [u8; 32] = poly1305_key_gen(key.bytes, @nonce.bytes);
+    let expected: [u8; 16] = |poly1305|::aead_tag(@otk, aad, @$buffer);
+    |wipe|::wipe(@mutable otk[..]);
+    let ok: bool8 = equal16(@expected, @tag.bytes);
+    transition ok {
+        true -> decrypt_in_place(key, nonce, buffer),
+        false -> reject_in_place(buffer, target)
+    }
+
+    machine decrypt_in_place<'k>(
+        key: @Key<'k>,
+        nonce: @Nonce,
+        buffer: @mutable [u8]
+    ) -> Status
+        requires buffer.length in |chacha20|::EncryptLength
+        ensures result in Status::Success
+    {
+        |chacha20|::xor_stream_in_place(key.bytes, 1, @nonce.bytes, buffer);
+        Status::Success
+    }
+
+    machine reject_in_place(
+        buffer: @mutable [u8],
+        target [erased]: u64
+    ) -> Status
+        requires target < buffer.length
+        ensures result in Status::Rejected && buffer[target] == 0
+    {
+        |wipe|::wipe(buffer);
+        clear_slice_witnessed(buffer, 0, target);
+        Status::Rejected
+    }
+}

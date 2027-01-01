@@ -1,0 +1,280 @@
+// draft-irtf-cfrg-xchacha: pure-Omega (`reaches none`) XChaCha20-Poly1305 AEAD
+// with 192-bit (24-byte) random-safe nonces built on HChaCha20 subkey
+// derivation and RFC 8439 ChaCha20-Poly1305. Every derived 32-byte subkey is
+// observably wiped via `native/wipe.omg` before returning.
+use aead/chacha20.omg;
+use aead/chacha20_poly1305.omg as inner;
+use wipe.omg;
+use {omega}/language/core/secret.omg;
+
+public const KEY_BYTES: u64 = 32;
+public const NONCE_BYTES: u64 = 24;
+public const TAG_BYTES: u64 = 16;
+public const MAX_PLAINTEXT_BYTES: u64 = |chacha20|::MAX_ENCRYPT_BYTES;
+
+public data Key<'storage> {
+    bytes: @'storage [u8; 32];
+}
+
+public data Nonce [copy] {
+    bytes: [u8; 24];
+}
+
+public data Tag [copy] {
+    bytes: [u8; 16];
+}
+
+public data Status [copy] {
+    case Success;
+    case Rejected;
+    case InvalidInput;
+}
+
+public machine equal16(
+    first: @[u8; 16],
+    second: @[u8; 16]
+) -> bool8
+    reaches none
+{
+    |inner|::equal16(first, second)
+}
+
+public machine equal16_secret(
+    first: @[u8; 16],
+    second: @[u8; 16]
+) -> |secret|::Secret<bool8>
+    reaches none
+{
+    |inner|::equal16_secret(first, second)
+}
+
+// Re-export HChaCha20 subkey derivation (draft-irtf-cfrg-xchacha §2.2).
+public machine hchacha20(
+    key: @[u8; 32],
+    nonce16: @[u8; 16]
+) -> [u8; 32]
+    reaches none
+{
+    |chacha20|::hchacha20(key, nonce16)
+}
+
+machine nonce_prefix16(
+    nonce: @Nonce
+) -> [u8; 16]
+    reaches none
+{
+    [
+        nonce.bytes[0],
+        nonce.bytes[1],
+        nonce.bytes[2],
+        nonce.bytes[3],
+        nonce.bytes[4],
+        nonce.bytes[5],
+        nonce.bytes[6],
+        nonce.bytes[7],
+        nonce.bytes[8],
+        nonce.bytes[9],
+        nonce.bytes[10],
+        nonce.bytes[11],
+        nonce.bytes[12],
+        nonce.bytes[13],
+        nonce.bytes[14],
+        nonce.bytes[15]
+    ]
+}
+
+machine inner_nonce12(
+    nonce: @Nonce
+) -> |inner|::Nonce
+    reaches none
+{
+    |inner|::Nonce {
+        bytes: [
+            0u8,
+            0u8,
+            0u8,
+            0u8,
+            nonce.bytes[16],
+            nonce.bytes[17],
+            nonce.bytes[18],
+            nonce.bytes[19],
+            nonce.bytes[20],
+            nonce.bytes[21],
+            nonce.bytes[22],
+            nonce.bytes[23]
+        ]
+    }
+}
+
+machine map_status(
+    status: |inner|::Status
+) -> Status
+    ensures (result in Status::Success) == (status in |inner|::Status::Success)
+    reaches none
+{
+    transition status {
+        |inner|::Status::Success -> Status::Success,
+        |inner|::Status::Rejected -> Status::Rejected,
+        |inner|::Status::Exhausted -> Status::InvalidInput,
+        |inner|::Status::InvalidInput -> Status::InvalidInput
+    }
+}
+
+// Seal plaintext and AAD under a 32-byte key and 24-byte nonce.
+public machine seal<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    plaintext: @[u8],
+    ciphertext: @mutable [u8],
+    tag: @mutable Tag
+) -> Status
+    requires plaintext.length in |chacha20|::EncryptLength
+    reaches none
+{
+    let prefix: [u8; 16] = nonce_prefix16(nonce);
+    mutable subkey: [u8; 32] = |chacha20|::hchacha20(key.bytes, @prefix);
+    let sub_key: |inner|::Key<'_> = |inner|::Key { bytes: @subkey };
+    let sub_nonce: |inner|::Nonce = inner_nonce12(nonce);
+    mutable inner_tag: |inner|::Tag = |inner|::Tag { .. };
+    let status: |inner|::Status = |inner|::seal(@sub_key, @sub_nonce, aad, plaintext, ciphertext, @mutable inner_tag);
+    |wipe|::wipe(@mutable subkey[..]);
+    $tag = Tag { bytes: inner_tag.bytes };
+    map_status(status)
+}
+
+// Authenticate and decrypt ciphertext under a 32-byte key and 24-byte nonce.
+// Zeroes plaintext on any authentication or length failure.
+public machine open<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [u8]
+) -> Status
+    requires ciphertext.length in |chacha20|::EncryptLength
+    ensures (result in Status::Success) || plaintext.length == 0 || plaintext[0] == 0
+    reaches none
+{
+    let prefix: [u8; 16] = nonce_prefix16(nonce);
+    mutable subkey: [u8; 32] = |chacha20|::hchacha20(key.bytes, @prefix);
+    let sub_key: |inner|::Key<'_> = |inner|::Key { bytes: @subkey };
+    let sub_nonce: |inner|::Nonce = inner_nonce12(nonce);
+    let inner_tag: |inner|::Tag = |inner|::Tag { bytes: tag.bytes };
+    let status: |inner|::Status = |inner|::open(@sub_key, @sub_nonce, aad, ciphertext, @inner_tag, plaintext);
+    |wipe|::wipe(@mutable subkey[..]);
+    map_status(status)
+}
+
+public machine open_witnessed<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [u8],
+    target [erased]: u64
+) -> Status
+    requires ciphertext.length in |chacha20|::EncryptLength && target < plaintext.length
+    ensures (result in Status::Success) || plaintext[target] == 0
+    reaches none
+{
+    let prefix: [u8; 16] = nonce_prefix16(nonce);
+    mutable subkey: [u8; 32] = |chacha20|::hchacha20(key.bytes, @prefix);
+    let sub_key: |inner|::Key<'_> = |inner|::Key { bytes: @subkey };
+    let sub_nonce: |inner|::Nonce = inner_nonce12(nonce);
+    let inner_tag: |inner|::Tag = |inner|::Tag { bytes: tag.bytes };
+    let status: |inner|::Status = |inner|::open_witnessed(@sub_key, @sub_nonce, aad, ciphertext, @inner_tag, plaintext, target);
+    |wipe|::wipe(@mutable subkey[..]);
+    map_status(status)
+}
+
+// Opt-in secret open returning `Secret<bool8>` with branchless `Secret<u8>`
+// plaintext masking on authentication failure (zero secret branches).
+public machine open_secret<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [|secret|::Secret<u8>]
+) -> |secret|::Secret<bool8>
+    requires ciphertext.length in |chacha20|::EncryptLength
+    reaches none
+{
+    let prefix: [u8; 16] = nonce_prefix16(nonce);
+    mutable subkey: [u8; 32] = |chacha20|::hchacha20(key.bytes, @prefix);
+    let sub_key: |inner|::Key<'_> = |inner|::Key { bytes: @subkey };
+    let sub_nonce: |inner|::Nonce = inner_nonce12(nonce);
+    let inner_tag: |inner|::Tag = |inner|::Tag { bytes: tag.bytes };
+    let ok: |secret|::Secret<bool8> = |inner|::open_secret(@sub_key, @sub_nonce, aad, ciphertext, @inner_tag, plaintext);
+    |wipe|::wipe(@mutable subkey[..]);
+    ok
+}
+
+// Seal plaintext in place into ciphertext + 16-byte tag under a 24-byte nonce.
+public machine seal_in_place<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    buffer: @mutable [u8],
+    tag: @mutable Tag
+) -> Status
+    requires buffer.length in |chacha20|::EncryptLength
+    reaches none
+{
+    let prefix: [u8; 16] = nonce_prefix16(nonce);
+    mutable subkey: [u8; 32] = |chacha20|::hchacha20(key.bytes, @prefix);
+    let sub_key: |inner|::Key<'_> = |inner|::Key { bytes: @subkey };
+    let sub_nonce: |inner|::Nonce = inner_nonce12(nonce);
+    mutable inner_tag: |inner|::Tag = |inner|::Tag { .. };
+    let status: |inner|::Status = |inner|::seal_in_place(@sub_key, @sub_nonce, aad, buffer, @mutable inner_tag);
+    |wipe|::wipe(@mutable subkey[..]);
+    $tag = Tag { bytes: inner_tag.bytes };
+    map_status(status)
+}
+
+// Authenticate and decrypt in place under a 24-byte nonce; zeroes `buffer` on failure.
+public machine open_in_place<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    buffer: @mutable [u8],
+    tag: @Tag
+) -> Status
+    requires buffer.length in |chacha20|::EncryptLength
+    ensures (result in Status::Success) || buffer.length == 0 || buffer[0] == 0
+    reaches none
+{
+    let prefix: [u8; 16] = nonce_prefix16(nonce);
+    mutable subkey: [u8; 32] = |chacha20|::hchacha20(key.bytes, @prefix);
+    let sub_key: |inner|::Key<'_> = |inner|::Key { bytes: @subkey };
+    let sub_nonce: |inner|::Nonce = inner_nonce12(nonce);
+    let inner_tag: |inner|::Tag = |inner|::Tag { bytes: tag.bytes };
+    let status: |inner|::Status = |inner|::open_in_place(@sub_key, @sub_nonce, aad, buffer, @inner_tag);
+    |wipe|::wipe(@mutable subkey[..]);
+    map_status(status)
+}
+
+public machine open_in_place_witnessed<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    buffer: @mutable [u8],
+    tag: @Tag,
+    target [erased]: u64
+) -> Status
+    requires buffer.length in |chacha20|::EncryptLength && target < buffer.length
+    ensures (result in Status::Success) || buffer[target] == 0
+    reaches none
+{
+    let prefix: [u8; 16] = nonce_prefix16(nonce);
+    mutable subkey: [u8; 32] = |chacha20|::hchacha20(key.bytes, @prefix);
+    let sub_key: |inner|::Key<'_> = |inner|::Key { bytes: @subkey };
+    let sub_nonce: |inner|::Nonce = inner_nonce12(nonce);
+    let inner_tag: |inner|::Tag = |inner|::Tag { bytes: tag.bytes };
+    let status: |inner|::Status = |inner|::open_in_place_witnessed(@sub_key, @sub_nonce, aad, buffer, @inner_tag, target);
+    |wipe|::wipe(@mutable subkey[..]);
+    map_status(status)
+}
