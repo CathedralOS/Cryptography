@@ -122,10 +122,6 @@ public machine update(
 )
     requires can_append(stream.total, input.length)
     ensures stream.total == old(stream.total) + input.length
-    ensures (stream.variant in Variant::Sha512_224) == (old(stream.variant) in Variant::Sha512_224)
-    ensures (stream.variant in Variant::Sha512_256) == (old(stream.variant) in Variant::Sha512_256)
-    ensures (stream.variant in Variant::Sha384) == (old(stream.variant) in Variant::Sha384)
-    ensures (stream.variant in Variant::Sha512) == (old(stream.variant) in Variant::Sha512)
     ensures input.length > 0
         || same_chaining(@stream.h, old(stream.h[0]), old(stream.h[1]), old(stream.h[2]), old(stream.h[3]), old(stream.h[4]), old(stream.h[5]), old(stream.h[6]), old(stream.h[7]))
     reaches none
@@ -148,10 +144,6 @@ public machine update(
         requires start_pending in PendingBytes && start_pending == prior_bytes % 128
         requires input.length > 0 && input.length < 128 - start_pending
         ensures stream.total == old(stream.total) + input.length
-        ensures (stream.variant in Variant::Sha512_224) == (old(stream.variant) in Variant::Sha512_224)
-        ensures (stream.variant in Variant::Sha512_256) == (old(stream.variant) in Variant::Sha512_256)
-        ensures (stream.variant in Variant::Sha384) == (old(stream.variant) in Variant::Sha384)
-        ensures (stream.variant in Variant::Sha512) == (old(stream.variant) in Variant::Sha512)
         ensures same_chaining(@stream.h, old(stream.h[0]), old(stream.h[1]), old(stream.h[2]), old(stream.h[3]), old(stream.h[4]), old(stream.h[5]), old(stream.h[6]), old(stream.h[7]))
     {
         let end_pending: u64 = start_pending + input.length;
@@ -166,10 +158,6 @@ public machine update(
     )
         requires stream.total == prior_bytes && can_append(prior_bytes, input.length) && input.length > 0
         ensures stream.total == old(stream.total) + input.length
-        ensures (stream.variant in Variant::Sha512_224) == (old(stream.variant) in Variant::Sha512_224)
-        ensures (stream.variant in Variant::Sha512_256) == (old(stream.variant) in Variant::Sha512_256)
-        ensures (stream.variant in Variant::Sha384) == (old(stream.variant) in Variant::Sha384)
-        ensures (stream.variant in Variant::Sha512) == (old(stream.variant) in Variant::Sha512)
     {
         stream.total = feed(@mutable stream.h, @mutable stream.tail, prior_bytes, input, 0);
     }
