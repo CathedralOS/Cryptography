@@ -7,6 +7,7 @@ public data Arm64Audit [copy] {
     divs: u64;
     cond_branches: u64;
     reg_mem: u64;
+    indirect_branches: u64;
 }
 
 machine load_u32_le(
@@ -28,9 +29,10 @@ machine audit_words(
     offset: u64,
     divs: u64,
     cond_branches: u64,
-    reg_mem: u64
+    reg_mem: u64,
+    indirect_branches: u64
 ) -> Arm64Audit
-    requires offset <= code.length && divs <= offset && cond_branches <= offset && reg_mem <= offset
+    requires offset <= code.length && divs <= offset && cond_branches <= offset && reg_mem <= offset && indirect_branches <= offset
     terminates by code.length - offset
     reaches none
 {
@@ -39,9 +41,10 @@ machine audit_words(
                 ok: offset == code.length,
                 divs: divs,
                 cond_branches: cond_branches,
-                reg_mem: reg_mem
+                reg_mem: reg_mem,
+                indirect_branches: indirect_branches
             },
-        false -> audit_word_step(code, offset, divs, cond_branches, reg_mem)
+        false -> audit_word_step(code, offset, divs, cond_branches, reg_mem, indirect_branches)
     }
 }
 
@@ -50,9 +53,15 @@ machine audit_word_step(
     offset: u64,
     divs: u64,
     cond_branches: u64,
-    reg_mem: u64
+    reg_mem: u64,
+    indirect_branches: u64
 ) -> Arm64Audit
-    requires offset <= code.length && embed(offset) + 4 <= embed(code.length) && divs <= offset && cond_branches <= offset && reg_mem <= offset
+    requires offset <= code.length
+        && embed(offset) + 4 <= embed(code.length)
+        && divs <= offset
+        && cond_branches <= offset
+        && reg_mem <= offset
+        && indirect_branches <= offset
     terminates by code.length - offset
     reaches none
 {
@@ -72,7 +81,12 @@ machine audit_word_step(
         true -> reg_mem + 1u64,
         false -> reg_mem
     };
-    audit_words(code, offset + 4u64, next_divs, next_branches, next_reg_mem)
+    // Indirect branch / call: BR Xn (0xD61F0000) and BLR Xn (0xD63F0000).
+    let next_indirect: u64 = match (word & 0xFFDFFC1Fu32) == 0xD61F0000u32 {
+        true -> indirect_branches + 1u64,
+        false -> indirect_branches
+    };
+    audit_words(code, offset + 4u64, next_divs, next_branches, next_reg_mem, next_indirect)
 }
 
 public machine audit_bytes(
@@ -81,26 +95,33 @@ public machine audit_bytes(
     reaches none
 {
     transition (code.length & 3u64) != 0u64 {
-        true -> Arm64Audit { ok: false, divs: 0u64, cond_branches: 0u64, reg_mem: 0u64 },
-        false -> audit_words(code, 0u64, 0u64, 0u64, 0u64)
+        true -> Arm64Audit {
+                ok: false,
+                divs: 0u64,
+                cond_branches: 0u64,
+                reg_mem: 0u64,
+                indirect_branches: 0u64
+            },
+        false -> audit_words(code, 0u64, 0u64, 0u64, 0u64, 0u64)
     }
 }
 
-// Confirm injected udiv, sdiv, b.eq, cbz, tbnz, and register-offset ldr are caught,
-// and unaligned code slices fail closed.
+// Confirm injected udiv, sdiv, b.eq, cbz, tbnz, register-offset ldr, and br/blr
+// are caught (while ret is not miscounted as indirect), and unaligned slices fail closed.
 public machine self_test(
 ) -> bool8
     reaches none
 {
     // udiv x0,x1,x2 = 0x9ac20820; sdiv w0,w1,w2 = 0x1ac20c20;
     // b.eq +8 = 0x54000040; cbz x0,+8 = 0xb4000040; tbnz w0,#0,+8 = 0x37000040;
-    // ldr x0,[x1,x2,lsl #3] = 0xf8627820
-    let sample: [u8; 24] = [
+    // ldr x0,[x1,x2,lsl #3] = 0xf8627820; br x8 = 0xd61f0100; blr x9 = 0xd63f0120;
+    // ret = 0xd65f03c0
+    let sample: [u8; 36] = [
         0x20u8, 0x08u8, 0xC2u8, 0x9Au8, 0x20u8, 0x0Cu8, 0xC2u8, 0x1Au8, 0x40u8, 0x00u8, 0x00u8, 0x54u8, 0x40u8, 0x00u8, 0x00u8, 0xB4u8, 0x40u8, 0x00u8, 0x00u8,
-        0x37u8, 0x20u8, 0x78u8, 0x62u8, 0xF8u8
+        0x37u8, 0x20u8, 0x78u8, 0x62u8, 0xF8u8, 0x00u8, 0x01u8, 0x1Fu8, 0xD6u8, 0x20u8, 0x01u8, 0x3Fu8, 0xD6u8, 0xC0u8, 0x03u8, 0x5Fu8, 0xD6u8
     ];
     let res: Arm64Audit = audit_bytes(@sample[..]);
     let bad_len: [u8; 3] = [0x00u8, 0x00u8, 0x00u8];
     let bad_res: Arm64Audit = audit_bytes(@bad_len[..]);
-    res.ok && res.divs == 2u64 && res.cond_branches == 3u64 && res.reg_mem == 1u64 && !bad_res.ok
+    res.ok && res.divs == 2u64 && res.cond_branches == 3u64 && res.reg_mem == 1u64 && res.indirect_branches == 2u64 && !bad_res.ok
 }

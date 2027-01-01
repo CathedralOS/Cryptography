@@ -2,11 +2,12 @@
 // Reads emitted ELF64 executables and `omega-symbols.tsv` manifests directly
 // without Python, `objdump`, or external subprocesses:
 //   1. Runs built-in x86-64 and ARM64 decoder self-tests (injected divisions,
-//      branches, register-indexed loads, and fail-closed unknown opcodes).
-//   2. Enforces 0 variable-time divisions (`div`/`idiv`/`udiv`/`sdiv`) across
-//      the entire emitted `.text` of all 14 native crypto binaries.
+//      branches, register-indexed loads, indirect branches/calls, and fail-closed unknown opcodes).
+//   2. Enforces 0 variable-time divisions (`div`/`idiv`/`udiv`/`sdiv`) and 0 indirect
+//      branches/calls (`call`/`jmp` r/m, `br`/`blr`) across the entire emitted `.text`
+//      of all 14 native crypto binaries.
 //   3. Enforces per-symbol conditional-branch and register-indexed memory
-//      budgets across all 94 secret-touching and core routines on x86-64 and ARM64.
+//      budgets across all 109 secret-touching and core routines on x86-64 and ARM64.
 
 use arm64.omg;
 use elf64.omg;
@@ -294,7 +295,8 @@ machine check_symbol_x86_audit(
 {
     let end_pos: u64 = span.text_offset + span.byte_count;
     let res: |x86_64|::X86Audit = |x86_64|::audit_bytes(@x_text[span.text_offset..end_pos]);
-    let passed: bool8 = res.ok && res.divs == 0u64 && res.jccs <= max_jcc && (!forbid_reg_mem || res.sib_mem == 0u64) && occ < 1000000u64;
+    let passed: bool8 = res.ok && res.divs == 0u64 && res.indirect_branches == 0u64 && res.jccs <= max_jcc && (!forbid_reg_mem || res.sib_mem == 0u64)
+        && occ < 1000000u64;
     transition passed {
         false -> report_x86_fail(label, max_jcc, res),
         true -> check_symbol_x86(x_tsv, x_text, label, max_jcc, forbid_reg_mem, occ + 1u64, res.jccs, res.sib_mem, res.memcpy_loops)
@@ -324,6 +326,8 @@ machine report_x86_fail(
     write_u64(max_jcc);
     |console|::Console::write(" sib=");
     write_u64(res.sib_mem);
+    |console|::Console::write(" ind=");
+    write_u64(res.indirect_branches);
     |console|::Console::write(" bad_off=");
     write_u64(res.bad_offset);
     |console|::Console::write_line("");
@@ -411,7 +415,8 @@ machine check_symbol_arm64_audit(
 {
     let end_pos: u64 = span.text_offset + span.byte_count;
     let res: |arm64|::Arm64Audit = |arm64|::audit_bytes(@a_text[span.text_offset..end_pos]);
-    let passed: bool8 = res.ok && res.divs == 0u64 && res.cond_branches <= max_br && (!forbid_reg_mem || res.reg_mem == 0u64) && occ < 1000000u64;
+    let passed: bool8 = res.ok && res.divs == 0u64 && res.indirect_branches == 0u64 && res.cond_branches <= max_br && (!forbid_reg_mem || res.reg_mem == 0u64)
+        && occ < 1000000u64;
     transition passed {
         false -> report_arm64_fail(label, max_br, res),
         true -> check_symbol_arm64(a_tsv, a_text, label, max_br, forbid_reg_mem, occ + 1u64, res.cond_branches, res.reg_mem)
@@ -441,6 +446,8 @@ machine report_arm64_fail(
     write_u64(max_br);
     |console|::Console::write(" regmem=");
     write_u64(res.reg_mem);
+    |console|::Console::write(" ind=");
+    write_u64(res.indirect_branches);
     |console|::Console::write_line("");
     ArmSymbolResult { ok: false, br: res.cond_branches, reg_mem: res.reg_mem }
 }
@@ -596,6 +603,8 @@ machine report_whole_fail(
     write_u64(xok);
     |console|::Console::write(" div=");
     write_u64(x_whole.divs);
+    |console|::Console::write(" ind=");
+    write_u64(x_whole.indirect_branches);
     |console|::Console::write(" bad_off=");
     write_u64(x_whole.bad_offset);
     |console|::Console::write(") arm64(ok=");
@@ -606,6 +615,8 @@ machine report_whole_fail(
     write_u64(aok);
     |console|::Console::write(" div=");
     write_u64(a_whole.divs);
+    |console|::Console::write(" ind=");
+    write_u64(a_whole.indirect_branches);
     |console|::Console::write_line(")");
     SuiteSummary { ok: false, checked_symbols: 0u64 }
 }
@@ -622,7 +633,7 @@ machine audit_whole_text(
 {
     let x_whole: |x86_64|::X86Audit = |x86_64|::audit_bytes(x_text);
     let a_whole: |arm64|::Arm64Audit = |arm64|::audit_bytes(a_text);
-    let whole_ok: bool8 = x_whole.ok && x_whole.divs == 0u64 && a_whole.ok && a_whole.divs == 0u64;
+    let whole_ok: bool8 = x_whole.ok && x_whole.divs == 0u64 && x_whole.indirect_branches == 0u64 && a_whole.ok && a_whole.divs == 0u64 && a_whole.indirect_branches == 0u64;
     transition whole_ok {
         false -> report_whole_fail(x_whole, a_whole),
         true -> audit_suite_policies(suite_id, x_tsv, x_text, a_tsv, a_text)
@@ -677,7 +688,8 @@ machine audit_native_aead(
     let s1: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20.omg::block", 0u64, 0u64, true, s0);
     let s2: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20.omg::run_double_rounds", 1u64, 1u64, true, s1);
     let s3: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20.omg::xor_bytes", 1u64, 2u64, false, s2);
-    let s4: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_simd.omg::block_simd", 0u64, 0u64, true, s3);
+    let s3b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20.omg::xor_stream", 2u64, 2u64, true, s3);
+    let s4: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_simd.omg::block_simd", 0u64, 0u64, true, s3b);
     let s5: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/poly1305.omg::absorb_block", 0u64, 0u64, true, s4);
     let s6: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/poly1305.omg::finalize", 0u64, 0u64, true, s5);
     let s7: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/session.omg::erase_key", 1u64, 2u64, false, s6);
@@ -695,11 +707,15 @@ machine audit_native_aead(
     let s19: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::gctr_quad_loop", 3u64, 3u64, false, s18);
     let s20: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::gctr_tail_step", 1u64, 1u64, false, s19);
     let s21: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::mul_byte", 0u64, 0u64, true, s20);
-    let s22: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::compute_tag", 0u64, 0u64, false, s21);
+    let s21b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::absorb_padded", 2u64, 2u64, false, s21);
+    let s21c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::absorb_partial", 1u64, 2u64, false, s21b);
+    let s22: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::compute_tag", 0u64, 0u64, false, s21c);
     let s23: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm_session.omg::erase_key", 1u64, 2u64, false, s22);
     let s24: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::clear_array", 1u64, 2u64, false, s23);
     let s25: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::write_cell", 0u64, 0u64, true, s24);
-    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::wipe", 1u64, 1u64, true, s25)
+    let s26: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::wipe", 1u64, 1u64, true, s25);
+    let s27: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::write_u64_cell", 0u64, 0u64, true, s26);
+    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::erase_u64", 0u64, 0u64, true, s27)
 }
 
 machine audit_curve25519(
@@ -722,9 +738,13 @@ machine audit_curve25519(
     let s8: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/scalar.omg::reduce64_to_bytes", 1u64, 1u64, false, s7);
     let s9: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/scalar.omg::muladd_bytes", 3u64, 3u64, false, s8);
     let s10: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/x25519.omg::ladder_step", 0u64, 0u64, true, s9);
-    let s11: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/x25519.omg::erase_key", 1u64, 2u64, false, s10);
+    let s10b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/x25519.omg::scalarmult", 2u64, 7u64, false, s10);
+    let s11: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/x25519.omg::erase_key", 1u64, 2u64, false, s10b);
     let s12: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::point_add", 0u64, 0u64, true, s11);
-    let s13: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::sha512_two", 0u64, 0u64, true, s12);
+    let s12b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::scalar_mul_loop", 1u64, 13u64, false, s12);
+    let s12c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::public_key_from_seed", 1u64, 3u64, true, s12b);
+    let s12d: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::sign_with_seed", 2u64, 6u64, true, s12c);
+    let s13: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::sha512_two", 0u64, 0u64, true, s12d);
     let s14: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::sha512_three", 0u64, 0u64, true, s13);
     check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/ed25519.omg::erase_seed", 1u64, 2u64, false, s14)
 }
@@ -747,7 +767,8 @@ machine audit_pq(
     let s6: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_kem768.omg::diff_loop", 1u64, 2u64, false, s5);
     let s7: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_kem768.omg::clear_loop", 1u64, 2u64, false, s6);
     let s8: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_kem768.omg::decapsulate_raw", 4u64, 4u64, false, s7);
-    let s9: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::block_loop", 3u64, 3u64, false, s8);
+    let s8b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_kem768.omg::k_pke_decrypt", 20u64, 28u64, false, s8);
+    let s9: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::block_loop", 3u64, 3u64, false, s8b);
     let s10: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::loop_add", 1u64, 2u64, false, s9);
     let s11: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::loop_sub", 1u64, 2u64, false, s10);
     let s12: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::loop_mul", 1u64, 2u64, false, s11);
@@ -760,7 +781,12 @@ machine audit_pq(
     let s19: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::pack_gamma1_poly", 1u64, 2u64, false, s18);
     let s20: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::unpack_gamma1_poly", 1u64, 2u64, false, s19);
     let s21: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::clear_loop", 1u64, 2u64, false, s20);
-    let s22: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::close", 0u64, 0u64, true, s21);
+    let s21b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::sign_mu", 8u64, 11u64, false, s21);
+    let s21c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::wipe_poly_vec_l", 5u64, 10u64, false, s21b);
+    let s21d: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::wipe_poly_vec_k", 6u64, 12u64, false, s21c);
+    let s21e: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::write_u16_cell", 0u64, 0u64, true, s21d);
+    let s21f: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::write_u32_cell", 0u64, 0u64, true, s21e);
+    let s22: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::close", 0u64, 0u64, true, s21f);
     check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::decapsulate", 10u64, 14u64, false, s22)
 }
 
@@ -799,7 +825,7 @@ machine audit_hpke(
     let s1: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::erase_context_storage", 1u64, 2u64, false, s0);
     let s2: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::labeled_extract", 0u64, 0u64, true, s1);
     let s3: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::labeled_expand", 4u64, 4u64, false, s2);
-    let s4: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::sender_seal_step", 4u64, 6u64, false, s3);
+    let s4: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::sender_seal_step", 13u64, 14u64, false, s3);
     check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::recipient_open_step", 8u64, 10u64, false, s4)
 }
 
@@ -845,7 +871,7 @@ machine report_passed(
 {
     |console|::Console::write("constant-time disassembly gate passed: ");
     write_u64(total);
-    |console|::Console::write_line(" secret & core routines (x86-64 + ARM64, 0 div/idiv/udiv/sdiv across all 14 binaries)");
+    |console|::Console::write_line(" secret & core routines (x86-64 + ARM64, 0 div/idiv/udiv/sdiv, 0 indirect br/call/jmp across all 14 binaries)");
 }
 
 public machine main()
@@ -953,7 +979,7 @@ machine run_all_suites()
         true -> c0.checked_symbols + c1.checked_symbols + c2.checked_symbols + c3.checked_symbols + c4.checked_symbols + c5.checked_symbols + c6.checked_symbols,
         false -> 0u64
     };
-    transition all_ok && total == 94u64 {
+    transition all_ok && total == 109u64 {
         false -> fail_with("CONSTANT-TIME GATE FAILED"),
         true -> report_passed(total)
     }

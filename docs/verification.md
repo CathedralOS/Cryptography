@@ -324,41 +324,50 @@ zero-linkage pure-Omega ELF64 and instruction decoder with zero Python, zero
 `objdump`, and zero external subprocesses) and runs
 `build/constant_time/constant_time` — including its built-in negative
 self-test that injects `div`, `idiv`, `udiv`, `sdiv`, `je`, `jne`, `b.eq`,
-`cbz`, `tbnz`, register-indexed loads, unaligned ARM64 slices, and invalid
-x86-64 opcodes — against all 10 native crypto executables (`comparison`,
-`native_aead`, `curve25519`, `pq`, and `native_vectors` on both `linux_x86_64`
+`cbz`, `tbnz`, register-indexed loads, indirect branches/calls (`call`/`jmp`
+r/m, `br`/`blr`), unaligned ARM64 slices, and invalid x86-64 opcodes — against
+all 14 native crypto executables (`comparison`, `native_aead`, `curve25519`,
+`pq`, `native_vectors`, `hpke`, and `secret_vectors` on both `linux_x86_64`
 and `linux_arm64`), writing the audit report to `build/constant-time-audit.txt`
 (uploaded in CI's `qualification-evidence` artifact):
 
-1. **Whole-binary division ban:** fails on any x86-64 `div`/`idiv` or
-   AArch64 `udiv`/`sdiv` anywhere in the emitted `.text` of all 10 binaries.
+1. **Whole-binary division and indirect-branch ban:** fails on any x86-64
+   `div`/`idiv`, AArch64 `udiv`/`sdiv`, x86-64 indirect `call`/`jmp` (`0xFF /2`,
+   `0xFF /4`), or AArch64 `br`/`blr` anywhere in the emitted `.text` of all 14
+   binaries.
 2. **Branchless straight-line secret & core routines:** fails on any unexpected
    conditional branch (`jcc` on x86-64 excluding Omega's exact 17-instruction
    fixed-size inline struct-copy sequence; `b.cond`/`cbz`/`cbnz`/`tbz`/`tbnz`
-   on ARM64) across 70 audited policy entries (72 compiled symbols) covering MAC
+   on ARM64) across 109 audited policy entries (111 compiled symbols) covering MAC
    comparison (`equal32`, `equal64`), ChaCha20 portable and checked `asm machine`
-   SIMD (`block`, `block_simd`, `run_double_rounds`, `xor_bytes`), Poly1305
-   (`absorb_block`, `finalize`), bitsliced AES-256 and branchless GHASH
-   (`gf256_mul`, `sbox_planes`, `pack_bytes16`, `unpack_bytes16`,
-   `expand_half_rot`, `expand_half_sub`, `full_round`, `encrypt_block`,
-   `mul_byte`, `compute_tag`), key/plaintext wipes including
-   [`native/wipe.omg`](../native/wipe.omg) (`write_cell` and `wipe`),
-   Field25519 (`sub`, `mul`, `canonicalize_witnessed`, `canonicalize`,
-   `to_bytes`), Ed25519 scalars and point addition (`shift_add_bit_mod_l`,
-   `add_raw_mod_l`, `reduce64_to_bytes`, `muladd_bytes`, `point_add`,
-   `sha512_two`, `sha512_three`), X25519 (`ladder_step`), 100% of ML-KEM-768
-   and ML-DSA-65 NTT/INTT/basemul (`block_loop`, `pair_loop`), polynomial,
-   norm, encoding, implicit-rejection, and wipe loops (after
+   SIMD (`block`, `block_simd`, `run_double_rounds`, `xor_bytes`, `xor_stream`),
+   Poly1305 (`absorb_block`, `finalize`), 4-block parallel bitsliced AES-256 and
+   branchless GHASH (`pack_4blocks`, `unpack_4blocks`, `pack_rk_broadcast`,
+   `shift_rows64`, `full_round64`, `encrypt_planes64`, `sbox_byte`, `sub_word4`,
+   `expand_key`, `encrypt_block`, `gctr_quad_loop`, `gctr_tail_step`,
+   `mul_byte`, `absorb_padded`, `absorb_partial`, `compute_tag`), key/plaintext
+   wipes including [`native/wipe.omg`](../native/wipe.omg) (`write_cell`, `wipe`,
+   `wipe_secret_remaining`, `write_u16_cell`, `write_u32_cell`, `write_u64_cell`,
+   `erase_u64`), Field25519 (`sub`, `mul`, `canonicalize_witnessed`,
+   `canonicalize`, `to_bytes`), Ed25519 scalars, point addition, key derivation,
+   and signing (`shift_add_bit_mod_l`, `add_raw_mod_l`, `reduce64_to_bytes`,
+   `muladd_bytes`, `point_add`, `scalar_mul_loop`, `public_key_from_seed`,
+   `sign_with_seed`, `sha512_two`, `sha512_three`), X25519 (`ladder_step`,
+   `scalarmult`), 100% of ML-KEM-768 and ML-DSA-65 NTT/INTT/basemul
+   (`block_loop`, `pair_loop`), polynomial, norm, encoding, implicit-rejection,
+   decryption, signing, and wipe loops (after
    [Omega PR #30720](https://github.com/CathedralOS/Omega/pull/30720) closed
-   [#30689](https://github.com/CathedralOS/Omega/issues/30689)), plus SHA-2
-   32/64-bit compression, BLAKE3, SHA-3, HMAC-SHA-256/512 verification,
-   KMAC256, and HKDF-SHA-256.
+   [#30689](https://github.com/CathedralOS/Omega/issues/30689)), `X25519MLKEM768`,
+   `HPKE`, [`native/secret.omg`](../native/secret.omg) and all opt-in `*_secret`
+   routines, plus SHA-2 32/64-bit compression, BLAKE3, SHA-3, HMAC-SHA-256/512
+   verification, KMAC256, and HKDF-SHA-256.
 3. **No secret-indexed memory accesses:** fails on any non-memcpy x86-64 SIB
    load/store or ARM64 register-offset `LDR`/`STR` in straight-line secret
-   arithmetic routines (`chacha20::block`, `chacha20_simd::block_simd`,
-   `poly1305::{absorb_block,finalize}`, `aes256::{gf256_mul,sbox_planes,pack_bytes16,unpack_bytes16}`,
+   arithmetic routines (`chacha20::{block,xor_stream}`, `chacha20_simd::block_simd`,
+   `poly1305::{absorb_block,finalize}`, `aes256::{pack_4blocks,unpack_4blocks,shift_rows64,full_round64,encrypt_planes64,sbox_byte,sub_word4,encrypt_block}`,
    `ghash::mul_byte`, `field::*`, `scalar::{shift_add_bit_mod_l,add_raw_mod_l}`,
-   `x25519::ladder_step`, `ed25519::{point_add,sha512_two,sha512_three}`).
+   `x25519::ladder_step`, `ed25519::{point_add,public_key_from_seed,sign_with_seed,sha512_two,sha512_three}`,
+   and `wipe::{write_cell,wipe,wipe_secret_remaining,write_u16_cell,write_u32_cell,write_u64_cell,erase_u64}`).
 
 [`native/aead/chacha20_simd.omg`](../native/aead/chacha20_simd.omg) is also
 checked in [`tests/native_aead/main.omg`](../tests/native_aead/main.omg)

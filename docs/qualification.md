@@ -26,7 +26,7 @@ The ARM64 CI job executes the native hash/MAC/KDF vectors, native AEAD (ChaCha20
    including every validator result and the ARM64 execution results.
 3. Download the `qualification-evidence` artifact within 30 days. It records
    source and compiler identities, build paths, provider information, linked libraries
-   of the hosted record test, consumer checksums, the 65-routine constant-time
+   of the hosted record test, consumer checksums, the 109-routine constant-time
    audit (`constant-time-audit.txt`), and benchmark samples.
    Archive it with the release record. The checksums identify test
    executables. They give no independent provenance for a release.
@@ -39,7 +39,7 @@ The ARM64 CI job executes the native hash/MAC/KDF vectors, native AEAD (ChaCha20
    test binaries against `consumer-sha256.txt`, the comparison consumer against
    `comparison-sha256.txt`, and both the 20-workload benchmark and its report
    checker against `benchmark-sha256.txt`. Inspect `native-linkage.txt` and
-   `native-segments.txt` (all 20 `PURE_BINARIES`), `constant-time-audit.txt`,
+   `native-segments.txt` (all 24 `PURE_BINARIES`), `constant-time-audit.txt`,
    and [review both comparison routines](verification.md#generated-comparisons).
    Compare baseline and candidate timings on the same idle host with
    [the benchmark checker](verification.md#benchmark-comparisons).

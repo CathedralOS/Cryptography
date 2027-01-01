@@ -89,11 +89,11 @@ machine compute_tag(
     reaches none
 {
     let zero_block: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    let h: [u8; 16] = |aes256|::encrypt_block(rk, @zero_block);
+    mutable h: [u8; 16] = |aes256|::encrypt_block(rk, @zero_block);
     let j0: [u8; 16] = j0_block(nonce);
-    let mask: [u8; 16] = |aes256|::encrypt_block(rk, @j0);
+    mutable mask: [u8; 16] = |aes256|::encrypt_block(rk, @j0);
     let s: [u8; 16] = |ghash|::ghash_aead(@h, aad, ciphertext);
-    [
+    let tag: [u8; 16] = [
         mask[0] ^ s[0],
         mask[1] ^ s[1],
         mask[2] ^ s[2],
@@ -110,7 +110,10 @@ machine compute_tag(
         mask[13] ^ s[13],
         mask[14] ^ s[14],
         mask[15] ^ s[15]
-    ]
+    ];
+    |wipe|::wipe(@mutable h[..]);
+    |wipe|::wipe(@mutable mask[..]);
+    tag
 }
 
 // Seal plaintext and associated data into ciphertext + 16-byte GCM tag.

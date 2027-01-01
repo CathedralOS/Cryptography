@@ -70,6 +70,312 @@ machine write_cell(
     |layout|::write::<|layout|::Accessor<u8>, u8>(@mutable view.value, 0u8);
 }
 
+data U16Cell {
+    value: u16;
+}
+domain U16Cell::Observable access WipeU16Access;
+data WipeU16Storage = |layout|::LayoutStorage<U16Cell, U16Layout>;
+
+U16Layout satisfies |layout|::Layout<U16Cell> {
+    machine plan(
+        schema: |layout|::Schema,
+        target: |layout|::LayoutTarget
+    ) -> |layout|::LayoutPlan
+        reaches none
+    {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry {
+            key: schema.fields[0].key,
+            representation: |layout|::FieldPlan::At { offset: 0 }
+        };
+        |layout|::LayoutPlan {
+            entries: entries,
+            entry_count: 1,
+            size_fixed: 2,
+            size_is_dynamic: false,
+            align: 2
+        }
+    }
+}
+
+WipeU16Access satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(U16Cell::value),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        plan
+    }
+}
+
+public machine erase_u16(
+    target: @mutable u16
+)
+    reaches none
+{
+    write_u16_cell(target as @mutable U16Cell);
+}
+
+machine write_u16_cell(
+    cell: @mutable U16Cell
+)
+    reaches none
+{
+    let view: @mutable WipeU16Storage in U16Cell::Observable = |access|::view_mut::<U16Cell, WipeU16Storage in U16Cell::Observable>(cell);
+    |layout|::write::<|layout|::Accessor<u16>, u16>(@mutable view.value, 0u16);
+}
+
+public machine wipe_u16(
+    words: @mutable [u16]
+)
+    reaches none
+{
+    let length: u64 = words.length;
+    wipe_u16_remaining(words, length)
+}
+
+machine wipe_u16_remaining(
+    words: @mutable [u16],
+    remaining: u64
+)
+    requires remaining <= words.length
+    reaches none
+    terminates by remaining
+{
+    transition remaining > 0u64 {
+        false -> {},
+        true -> wipe_u16_last(words, remaining)
+    }
+
+    machine wipe_u16_last(
+        words: @mutable [u16],
+        remaining: u64
+    )
+        requires remaining > 0u64
+        requires remaining <= words.length
+        reaches none
+        terminates by remaining
+    {
+        let index: u64 = remaining - 1u64;
+        erase_u16(@mutable words[index]);
+        wipe_u16_remaining(words, index)
+    }
+}
+
+data U32Cell {
+    value: u32;
+}
+domain U32Cell::Observable access WipeU32Access;
+data WipeU32Storage = |layout|::LayoutStorage<U32Cell, U32Layout>;
+
+U32Layout satisfies |layout|::Layout<U32Cell> {
+    machine plan(
+        schema: |layout|::Schema,
+        target: |layout|::LayoutTarget
+    ) -> |layout|::LayoutPlan
+        reaches none
+    {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry {
+            key: schema.fields[0].key,
+            representation: |layout|::FieldPlan::At { offset: 0 }
+        };
+        |layout|::LayoutPlan {
+            entries: entries,
+            entry_count: 1,
+            size_fixed: 4,
+            size_is_dynamic: false,
+            align: 4
+        }
+    }
+}
+
+WipeU32Access satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(U32Cell::value),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        plan
+    }
+}
+
+public machine erase_u32(
+    target: @mutable u32
+)
+    reaches none
+{
+    write_u32_cell(target as @mutable U32Cell);
+}
+
+machine write_u32_cell(
+    cell: @mutable U32Cell
+)
+    reaches none
+{
+    let view: @mutable WipeU32Storage in U32Cell::Observable = |access|::view_mut::<U32Cell, WipeU32Storage in U32Cell::Observable>(cell);
+    |layout|::write::<|layout|::Accessor<u32>, u32>(@mutable view.value, 0u32);
+}
+
+public machine wipe_u32(
+    words: @mutable [u32]
+)
+    reaches none
+{
+    let length: u64 = words.length;
+    wipe_u32_remaining(words, length)
+}
+
+machine wipe_u32_remaining(
+    words: @mutable [u32],
+    remaining: u64
+)
+    requires remaining <= words.length
+    reaches none
+    terminates by remaining
+{
+    transition remaining > 0u64 {
+        false -> {},
+        true -> wipe_u32_last(words, remaining)
+    }
+
+    machine wipe_u32_last(
+        words: @mutable [u32],
+        remaining: u64
+    )
+        requires remaining > 0u64
+        requires remaining <= words.length
+        reaches none
+        terminates by remaining
+    {
+        let index: u64 = remaining - 1u64;
+        erase_u32(@mutable words[index]);
+        wipe_u32_remaining(words, index)
+    }
+}
+
+data U64Cell {
+    value: u64;
+}
+domain U64Cell::Observable access WipeU64Access;
+data WipeU64Storage = |layout|::LayoutStorage<U64Cell, U64Layout>;
+
+U64Layout satisfies |layout|::Layout<U64Cell> {
+    machine plan(
+        schema: |layout|::Schema,
+        target: |layout|::LayoutTarget
+    ) -> |layout|::LayoutPlan
+        reaches none
+    {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry {
+            key: schema.fields[0].key,
+            representation: |layout|::FieldPlan::At { offset: 0 }
+        };
+        |layout|::LayoutPlan {
+            entries: entries,
+            entry_count: 1,
+            size_fixed: 8,
+            size_is_dynamic: false,
+            align: 8
+        }
+    }
+}
+
+WipeU64Access satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(U64Cell::value),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        plan
+    }
+}
+
+public machine erase_u64(
+    target: @mutable u64
+)
+    reaches none
+{
+    write_u64_cell(target as @mutable U64Cell);
+}
+
+machine write_u64_cell(
+    cell: @mutable U64Cell
+)
+    reaches none
+{
+    let view: @mutable WipeU64Storage in U64Cell::Observable = |access|::view_mut::<U64Cell, WipeU64Storage in U64Cell::Observable>(cell);
+    |layout|::write::<|layout|::Accessor<u64>, u64>(@mutable view.value, 0u64);
+}
+
+public machine wipe_u64(
+    words: @mutable [u64]
+)
+    reaches none
+{
+    let length: u64 = words.length;
+    wipe_u64_remaining(words, length)
+}
+
+machine wipe_u64_remaining(
+    words: @mutable [u64],
+    remaining: u64
+)
+    requires remaining <= words.length
+    reaches none
+    terminates by remaining
+{
+    transition remaining > 0u64 {
+        false -> {},
+        true -> wipe_u64_last(words, remaining)
+    }
+
+    machine wipe_u64_last(
+        words: @mutable [u64],
+        remaining: u64
+    )
+        requires remaining > 0u64
+        requires remaining <= words.length
+        reaches none
+        terminates by remaining
+    {
+        let index: u64 = remaining - 1u64;
+        erase_u64(@mutable words[index]);
+        wipe_u64_remaining(words, index)
+    }
+}
+
 public machine wipe(
     bytes: @mutable [u8]
 )
