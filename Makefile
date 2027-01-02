@@ -36,7 +36,8 @@ NATIVE_REJECTIONS := reuse phase forge_reader width wrong_variant wrong_tag read
 	hpke_sender_forge hpke_recipient_forge hpke_sender_read hpke_sender_reset hpke_sender_abandon \
 	hpke_sender_double_close hpke_sender_borrow hpke_role_confusion \
 	secret_branch secret_hidden_release secret_mut_reclassify secret_index
-REJECTIONS := $(HOSTED_REJECTIONS) $(NATIVE_REJECTIONS)
+AARCH64_DIT_REJECTIONS := dit_clear_imm0 dit_unrestored
+REJECTIONS := $(HOSTED_REJECTIONS) $(NATIVE_REJECTIONS) $(AARCH64_DIT_REJECTIONS)
 .PHONY: verify-rejections $(REJECTIONS)
 verify-rejections: $(REJECTIONS)
 
@@ -47,7 +48,8 @@ build/reject-%/build.omg: format-check
 
 # The checker exits 1 on a normal rejection. Fail even if a compiler
 # crash or timeout happened to print the expected diagnostic first.
-REJECTION_CHECK = timeout 120 $(OMEGA) --check --verify $< </dev/null >build/reject-$@/diagnostic 2>&1
+TARGET_FLAG =
+REJECTION_CHECK = timeout 120 $(OMEGA) --check --verify $(TARGET_FLAG) $< </dev/null >build/reject-$@/diagnostic 2>&1
 $(REJECTIONS): %: build/reject-%/build.omg
 ifneq (,$(findstring n,$(firstword -$(MAKEFLAGS))))
 	$(REJECTION_CHECK)
@@ -60,6 +62,8 @@ endif
 	grep -F "/build/reject-$@/main.omg:" build/reject-$@/diagnostic
 $(HOSTED_REJECTIONS): PLAN = aead
 $(NATIVE_REJECTIONS): PLAN = native
+$(AARCH64_DIT_REJECTIONS): PLAN = aarch64_dit
+$(AARCH64_DIT_REJECTIONS): TARGET_FLAG = --target linux_arm64
 reset blake3_reset sha256_reset sha512_variant sha3_mode shake_rewind shake_suffix native_aead_reset aes_gcm_reset hpke_sender_reset: DIAGNOSTIC = this machine is not authorized to write this field
 read blake3_state native_aead_read aes_gcm_read x25519_read ed25519_read p256_ecdh_read p256_ecdsa_read ml_kem768_read ml_dsa65_read hybrid_kem_read hpke_sender_read: DIAGNOSTIC = this machine is not authorized to read this field
 forge forge_reader sha224_wrap native_aead_forge aes_gcm_forge x25519_forge ed25519_forge p256_ecdh_forge p256_ecdsa_forge ml_kem768_forge ml_dsa65_forge hybrid_kem_forge hpke_sender_forge hpke_recipient_forge: DIAGNOSTIC = only an authorized issuer in the data declaration's access plan may construct it
@@ -79,6 +83,8 @@ secret_branch: DIAGNOSTIC = cannot branch with \`match\` or \`transition\` on a 
 secret_hidden_release: DIAGNOSTIC = machine \`main\` reaches \`none\` but its operation \`external instruction\` contributes
 secret_mut_reclassify: DIAGNOSTIC = cannot cast a mutable public borrow to a mutable classified borrow; handback would expose secret writes as public
 secret_index: DIAGNOSTIC = array or slice index cannot be a classified scalar
+dit_clear_imm0: DIAGNOSTIC = assembly \`msr DIT, #0\` is forbidden; restore the saved state with \`msr DIT, Xt\`
+dit_unrestored: DIAGNOSTIC = assembly exits with an unrestored DIT interval; restore with \`msr DIT, Xt\` before exiting
 
 format-check:
 	$(OMEGA) source format --check $(SOURCES)
@@ -143,6 +149,8 @@ build-arm64: format-check
 	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/hpke tests/hpke/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/secret/build.omg </dev/null
 	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/secret tests/secret/build.omg </dev/null
+	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/aarch64_dit/build.omg </dev/null
+	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/aarch64_dit tests/aarch64_dit/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/entropy/build.omg </dev/null
 	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/entropy tests/entropy/build.omg </dev/null
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/fuzz/build.omg </dev/null
@@ -208,7 +216,7 @@ verify-timing-check: build-timing-check
 	timeout 120 build/timing_check/timing_check </dev/null
 
 PURE_BINARIES := build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/p256/p256 build/rsa/rsa build/pq/pq build/hpke/hpke build/secret/secret_vectors build/entropy/entropy build/fuzz/fuzz build/reference/reference build/long/million build/examples/native_mac/native_mac build/faults/faults build/comparison/comparison build/constant_time/constant_time build/timing_check/timing_check \
-                 build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/p256/p256 build/arm64/rsa/rsa build/arm64/pq/pq build/arm64/hpke/hpke build/arm64/secret/secret_vectors build/arm64/entropy/entropy build/arm64/fuzz/fuzz build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison build/arm64/constant_time/constant_time build/arm64/timing_check/timing_check
+                 build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/p256/p256 build/arm64/rsa/rsa build/arm64/pq/pq build/arm64/hpke/hpke build/arm64/secret/secret_vectors build/arm64/aarch64_dit/aarch64_dit build/arm64/entropy/entropy build/arm64/fuzz/fuzz build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison build/arm64/constant_time/constant_time build/arm64/timing_check/timing_check
 
 # Compile representative consumers again with all stage validators enabled.
 # Compare the resulting files to the ordinary binaries under test.
@@ -260,6 +268,8 @@ qualify: verify build-arm64 verify-comparison build-comparator verify-constant-t
 	cmp build/arm64/hpke/hpke build/validated/arm64_hpke/hpke
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/validated/arm64_secret tests/secret/build.omg </dev/null
 	cmp build/arm64/secret/secret_vectors build/validated/arm64_secret/secret_vectors
+	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/validated/arm64_aarch64_dit tests/aarch64_dit/build.omg </dev/null
+	cmp build/arm64/aarch64_dit/aarch64_dit build/validated/arm64_aarch64_dit/aarch64_dit
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/validated/arm64_entropy tests/entropy/build.omg </dev/null
 	cmp build/arm64/entropy/entropy build/validated/arm64_entropy/entropy
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/validated/arm64_fuzz tests/fuzz/build.omg </dev/null
@@ -271,5 +281,5 @@ qualify: verify build-arm64 verify-comparison build-comparator verify-constant-t
 	paste -d'|' build/benchmarks/results.csv build/benchmarks/results.csv >build/compare/control.txt
 	timeout 10 build/compare/compare <build/compare/control.txt
 	sha256sum build/benchmarks/measure build/arm64/benchmarks/measure build/compare/compare build/arm64/compare/compare >build/benchmark-sha256.txt
-	sha256sum build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/p256/p256 build/rsa/rsa build/pq/pq build/hpke/hpke build/secret/secret_vectors build/entropy/entropy build/fuzz/fuzz build/reference/reference build/aead/records build/differential/differential build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/p256/p256 build/arm64/rsa/rsa build/arm64/pq/pq build/arm64/hpke/hpke build/arm64/secret/secret_vectors build/arm64/entropy/entropy build/arm64/fuzz/fuzz build/arm64/reference/reference build/arm64/long/million >build/consumer-sha256.txt
+	sha256sum build/native/native_vectors build/native_aead/native_aead build/curve25519/curve25519 build/p256/p256 build/rsa/rsa build/pq/pq build/hpke/hpke build/secret/secret_vectors build/entropy/entropy build/fuzz/fuzz build/reference/reference build/aead/records build/differential/differential build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/p256/p256 build/arm64/rsa/rsa build/arm64/pq/pq build/arm64/hpke/hpke build/arm64/secret/secret_vectors build/arm64/aarch64_dit/aarch64_dit build/arm64/entropy/entropy build/arm64/fuzz/fuzz build/arm64/reference/reference build/arm64/long/million >build/consumer-sha256.txt
 	cat build/consumer-sha256.txt

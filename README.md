@@ -154,7 +154,7 @@ Requires Linux x86-64 and `libcrypto.so.3` with versioned `OPENSSL_3.0.0` symbol
 
 ## Verification and benchmarks
 
-Toolchain: [Omega `12c26282c6c`](https://github.com/CathedralOS/Omega/tree/12c26282c6c2a4cb63d72cb554b56a2dccdaf6b1) with its matching core library, GNU Make 4.2+, and GNU `timeout`. From a sibling Omega checkout built with `cargo build --locked --release -p omega`:
+Toolchain: [Omega `fb7b3f0f3b1c`](https://github.com/CathedralOS/Omega/tree/fb7b3f0f3b1c7667af931f658fd40f0af4f49434) with its matching core library, GNU Make 4.2+, and GNU `timeout`. From a sibling Omega checkout built with `cargo build --locked --release -p omega`:
 
 ```console
 export OMEGA_LIBRARY_ROOT="$PWD/../Omega/source/library"

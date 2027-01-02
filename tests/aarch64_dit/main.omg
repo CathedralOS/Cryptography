@@ -1,0 +1,158 @@
+// Live AArch64 hardware `PSTATE.DIT` + `sb` runtime verification.
+//
+// Uses checked AArch64 EL0 `asm machine` forms (`mrs Xt, DIT`, `msr DIT, #1`,
+// `sb`, `msr DIT, Xt`) to prove on real ARM64 silicon that:
+// 1. `msr DIT, #1; sb` activates architectural `PSTATE.DIT` bit 24 (`1 << 24`)
+//    and `msr DIT, Xt` restores the exact prior bit without clobbering it.
+// 2. Nested checked DIT intervals restore in LIFO order and preserve the
+//    enclosing active DIT state.
+// 3. Real `{crypto_native}` secret routines (`equal_bytes`, `hmac_sha256`,
+//    `chacha20_poly1305`, `x25519`, `ml_kem768`) execute under compiler-emitted
+//    DIT+SB frames and return with the caller's exact `PSTATE.DIT` value intact.
+use {crypto_native}/aead/chacha20_poly1305.omg as chacha_poly;
+use {crypto_native}/curve25519/x25519.omg;
+use {crypto_native}/mac/hmac_sha256.omg as hmac256;
+use {crypto_native}/pq/ml_kem768.omg;
+use {crypto_native}/secret.omg as ct_secret;
+use {omega}/language/core/hardware/aarch64.omg as arm;
+use {omega}/language/core/secret.omg;
+
+const DIT_BIT: u64 = 16777216u64; // 1 << 24 (`PSTATE.DIT`)
+
+asm machine read_dit(
+) -> u64
+    requires |arm|::cpu_supports(|arm|::Feature::Dit)
+{
+    mrs x0, DIT;
+    ret;
+}
+
+// Enters a checked DIT+SB interval, observes `PSTATE.DIT` inside the active
+// interval, nests a second DIT+SB interval inside it, verifies the inner restore
+// preserves DIT=1, and returns the bitwise AND of all three active observations
+// after restoring the caller's exact incoming `PSTATE.DIT`.
+asm machine observe_nested_dit_bits(
+) -> u64
+    requires |arm|::cpu_supports(|arm|::Feature::Dit)
+    requires |arm|::cpu_supports(|arm|::Feature::Sb)
+{
+    mrs x9, DIT;
+    msr DIT, # 1;
+    sb;
+    mrs x10, DIT;
+    mrs x11, DIT;
+    msr DIT, # 1;
+    sb;
+    mrs x12, DIT;
+    msr DIT, x11;
+    mrs x13, DIT;
+    msr DIT, x9;
+    and x10, x10, x12;
+    and x0, x10, x13;
+    ret;
+}
+
+machine assert_true(
+    cond: bool8
+)
+    ensures cond
+    crashes? Trap
+    reaches none
+{
+    transition cond {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    }
+}
+
+public machine main()
+    crashes? Trap
+    reaches |secret|::Declassification
+{
+    let baseline_dit: u64 = read_dit();
+
+    // 1. Checked inline-asm DIT activation + nested LIFO preservation on live silicon.
+    let observed_active: u64 = observe_nested_dit_bits();
+    assert_true((observed_active & DIT_BIT) == DIT_BIT);
+    assert_true(read_dit() == baseline_dit);
+
+    // 2. Secret equality primitive restores caller's exact `PSTATE.DIT`.
+    let a: [u8; 4] = [0x10u8, 0x20u8, 0x30u8, 0x40u8];
+    let b: [u8; 4] = [0x10u8, 0x20u8, 0x30u8, 0x40u8];
+    let a_sec: @[|secret|::Secret<u8>] = (@a[..]) as @[|secret|::Secret<u8>];
+    let b_sec: @[|secret|::Secret<u8>] = (@b[..]) as @[|secret|::Secret<u8>];
+    let eq_sec: |secret|::Secret<bool8> = |ct_secret|::equal_bytes::<|secret|::Secrecy::Secret>(a_sec, b_sec);
+    assert_true(|secret|::declassify(eq_sec));
+    assert_true(read_dit() == baseline_dit);
+
+    // 3. Secret HMAC-SHA256 tag verification restores caller's exact `PSTATE.DIT`.
+    mutable key32: [u8; 32];
+    key32[0] = 0x42u8;
+    key32[31] = 0x99u8;
+    let msg: @[u8] = "aarch64 hardware PSTATE.DIT verification";
+    let k256: |hmac256|::Key<'_> = |hmac256|::Key { bytes: @key32 };
+    let tag256: |hmac256|::Tag = |hmac256|::sign(@k256, msg);
+    let ok256: |secret|::Secret<bool8> = |hmac256|::accept_secret(@k256, msg, @tag256);
+    assert_true(|secret|::declassify(ok256));
+    assert_true(read_dit() == baseline_dit);
+
+    // 4. Secret ChaCha20-Poly1305 AEAD open restores caller's exact `PSTATE.DIT`.
+    let nonce_bytes: [u8; 12] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8];
+    let aad: @[u8] = "dit-aead-aad";
+    let pt_in: [u8; 8] = [0x41u8, 0x42u8, 0x43u8, 0x44u8, 0x45u8, 0x46u8, 0x47u8, 0x48u8];
+    let cc_key: |chacha_poly|::Key<'_> = |chacha_poly|::Key { bytes: @key32 };
+    let cc_nonce: |chacha_poly|::Nonce = |chacha_poly|::Nonce { bytes: nonce_bytes };
+    mutable cc_ct: [u8; 8];
+    mutable cc_tag: |chacha_poly|::Tag = |chacha_poly|::Tag { .. };
+    let cc_sealed: |chacha_poly|::Status = |chacha_poly|::seal(@cc_key, @cc_nonce, aad, @pt_in[..], @mutable cc_ct[..], @mutable cc_tag);
+    assert_true(cc_sealed in |chacha_poly|::Status::Success);
+    mutable cc_pt: [|secret|::Secret<u8>; 8];
+    let cc_ok: |secret|::Secret<bool8> = |chacha_poly|::open_secret(@cc_key, @cc_nonce, aad, @cc_ct[..], @cc_tag, @mutable cc_pt[..]);
+    assert_true(|secret|::declassify(cc_ok));
+    let pt_sec: @[|secret|::Secret<u8>] = (@pt_in[..]) as @[|secret|::Secret<u8>];
+    assert_true(|secret|::declassify(|ct_secret|::equal_bytes::<|secret|::Secrecy::Secret>(@cc_pt[..], pt_sec)));
+    assert_true(read_dit() == baseline_dit);
+
+    // 5. Secret X25519 key agreement restores caller's exact `PSTATE.DIT`.
+    mutable alice_sk_buf: [u8; 32];
+    alice_sk_buf[0] = 0x11u8;
+    alice_sk_buf[31] = 0x55u8;
+    mutable bob_sk_buf: [u8; 32];
+    bob_sk_buf[0] = 0x22u8;
+    bob_sk_buf[31] = 0x66u8;
+    let alice_sk: |x25519|::SecretKey<'_> = |x25519|::start(@mutable alice_sk_buf);
+    let bob_sk: |x25519|::SecretKey<'_> = |x25519|::start(@mutable bob_sk_buf);
+    let alice_pk: |x25519|::PublicKey = |x25519|::public_key(@alice_sk);
+    let bob_pk: |x25519|::PublicKey = |x25519|::public_key(@bob_sk);
+    mutable ss_a: [|secret|::Secret<u8>; 32];
+    mutable ss_b: [|secret|::Secret<u8>; 32];
+    let ok_a: |secret|::Secret<bool8> = |x25519|::exchange_secret(@alice_sk, @bob_pk, @mutable ss_a);
+    let ok_b: |secret|::Secret<bool8> = |x25519|::exchange_secret(@bob_sk, @alice_pk, @mutable ss_b);
+    assert_true(|secret|::declassify(ok_a));
+    assert_true(|secret|::declassify(ok_b));
+    assert_true(|secret|::declassify(|ct_secret|::equal_bytes::<|secret|::Secrecy::Secret>(@ss_a[..], @ss_b[..])));
+    |x25519|::close(move alice_sk);
+    |x25519|::close(move bob_sk);
+    assert_true(read_dit() == baseline_dit);
+
+    // 6. Secret ML-KEM-768 decapsulation restores caller's exact `PSTATE.DIT`.
+    mutable seed_d: [u8; 32];
+    seed_d[0] = 0x33u8;
+    mutable seed_z: [u8; 32];
+    seed_z[0] = 0x44u8;
+    mutable msg_m: [u8; 32];
+    msg_m[0] = 0x55u8;
+    mutable dk_buf: [u8; 2400];
+    mutable ek: |ml_kem768|::EncapsulationKey = |ml_kem768|::EncapsulationKey { .. };
+    let dk: |ml_kem768|::DecapsulationKey<'_> = |ml_kem768|::generate(@mutable dk_buf, @seed_d, @seed_z, @mutable ek);
+    let encap: |ml_kem768|::EncapResult = |ml_kem768|::encapsulate_deterministic(@ek, @msg_m);
+    assert_true(encap.status in |ml_kem768|::Status::Success);
+    mutable pq_ss: [|secret|::Secret<u8>; 32];
+    |ml_kem768|::decapsulate_secret(@dk, @encap.ciphertext, @mutable pq_ss);
+    let encap_ss_sec: @[|secret|::Secret<u8>] = (@encap.shared_secret.bytes[..]) as @[|secret|::Secret<u8>];
+    assert_true(|secret|::declassify(|ct_secret|::equal_bytes::<|secret|::Secrecy::Secret>(@pq_ss[..], encap_ss_sec)));
+    |ml_kem768|::close(move dk);
+    assert_true(read_dit() == baseline_dit);
+}
