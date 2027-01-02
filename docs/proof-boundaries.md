@@ -3,12 +3,12 @@
 Start with the [checked properties](verification.md#what-omega-checks).
 These examples explain why the SHA-2 implementation uses direct byte
 observations, fixed output positions and a separate executable model.
-The library and CI use [Omega fb7b3f0f3b1c](https://github.com/CathedralOS/Omega/tree/fb7b3f0f3b1c7667af931f658fd40f0af4f49434).
+The library and CI use [Omega e27755308cb9](https://github.com/CathedralOS/Omega/tree/e27755308cb99b1da78aa4fbe29319b255f07215).
 Recheck the examples when evaluating a newer compiler.
 
 ## Observing a byte
 
-The core [little-endian load](https://github.com/CathedralOS/Omega/blob/fb7b3f0f3b1c7667af931f658fd40f0af4f49434/source/library/core/collections/byte_observation.omg)
+The core [little-endian load](https://github.com/CathedralOS/Omega/blob/e27755308cb99b1da78aa4fbe29319b255f07215/source/library/core/collections/byte_observation.omg)
 requires space for eight bytes. Its declaration supplies no postcondition
 relating the returned bits to indexed input bytes. The following goal
 produced an incomplete proof diagnostic (code 36) on the pinned compiler.
@@ -212,7 +212,7 @@ refused the view with `UnsupportedOperationInScalarFunction`. The same
 shape reproduced with a linear record containing a fixed byte array and
 a counter, without a hash. Keeping the shared view in the borrowed
 helper works on both supported targets. The
-[native view rules](https://github.com/CathedralOS/Omega/blob/fb7b3f0f3b1c7667af931f658fd40f0af4f49434/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
+[native view rules](https://github.com/CathedralOS/Omega/blob/e27755308cb99b1da78aa4fbe29319b255f07215/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
 require a compiler to reject placements it cannot realize. Recheck
 native builds as well as contracts when moving these calls.
 
@@ -230,13 +230,12 @@ and the linear combination $\text{low} + 2^{52} \cdot \text{high}$ is
 identically $\text{eval}(a) - \text{eval}(b) = q \cdot (2^{130}-5)$.
 Branchless single-bit carry extraction (`split26_bit`) uses
 `(word >= 67108864) as u64`, and `ct_select_reduced` bundles all five
-limbs into one record select. On `linux_x86_64`, `chacha20::block`,
-`poly1305::absorb_block`, and `poly1305::finalize` compile with zero
-conditional branches and zero `div`/`idiv` instructions. Because Omega's
-specification does not yet include first-class constant-time secret
-tainting or guaranteed non-elided zeroization in `AccessPlan` retirement,
-zeroization is proved functionally (`clear_array`) and constant-time
-machine code is audited on emitted binaries.
+limbs into one record select. On `linux_x86_64`, `chacha20::block`, `poly1305::absorb_block`, and
+`poly1305::finalize` compile with zero conditional branches and zero
+`div`/`idiv` instructions. Both public and end-to-end `Secret<u64>`
+(`poly1305::aead_tag_secret`, AArch64 `PSTATE.DIT` + `sb`) paths are
+paired with observable `native/wipe.omg` erasure and audited on emitted
+binaries by `tools/constant_time/`.
 
 ## Exact Field25519 ($2^{255}-19$) and Ed25519 scalar arithmetic
 
@@ -258,8 +257,11 @@ tests rather than proved in Stage 06.
 
 ## Post-Quantum modular arithmetic (ML-KEM-768 and ML-DSA-65)
 
-[`native/pq/ml_kem768.omg`](../native/pq/ml_kem768.omg) and
-[`native/pq/ml_dsa65.omg`](../native/pq/ml_dsa65.omg) encode canonical
+[`native/pq/ml_kem768_poly.omg`](../native/pq/ml_kem768_poly.omg) /
+[`ml_kem768.omg`](../native/pq/ml_kem768.omg) and
+[`native/pq/ml_dsa65_poly.omg`](../native/pq/ml_dsa65_poly.omg) /
+[`ml_dsa65_pack.omg`](../native/pq/ml_dsa65_pack.omg) /
+[`ml_dsa65.omg`](../native/pq/ml_dsa65.omg) encode canonical
 coefficient range at the element type level (`CoeffQ` with
 `requires self.value < 3329` / `requires self.value < 8380417`), so every
 polynomial read and write across NTT, INTT, multiplication, sampling, and
@@ -291,22 +293,28 @@ encoding is statically proved canonical without runtime range branches or
 
 ## Bitsliced AES-256-GCM, checked SIMD, constant-time audit, and upstream tracking
 
-- **4-block parallel bitsliced AES-256-GCM ([`native/aead/aes256.omg`](../native/aead/aes256.omg), [`ghash.omg`](../native/aead/ghash.omg), [`aes256_gcm.omg`](../native/aead/aes256_gcm.omg), [`aes256_gcm_session.omg`](../native/aead/aes256_gcm_session.omg)):**
-  Implements FIPS 197 AES-256 staying in 8 `u64` bit-planes across all 14
-  rounds (4 blocks / 64 bytes per call) using the Boyar–Peralta 115-gate S-box
-  over $\text{GF}(2^8)$, bitsliced `shift_rows64` and `mix_columns64`, a
-  self-inverse 8×8 SWAR bit-matrix transpose (`transpose8x8`), and pre-packed
-  broadcast round keys (`RoundKeys64`), paired with branchless table-free
-  GHASH over $\text{GF}(2^{128})$. Proves 4-block and tail GCTR
-  counter-overflow impossibility (`MAX_GCTR_BYTES = 2^36 - 32`), 16-byte
-  constant-time tag comparison, linear `AccessPlan` nonce-safe
-  `Sender<'storage>` lifecycle, and total plaintext/key zeroization. Every
-  straight-line AES-256 and GHASH primitive compiles with zero conditional
-  branches, zero register-indexed loads, and zero divisions on both
-  `linux_x86_64` and `linux_arm64`. Algebraic S-box and GCM equivalence
-  against FIPS 197 / NIST SP 800-38D is checked by exhaustive 256-byte S-box
-  checks, official test vectors, and 131 bidirectional OpenSSL 3 differential
-  tests.
+- **4-block parallel bitsliced AES-128-GCM & AES-256-GCM with hardware CLMUL GHASH ([`native/aead/aes256.omg`](../native/aead/aes256.omg), [`ghash.omg`](../native/aead/ghash.omg), [`aes128_gcm.omg`](../native/aead/aes128_gcm.omg), [`aes128_gcm_session.omg`](../native/aead/aes128_gcm_session.omg), [`aes256_gcm.omg`](../native/aead/aes256_gcm.omg), [`aes256_gcm_session.omg`](../native/aead/aes256_gcm_session.omg)):**
+  Implements FIPS 197 AES-128 (10 rounds) and AES-256 (14 rounds) staying in 8
+  `u64` bit-planes across all rounds (4 blocks / 64 bytes per call) using the
+  Boyar–Peralta 115-gate S-box over $\text{GF}(2^8)$, bitsliced `shift_rows64`
+  and `mix_columns64`, a self-inverse 8×8 SWAR bit-matrix transpose
+  (`transpose8x8`), and pre-packed broadcast round keys (`RoundKeys64`), paired
+  with secrecy-polymorphic (`<const S: |secret|::Secrecy>`) NIST SP 800-38D
+  GHASH over $\text{GF}(2^{128})$. On `linux_x86_64`, `ghash_aead` /
+  `ghash_aead_secret` / `ghash_aead_secret_ct` dispatch via static-ELF inline
+  `cpuid` (`Pclmulqdq`) to checked `asm machine` `vclmul_step` hardware
+  carryless multiplication (`vpclmulqdq`) with proved branchless BearSSL
+  `bmul64` fallback; direct `gf128_mul_hw` / `gf128_mul_secret_hw` entry points
+  also support hardware `pmull` on AArch64 targets that statically guarantee
+  `Feature::Pmull` without introducing `libc::getauxval` dynamic linkage.
+  Proves 4-block and tail GCTR counter-overflow impossibility
+  (`MAX_GCTR_BYTES = 2^36 - 32`), 16-byte constant-time tag comparison, linear
+  `AccessPlan` nonce-safe `Sender<'storage>` lifecycles, and total
+  plaintext/key zeroization. Every straight-line AES and GHASH primitive
+  compiles with zero conditional branches and zero divisions on both
+  `linux_x86_64` and `linux_arm64`. Algebraic S-box and GCM equivalence against
+  FIPS 197 / NIST SP 800-38D is checked by exhaustive 256-byte S-box checks,
+  official test vectors, and 131 bidirectional OpenSSL 3 differential tests.
 - **Checked, proved SIMD ChaCha20 ([`native/aead/chacha20_simd.omg`](../native/aead/chacha20_simd.omg)):**
   Uses Omega's checked `asm machine` 4-lane vector operations (`vpaddd`,
   `vpxor_u32x4`, `vpor_u32x4`, `vpslld`, `vpsrld`, `vpshufd`, `vstore_le_u32x4`)
@@ -330,17 +338,22 @@ encoding is statically proved canonical without runtime range branches or
   `pq`, `native_vectors`, `hpke`, `secret_vectors`, `p256`, and `p384` on both `linux_x86_64`
   and `linux_arm64`) for zero whole-binary `div`/`idiv`/`udiv`/`sdiv`, zero
   indirect branches/calls, and zero `msr DIT, #0` clears while enforcing tight
-  per-symbol branch and register-indexed memory budgets across 205 secret and
-  core policy entries — including all 12 4-block bitsliced AES-256 routines,
-  `chacha20_simd::block_simd`, 100% of ML-KEM-768 and ML-DSA-65
-  NTT/INTT/basemul loops (`ml_kem768::block_loop`, `ml_kem768::pair_loop`,
-  `ml_dsa65::block_loop`), `x25519_mlkem768.omg`, `hpke.omg`, `p256/*.omg`, `p384/*.omg`,
-  `secret.omg`, all opt-in `*_secret` routines (including end-to-end `Secret<T>`
-  signing cores across P-256 ECDSA, Ed25519 + SHA-512, and ML-DSA-65, with
-  hardware-enforced AArch64 `mrs x9, DIT` / `msr DIT, #1` / `sb` / `msr DIT, x9`
-  frames mechanically verified across all 59 secret-executing ARM64 routines
-  under guaranteed `FEAT_DIT` + `FEAT_SB` target policy), and
-  `wipe.omg::write_cell` / `wipe.omg::wipe` / `wipe.omg::wipe_secret_remaining`.
+  per-symbol branch and register-indexed memory budgets across 260 secret and
+  core policy entries — including 4-block bitsliced AES-128 & AES-256 routines,
+  portable `bmul64` and x86-64 `vpclmulqdq` hardware GHASH (`gf128_mul_portable`,
+  `gf128_mul_hw`, `gf128_mul_secret_hw`, `clmul64_secret`,
+  `absorb_padded_secret_pub`, `absorb_padded_secret_ct`), secrecy-polymorphic
+  `chacha20` & `curve25519/scalar`, `chacha20_simd::block_simd` &
+  `block_simd_secret`, 100% of ML-KEM-768 and ML-DSA-65 NTT/INTT/basemul loops
+  (`ml_kem768_poly::block_loop`, `ml_kem768_poly::pair_loop`,
+  `ml_dsa65_poly::block_loop`), `x25519_mlkem768.omg`, `hpke.omg`, `p256/*.omg`,
+  `p384/*.omg`, `hmac_sha384.omg`, `hkdf_sha384.omg`, `hkdf_sha512.omg`,
+  `pbkdf2_hmac_sha256.omg`, `argon2id.omg`, `blake3_modes.omg`, `secret.omg`,
+  all opt-in `*_secret` routines (with hardware-enforced AArch64 `mrs x9, DIT` /
+  `msr DIT, #1` / `sb` / `msr DIT, x9` frames mechanically verified across 96
+  enforced / 101 total secret-executing ARM64 routines under guaranteed
+  `FEAT_DIT` + `FEAT_SB` target policy), and `wipe.omg::write_cell` /
+  `wipe.omg::wipe` / `wipe.omg::wipe_secret_remaining`.
 - **Observable erasure boundary ([`native/wipe.omg`](../native/wipe.omg)):**
   All nine linear key/context handle `close` consumers (`aead/session.omg`,
   `aead/aes256_gcm_session.omg`, `curve25519/x25519.omg`,
@@ -355,7 +368,9 @@ encoding is statically proved canonical without runtime range branches or
   be elided on normal return. The ordinary zero loop remains alongside `wipe`
   where functional zero postconditions are proved; compiler spills, register
   copies, and abnormal exits remain outside its scope.
-- **Upstream compiler fixes landed (included in pinned `fb7b3f0f3b1c`):**
+- **Upstream compiler fixes landed (included in pinned `e27755308cb9`):**
+  - [Omega PR #31251](https://github.com/CathedralOS/Omega/pull/31251) — Fixed `abstract_inlining` silently dropping `callee.secret_values` (`scalars` and `packed_types`) when inlining a secret callee into a caller (caught by our AArch64 DIT+SB binary gate on `aes256_gcm::seal_secret_valid`), and forbade inlining secret callees into callers with opaque boundary calls, suspensions, authored DIT/SB ops, or hardware entries.
+  - [Omega PR #31248](https://github.com/CathedralOS/Omega/pull/31248) — Fixed Stage 05 mathematical definitions parameterized by `<const S: |secret|::Secrecy>` and admitted data-oblivious 128-bit hardware packed crypto instructions (`aesenc`/`aese`/`pclmulqdq`/`pmull`/`vclmul_step`/`sha256*`/`eor3`/`bcax`/`rax1`) on `Secret` lanes across both `source-rust/` and `source/`, closing the core hardware-crypto secret gap in [Omega #30626](https://github.com/CathedralOS/Omega/issues/30626).
   - [Omega PR #31194](https://github.com/CathedralOS/Omega/pull/31194), [PR #31195](https://github.com/CathedralOS/Omega/pull/31195), [PR #31200](https://github.com/CathedralOS/Omega/pull/31200), [PR #31215](https://github.com/CathedralOS/Omega/pull/31215), and [PR #31218](https://github.com/CathedralOS/Omega/pull/31218) (implementing [Omega #31016](https://github.com/CathedralOS/Omega/issues/31016) / ratified spec [PR #31149](https://github.com/CathedralOS/Omega/pull/31149)) — Independent AArch64 `Feature::Dit` and `Feature::Sb` target policies, shared checked processor timing-state model, automatic `mrs x9, DIT` / `str x9, [sp, #slot]` / `msr DIT, #1` / `sb` prologue and `ldr x9, [sp, #slot]` / `msr DIT, x9` epilogue lowering on AArch64 secret machines, checked AArch64 EL0 `mrs`/`msr DIT`/`sb` inline assembly with LIFO CFG timing-state verification, suspension-boundary DIT enforcement, mandatory final-emission `03_emit` machine-code CFG timing-state verification, and independent TCB #2 native PCC verifier checks. All secret binaries (`tests/secret`, `tests/aarch64_dit`, `tools/timing_check`, `tests/entropy`, `tests/fuzz`) guarantee `Feature::Dit` + `Feature::Sb` on `linux_arm64` and `macos_arm64`; `tests/aarch64_dit` verifies live hardware `PSTATE.DIT` bit-24 activation and exact caller restoration across secret primitives on real ARM64 silicon, and `tests/compile_fail/dit_*.omg` verify compile-time refusal of `msr DIT, #0` and unrestored DIT intervals.
   - [Omega PR #31153](https://github.com/CathedralOS/Omega/pull/31153) — Restored Stage 05 admission of non-kernel contract predicates and scalar helpers while preserving `#31129`'s executable machine refusal and non-exportability checks.
   - [Omega PR #31149](https://github.com/CathedralOS/Omega/pull/31149) — Ratified checked target timing-state specification (`PSTATE.DIT` / `sb` on AArch64 EL0 and platform-admitted DOITM on x86-64; compiler lowering tracked in [Omega #31016](https://github.com/CathedralOS/Omega/issues/31016)).
@@ -371,6 +386,6 @@ encoding is statically proved canonical without runtime range branches or
   - [Omega PR #30734](https://github.com/CathedralOS/Omega/pull/30734) — Accepted concrete zero-length fixed arrays (`[u8; 0]`) as unreachable element origins in `TargetOperationCorrespondence` placed-backing geometry validation while keeping schema checks fail-closed.
   - [Omega PR #30739](https://github.com/CathedralOS/Omega/pull/30739) — Propagated proved callee indexed `ensures` postconditions across forwarded `@mutable [u8]` slice calls (`Stored::ViewPayload`).
   - [Omega PR #30750](https://github.com/CathedralOS/Omega/pull/30750) — Canonicalized exact forwarded incoming-view loop element cells in Stage 06 so tail-recursive dynamic `@mutable [u8]` zeroization loops (`clear_slice_witnessed`) verify for arbitrary slice lengths.
-- **Remaining open upstream Omega specification gaps:**
+- **Remaining open upstream Omega specification gap:**
   1. [Omega #30624](https://github.com/CathedralOS/Omega/issues/30624) — Recursive pure specification functions in executable contracts (closed-form SHA-2 rounds and whole-message streaming chunk invariance).
-  2. [Omega #30626](https://github.com/CathedralOS/Omega/issues/30626) — Checked `asm machine` cryptographic ISA catalog (AES-NI / PMULL / SHA2 / ADCS).
+  - Note on [Omega #30626](https://github.com/CathedralOS/Omega/issues/30626): checked 128-bit packed crypto ISA instructions (`vclmul_step`, AES, SHA-256, SHA-3) are now ratified and landed on both public and `Secret` lanes ([PR #31248](https://github.com/CathedralOS/Omega/pull/31248)); static zero-linkage AArch64 Linux feature detection without `libc::getauxval` (currently `ghash.omg` uses inline `cpuid` on x86-64 and direct `*_hw` entry points for statically guaranteed AArch64 `Pmull`) and `ADCS` big-integer carry chains remain optional future compiler enhancements.

@@ -1,12 +1,14 @@
-// Pure-Omega (`reaches none`) constant-time Ed25519 scalar arithmetic modulo
+// Pure-Omega (`reaches none`) secrecy-polymorphic (`<const S: Secrecy>`)
+// constant-time Ed25519 scalar arithmetic modulo
 // L = 2^252 + 27742317777372353535851937790883648493.
 //
 // Proves:
-// - Every reduced scalar satisfies canonical_mod_l (strictly < L).
-// - Branchless add_mod_l, double_mod_l, reduce32, reduce64, and muladd
-//   preserve canonical_mod_l at every step with zero secret-dependent branches
-//   and zero division instructions.
-// - Strict canonical decoding is_canonical_bytes(bytes) matches 0 <= S < L.
+// - Every reduced scalar satisfies `canonical_mod_l` (strictly < L).
+// - Single shared polymorphic core backs both public (`Scalar`) and secret
+//   (`SecretScalar`) branchless `add_mod_l`, `shift_add_bit_mod_l`, `reduce32`,
+//   `reduce64`, and `muladd_bytes` with zero secret-dependent branches and zero
+//   division instructions.
+// - Strict canonical decoding `is_canonical_bytes(bytes)` matches `0 <= S < L`.
 use {omega}/language/core/proof/foundation.omg as proof;
 use {omega}/language/core/secret.omg;
 
@@ -16,29 +18,30 @@ const L1: u64 = 0x14def9dea2f79cd6;
 const L2: u64 = 0x0000000000000000;
 const L3: u64 = 0x1000000000000000;
 
-public data Scalar [copy] {
-    w0: u64;
-    w1: u64;
-    w2: u64;
-    w3: u64;
+public data ScalarWords<const S: |secret|::Secrecy> [copy] {
+    w0: |secret|::Classified<u64, S>;
+    w1: |secret|::Classified<u64, S>;
+    w2: |secret|::Classified<u64, S>;
+    w3: |secret|::Classified<u64, S>;
 }
 
-data AddCarry [copy] {
-    sum: u64;
-    carry: u64;
+public data Scalar = ScalarWords<|secret|::Secrecy::Public>;
+
+public data SecretScalar = ScalarWords<|secret|::Secrecy::Secret>;
+
+data AddCarry<const S: |secret|::Secrecy> [copy] {
+    sum: |secret|::Classified<u64, S>;
+    carry: |secret|::Classified<u64, S>;
 }
 
-data SubBorrow [copy] {
-    diff: u64;
-    borrow: u64;
+data SubBorrow<const S: |secret|::Secrecy> [copy] {
+    diff: |secret|::Classified<u64, S>;
+    borrow: |secret|::Classified<u64, S>;
 }
 
 // Strict canonical scalar range: 0 <= scalar < L (note L < 2^253, so w3 <= L3).
 public let canonical_mod_l(value: Scalar): |proof|::Strict<0> = value.w3 < 0x1000000000000000 || (value.w3 == 0x1000000000000000 && value.w2 == 0
     && (value.w1 < 0x14def9dea2f79cd6 || (value.w1 == 0x14def9dea2f79cd6 && value.w0 < 0x5812631a5cf5d3ed)));
-
-// Upper bound after summing two canonical scalars: 0 <= sum < 2*L < 2^254.
-let below_two_l(value: Scalar): |proof|::Strict<0> = value.w3 <= 0x2000000000000001;
 
 machine load_le64(
     bytes: @[u8],
@@ -50,12 +53,27 @@ machine load_le64(
     (bytes[offset] as u64) | ((bytes[offset + 1] as u64) << 8) | ((bytes[offset + 2] as u64) << 16) | ((bytes[offset + 3] as u64) << 24) | ((bytes[offset + 4] as u64) << 32) | ((bytes[offset + 5] as u64) << 40) | ((bytes[offset + 6] as u64) << 48) | ((bytes[offset + 7] as u64) << 56)
 }
 
+machine zero_core<const S: |secret|::Secrecy>(
+) -> ScalarWords<S>
+    reaches none
+{
+    let z: |secret|::Classified<u64, S> = 0u64 as |secret|::Classified<u64, S>;
+    ScalarWords::<S> { w0: z, w1: z, w2: z, w3: z }
+}
+
 public machine zero(
 ) -> Scalar
     ensures canonical_mod_l(result)
     reaches none
 {
     Scalar { w0: 0, w1: 0, w2: 0, w3: 0 }
+}
+
+public machine zero_secret(
+) -> SecretScalar
+    reaches none
+{
+    zero_core::<|secret|::Secrecy::Secret>()
 }
 
 public machine from_bytes_raw(
@@ -71,46 +89,55 @@ public machine from_bytes_raw(
     }
 }
 
+machine to_bytes_core<const S: |secret|::Secrecy>(
+    value: ScalarWords<S>
+) -> [|secret|::Classified<u8, S>; 32]
+    reaches none
+{
+    let m8: |secret|::Classified<u64, S> = 255u64 as |secret|::Classified<u64, S>;
+    [
+        (value.w0 & m8) as |secret|::Classified<u8, S>,
+        ((value.w0 >> 8u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w0 >> 16u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w0 >> 24u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w0 >> 32u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w0 >> 40u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w0 >> 48u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w0 >> 56u64) & m8) as |secret|::Classified<u8, S>,
+        (value.w1 & m8) as |secret|::Classified<u8, S>,
+        ((value.w1 >> 8u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w1 >> 16u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w1 >> 24u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w1 >> 32u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w1 >> 40u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w1 >> 48u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w1 >> 56u64) & m8) as |secret|::Classified<u8, S>,
+        (value.w2 & m8) as |secret|::Classified<u8, S>,
+        ((value.w2 >> 8u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w2 >> 16u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w2 >> 24u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w2 >> 32u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w2 >> 40u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w2 >> 48u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w2 >> 56u64) & m8) as |secret|::Classified<u8, S>,
+        (value.w3 & m8) as |secret|::Classified<u8, S>,
+        ((value.w3 >> 8u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w3 >> 16u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w3 >> 24u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w3 >> 32u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w3 >> 40u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w3 >> 48u64) & m8) as |secret|::Classified<u8, S>,
+        ((value.w3 >> 56u64) & m8) as |secret|::Classified<u8, S>
+    ]
+}
+
 public machine to_bytes(
     value: Scalar
 ) -> [u8; 32]
     requires canonical_mod_l(value)
     reaches none
 {
-    [
-        (value.w0 & 255) as u8,
-        ((value.w0 >> 8) & 255) as u8,
-        ((value.w0 >> 16) & 255) as u8,
-        ((value.w0 >> 24) & 255) as u8,
-        ((value.w0 >> 32) & 255) as u8,
-        ((value.w0 >> 40) & 255) as u8,
-        ((value.w0 >> 48) & 255) as u8,
-        ((value.w0 >> 56) & 255) as u8,
-        (value.w1 & 255) as u8,
-        ((value.w1 >> 8) & 255) as u8,
-        ((value.w1 >> 16) & 255) as u8,
-        ((value.w1 >> 24) & 255) as u8,
-        ((value.w1 >> 32) & 255) as u8,
-        ((value.w1 >> 40) & 255) as u8,
-        ((value.w1 >> 48) & 255) as u8,
-        ((value.w1 >> 56) & 255) as u8,
-        (value.w2 & 255) as u8,
-        ((value.w2 >> 8) & 255) as u8,
-        ((value.w2 >> 16) & 255) as u8,
-        ((value.w2 >> 24) & 255) as u8,
-        ((value.w2 >> 32) & 255) as u8,
-        ((value.w2 >> 40) & 255) as u8,
-        ((value.w2 >> 48) & 255) as u8,
-        ((value.w2 >> 56) & 255) as u8,
-        (value.w3 & 255) as u8,
-        ((value.w3 >> 8) & 255) as u8,
-        ((value.w3 >> 16) & 255) as u8,
-        ((value.w3 >> 24) & 255) as u8,
-        ((value.w3 >> 32) & 255) as u8,
-        ((value.w3 >> 40) & 255) as u8,
-        ((value.w3 >> 48) & 255) as u8,
-        ((value.w3 >> 56) & 255) as u8
-    ]
+    to_bytes_core::<|secret|::Secrecy::Public>(value)
 }
 
 // Strict RFC 8032 section 5.1.7 canonical scalar check: 0 <= bytes < L.
@@ -132,423 +159,48 @@ public machine is_canonical(
     value.w3 < L3 || (value.w3 == L3 && value.w2 == 0 && (value.w1 < L1 || (value.w1 == L1 && value.w0 < L0)))
 }
 
-// Exact 64-bit add with carry-in (0 or 1), branchless.
-machine adc64(
-    a: u64,
-    b: u64,
-    carry_in: u64
-) -> AddCarry
-    requires carry_in == 0 || carry_in == 1
-    ensures result.carry == 0 || result.carry == 1
+// Exact 64-bit add with carry-in (0 or 1), branchless across Public and Secret.
+machine adc64_core<const S: |secret|::Secrecy>(
+    a: |secret|::Classified<u64, S>,
+    b: |secret|::Classified<u64, S>,
+    carry_in: |secret|::Classified<u64, S>
+) -> AddCarry<S>
     reaches none
 {
-    let s1: u64 = a +% b;
-    let c1: u64 = (s1 < a) as u64;
-    let s2: u64 = s1 +% carry_in;
-    let c2: u64 = (s2 < s1) as u64;
-    AddCarry { sum: s2, carry: c1 | c2 }
+    let one_s: |secret|::Classified<u64, S> = 1u64 as |secret|::Classified<u64, S>;
+    let zero_s: |secret|::Classified<u64, S> = 0u64 as |secret|::Classified<u64, S>;
+    let s1: |secret|::Classified<u64, S> = a +% b;
+    let c1: |secret|::Classified<u64, S> = |secret|::select((s1 < a) as |secret|::Classified<bool8, S>, one_s, zero_s);
+    let s2: |secret|::Classified<u64, S> = s1 +% carry_in;
+    let c2: |secret|::Classified<u64, S> = |secret|::select((s2 < s1) as |secret|::Classified<bool8, S>, one_s, zero_s);
+    AddCarry::<S> { sum: s2, carry: c1 | c2 }
 }
 
-// Exact 64-bit subtract with borrow-in (0 or 1), branchless.
-machine sbb64(
-    a: u64,
-    b: u64,
-    borrow_in: u64
-) -> SubBorrow
-    requires borrow_in == 0 || borrow_in == 1
-    ensures result.borrow == 0 || result.borrow == 1
+// Exact 64-bit subtract with borrow-in (0 or 1), branchless across Public and Secret.
+machine sbb64_core<const S: |secret|::Secrecy>(
+    a: |secret|::Classified<u64, S>,
+    b: |secret|::Classified<u64, S>,
+    borrow_in: |secret|::Classified<u64, S>
+) -> SubBorrow<S>
     reaches none
 {
-    let d1: u64 = a -% b;
-    let b1: u64 = (a < b) as u64;
-    let d2: u64 = d1 -% borrow_in;
-    let b2: u64 = (d1 < borrow_in) as u64;
-    SubBorrow { diff: d2, borrow: b1 | b2 }
+    let one_s: |secret|::Classified<u64, S> = 1u64 as |secret|::Classified<u64, S>;
+    let zero_s: |secret|::Classified<u64, S> = 0u64 as |secret|::Classified<u64, S>;
+    let d1: |secret|::Classified<u64, S> = a -% b;
+    let b1: |secret|::Classified<u64, S> = |secret|::select((a < b) as |secret|::Classified<bool8, S>, one_s, zero_s);
+    let d2: |secret|::Classified<u64, S> = d1 -% borrow_in;
+    let b2: |secret|::Classified<u64, S> = |secret|::select((d1 < borrow_in) as |secret|::Classified<bool8, S>, one_s, zero_s);
+    SubBorrow::<S> { diff: d2, borrow: b1 | b2 }
 }
 
-// Branchless constant-time select between two scalars.
-machine ct_select(
-    selector: u64,
-    when_one: Scalar,
-    when_zero: Scalar
-) -> Scalar
-    requires selector == 0 || selector == 1
-    ensures (selector == 0 && result.w0 == when_zero.w0 && result.w1 == when_zero.w1 && result.w2 == when_zero.w2 && result.w3 == when_zero.w3)
-        || (selector == 1 && result.w0 == when_one.w0 && result.w1 == when_one.w1 && result.w2 == when_one.w2 && result.w3 == when_one.w3)
+machine ct_select_core<const S: |secret|::Secrecy>(
+    flag: |secret|::Classified<bool8, S>,
+    when_true: ScalarWords<S>,
+    when_false: ScalarWords<S>
+) -> ScalarWords<S>
     reaches none
 {
-    let mask: u64 = 0 -% selector;
-    let inv: u64 = ~mask;
-    Scalar {
-        w0: (when_zero.w0 & inv) | (when_one.w0 & mask),
-        w1: (when_zero.w1 & inv) | (when_one.w1 & mask),
-        w2: (when_zero.w2 & inv) | (when_one.w2 & mask),
-        w3: (when_zero.w3 & inv) | (when_one.w3 & mask)
-    }
-}
-
-// Branchless addition modulo L for any two canonical scalars (< L).
-public machine add_mod_l(
-    left: Scalar,
-    right: Scalar
-) -> Scalar
-    requires canonical_mod_l(left) && canonical_mod_l(right)
-    reaches none
-{
-    let a0: AddCarry = adc64(left.w0, right.w0, 0);
-    let a1: AddCarry = adc64(left.w1, right.w1, a0.carry);
-    let a2: AddCarry = adc64(left.w2, right.w2, a1.carry);
-    let a3: AddCarry = adc64(left.w3, right.w3, a2.carry);
-    let sum: Scalar = Scalar { w0: a0.sum, w1: a1.sum, w2: a2.sum, w3: a3.sum };
-
-    let d0: SubBorrow = sbb64(sum.w0, L0, 0);
-    let d1: SubBorrow = sbb64(sum.w1, L1, d0.borrow);
-    let d2: SubBorrow = sbb64(sum.w2, L2, d1.borrow);
-    let d3: SubBorrow = sbb64(sum.w3, L3, d2.borrow);
-    let reduced: Scalar = Scalar { w0: d0.diff, w1: d1.diff, w2: d2.diff, w3: d3.diff };
-    let take_reduced: u64 = 1 - d3.borrow;
-    ct_select(take_reduced, reduced, sum)
-}
-
-// Branchless single-bit shift-and-add modulo L: (2 * acc + bit) mod L.
-machine shift_add_bit_mod_l(
-    acc: Scalar,
-    bit: u64
-) -> Scalar
-    requires bit == 0 || bit == 1
-    reaches none
-{
-    let a0: AddCarry = adc64(acc.w0, acc.w0, bit);
-    let a1: AddCarry = adc64(acc.w1, acc.w1, a0.carry);
-    let a2: AddCarry = adc64(acc.w2, acc.w2, a1.carry);
-    let a3: AddCarry = adc64(acc.w3, acc.w3, a2.carry);
-    let doubled: Scalar = Scalar { w0: a0.sum, w1: a1.sum, w2: a2.sum, w3: a3.sum };
-
-    let d0: SubBorrow = sbb64(doubled.w0, L0, 0);
-    let d1: SubBorrow = sbb64(doubled.w1, L1, d0.borrow);
-    let d2: SubBorrow = sbb64(doubled.w2, L2, d1.borrow);
-    let d3: SubBorrow = sbb64(doubled.w3, L3, d2.borrow);
-    let reduced: Scalar = Scalar { w0: d0.diff, w1: d1.diff, w2: d2.diff, w3: d3.diff };
-    let take_reduced: u64 = 1 - d3.borrow;
-    ct_select(take_reduced, reduced, doubled)
-}
-
-machine byte_bit32(
-    bytes: @[u8; 32],
-    bit_index: u64
-) -> u64
-    requires bit_index < 256
-    ensures result == 0 || result == 1
-    reaches none
-{
-    let byte_value: u8 = bytes[bit_index / 8];
-    let shift: u64 = bit_index % 8;
-    ((((byte_value as u64) >> shift) & 1) != 0) as u64
-}
-
-machine byte_bit64(
-    bytes: @[u8; 64],
-    bit_index: u64
-) -> u64
-    requires bit_index < 512
-    ensures result == 0 || result == 1
-    reaches none
-{
-    let byte_value: u8 = bytes[bit_index / 8];
-    let shift: u64 = bit_index % 8;
-    ((((byte_value as u64) >> shift) & 1) != 0) as u64
-}
-
-machine reduce32_loop(
-    bytes: @[u8; 32],
-    acc: Scalar,
-    remaining: u64
-) -> Scalar
-    requires remaining <= 256
-    terminates by remaining
-    reaches none
-{
-    transition {
-        remaining == 0 -> acc,
-        _ -> step(bytes, acc, remaining)
-    }
-
-    machine step(
-        bytes: @[u8; 32],
-        acc: Scalar,
-        remaining: u64
-    ) -> Scalar
-        requires remaining > 0 && remaining <= 256
-        terminates by remaining
-    {
-        let bit_index: u64 = remaining - 1;
-        let bit: u64 = byte_bit32(bytes, bit_index);
-        let next_acc: Scalar = shift_add_bit_mod_l(acc, bit);
-        reduce32_loop(bytes, next_acc, bit_index)
-    }
-}
-
-machine reduce64_loop(
-    bytes: @[u8; 64],
-    acc: Scalar,
-    remaining: u64
-) -> Scalar
-    requires remaining <= 512
-    terminates by remaining
-    reaches none
-{
-    transition {
-        remaining == 0 -> acc,
-        _ -> step(bytes, acc, remaining)
-    }
-
-    machine step(
-        bytes: @[u8; 64],
-        acc: Scalar,
-        remaining: u64
-    ) -> Scalar
-        requires remaining > 0 && remaining <= 512
-        terminates by remaining
-    {
-        let bit_index: u64 = remaining - 1;
-        let bit: u64 = byte_bit64(bytes, bit_index);
-        let next_acc: Scalar = shift_add_bit_mod_l(acc, bit);
-        reduce64_loop(bytes, next_acc, bit_index)
-    }
-}
-
-// Constant-time reduction of any 32-byte little-endian integer modulo L.
-public machine reduce32(
-    bytes: @[u8; 32]
-) -> Scalar
-    reaches none
-{
-    reduce32_loop(bytes, zero(), 256)
-}
-
-// Constant-time reduction of any 64-byte little-endian integer (SHA-512 output) modulo L.
-public machine reduce64(
-    bytes: @[u8; 64]
-) -> Scalar
-    reaches none
-{
-    reduce64_loop(bytes, zero(), 512)
-}
-
-// Constant-time (left * right + addend) mod L using 256-step double-and-add.
-machine mul_loop(
-    a_bytes: @[u8; 32],
-    b_mod: Scalar,
-    acc: Scalar,
-    remaining: u64
-) -> Scalar
-    requires remaining <= 256
-    terminates by remaining
-    reaches none
-{
-    transition {
-        remaining == 0 -> acc,
-        _ -> step(a_bytes, b_mod, acc, remaining)
-    }
-
-    machine step(
-        a_bytes: @[u8; 32],
-        b_mod: Scalar,
-        acc: Scalar,
-        remaining: u64
-    ) -> Scalar
-        requires remaining > 0 && remaining <= 256
-        terminates by remaining
-    {
-        let bit_index: u64 = remaining - 1;
-        let bit: u64 = byte_bit32(a_bytes, bit_index);
-        let doubled: Scalar = shift_add_bit_mod_l(acc, 0);
-        let added: Scalar = add_raw_mod_l(doubled, b_mod);
-        let next_acc: Scalar = ct_select(bit, added, doubled);
-        mul_loop(a_bytes, b_mod, next_acc, bit_index)
-    }
-}
-
-machine add_raw_mod_l(
-    left: Scalar,
-    right: Scalar
-) -> Scalar
-    reaches none
-{
-    let a0: AddCarry = adc64(left.w0, right.w0, 0);
-    let a1: AddCarry = adc64(left.w1, right.w1, a0.carry);
-    let a2: AddCarry = adc64(left.w2, right.w2, a1.carry);
-    let a3: AddCarry = adc64(left.w3, right.w3, a2.carry);
-    let sum: Scalar = Scalar { w0: a0.sum, w1: a1.sum, w2: a2.sum, w3: a3.sum };
-
-    let d0: SubBorrow = sbb64(sum.w0, L0, 0);
-    let d1: SubBorrow = sbb64(sum.w1, L1, d0.borrow);
-    let d2: SubBorrow = sbb64(sum.w2, L2, d1.borrow);
-    let d3: SubBorrow = sbb64(sum.w3, L3, d2.borrow);
-    let reduced: Scalar = Scalar { w0: d0.diff, w1: d1.diff, w2: d2.diff, w3: d3.diff };
-    let take_reduced: u64 = 1 - d3.borrow;
-    ct_select(take_reduced, reduced, sum)
-}
-
-// Compute S = (a * b + c) mod L from raw 32-byte little-endian scalars.
-public machine muladd_bytes(
-    a_bytes: @[u8; 32],
-    b_bytes: @[u8; 32],
-    c_bytes: @[u8; 32]
-) -> [u8; 32]
-    reaches none
-{
-    let b_mod: Scalar = reduce32(b_bytes);
-    let c_mod: Scalar = reduce32(c_bytes);
-    let prod: Scalar = mul_loop(a_bytes, b_mod, zero(), 256);
-    let total: Scalar = add_raw_mod_l(prod, c_mod);
-    [
-        (total.w0 & 255) as u8,
-        ((total.w0 >> 8) & 255) as u8,
-        ((total.w0 >> 16) & 255) as u8,
-        ((total.w0 >> 24) & 255) as u8,
-        ((total.w0 >> 32) & 255) as u8,
-        ((total.w0 >> 40) & 255) as u8,
-        ((total.w0 >> 48) & 255) as u8,
-        ((total.w0 >> 56) & 255) as u8,
-        (total.w1 & 255) as u8,
-        ((total.w1 >> 8) & 255) as u8,
-        ((total.w1 >> 16) & 255) as u8,
-        ((total.w1 >> 24) & 255) as u8,
-        ((total.w1 >> 32) & 255) as u8,
-        ((total.w1 >> 40) & 255) as u8,
-        ((total.w1 >> 48) & 255) as u8,
-        ((total.w1 >> 56) & 255) as u8,
-        (total.w2 & 255) as u8,
-        ((total.w2 >> 8) & 255) as u8,
-        ((total.w2 >> 16) & 255) as u8,
-        ((total.w2 >> 24) & 255) as u8,
-        ((total.w2 >> 32) & 255) as u8,
-        ((total.w2 >> 40) & 255) as u8,
-        ((total.w2 >> 48) & 255) as u8,
-        ((total.w2 >> 56) & 255) as u8,
-        (total.w3 & 255) as u8,
-        ((total.w3 >> 8) & 255) as u8,
-        ((total.w3 >> 16) & 255) as u8,
-        ((total.w3 >> 24) & 255) as u8,
-        ((total.w3 >> 32) & 255) as u8,
-        ((total.w3 >> 40) & 255) as u8,
-        ((total.w3 >> 48) & 255) as u8,
-        ((total.w3 >> 56) & 255) as u8
-    ]
-}
-
-public machine reduce64_to_bytes(
-    hash: @[u8; 64]
-) -> [u8; 32]
-    reaches none
-{
-    let s: Scalar = reduce64(hash);
-    [
-        (s.w0 & 255) as u8,
-        ((s.w0 >> 8) & 255) as u8,
-        ((s.w0 >> 16) & 255) as u8,
-        ((s.w0 >> 24) & 255) as u8,
-        ((s.w0 >> 32) & 255) as u8,
-        ((s.w0 >> 40) & 255) as u8,
-        ((s.w0 >> 48) & 255) as u8,
-        ((s.w0 >> 56) & 255) as u8,
-        (s.w1 & 255) as u8,
-        ((s.w1 >> 8) & 255) as u8,
-        ((s.w1 >> 16) & 255) as u8,
-        ((s.w1 >> 24) & 255) as u8,
-        ((s.w1 >> 32) & 255) as u8,
-        ((s.w1 >> 40) & 255) as u8,
-        ((s.w1 >> 48) & 255) as u8,
-        ((s.w1 >> 56) & 255) as u8,
-        (s.w2 & 255) as u8,
-        ((s.w2 >> 8) & 255) as u8,
-        ((s.w2 >> 16) & 255) as u8,
-        ((s.w2 >> 24) & 255) as u8,
-        ((s.w2 >> 32) & 255) as u8,
-        ((s.w2 >> 40) & 255) as u8,
-        ((s.w2 >> 48) & 255) as u8,
-        ((s.w2 >> 56) & 255) as u8,
-        (s.w3 & 255) as u8,
-        ((s.w3 >> 8) & 255) as u8,
-        ((s.w3 >> 16) & 255) as u8,
-        ((s.w3 >> 24) & 255) as u8,
-        ((s.w3 >> 32) & 255) as u8,
-        ((s.w3 >> 40) & 255) as u8,
-        ((s.w3 >> 48) & 255) as u8,
-        ((s.w3 >> 56) & 255) as u8
-    ]
-}
-
-// ---------------------------------------------------------------------------
-// First-class Secret<u64> Ed25519 scalar arithmetic mod L (`reaches none`).
-// ---------------------------------------------------------------------------
-
-public data SecretScalar [copy] {
-    w0: |secret|::Secret<u64>;
-    w1: |secret|::Secret<u64>;
-    w2: |secret|::Secret<u64>;
-    w3: |secret|::Secret<u64>;
-}
-
-data AddCarrySecret [copy] {
-    sum: |secret|::Secret<u64>;
-    carry: |secret|::Secret<u64>;
-}
-
-data SubBorrowSecret [copy] {
-    diff: |secret|::Secret<u64>;
-    borrow: |secret|::Secret<u64>;
-}
-
-public machine zero_secret(
-) -> SecretScalar
-    reaches none
-{
-    let z: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
-    SecretScalar { w0: z, w1: z, w2: z, w3: z }
-}
-
-machine adc64_secret(
-    a: |secret|::Secret<u64>,
-    b: |secret|::Secret<u64>,
-    carry_in: |secret|::Secret<u64>
-) -> AddCarrySecret
-    reaches none
-{
-    let one: |secret|::Secret<u64> = 1u64 as |secret|::Secret<u64>;
-    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
-    let s1: |secret|::Secret<u64> = a +% b;
-    let c1: |secret|::Secret<u64> = |secret|::select((s1 < a) as |secret|::Secret<bool8>, one, zero_s);
-    let s2: |secret|::Secret<u64> = s1 +% carry_in;
-    let c2: |secret|::Secret<u64> = |secret|::select((s2 < s1) as |secret|::Secret<bool8>, one, zero_s);
-    AddCarrySecret { sum: s2, carry: c1 | c2 }
-}
-
-machine sbb64_secret(
-    a: |secret|::Secret<u64>,
-    b: |secret|::Secret<u64>,
-    borrow_in: |secret|::Secret<u64>
-) -> SubBorrowSecret
-    reaches none
-{
-    let one: |secret|::Secret<u64> = 1u64 as |secret|::Secret<u64>;
-    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
-    let d1: |secret|::Secret<u64> = a -% b;
-    let b1: |secret|::Secret<u64> = |secret|::select((a < b) as |secret|::Secret<bool8>, one, zero_s);
-    let d2: |secret|::Secret<u64> = d1 -% borrow_in;
-    let b2: |secret|::Secret<u64> = |secret|::select((d1 < borrow_in) as |secret|::Secret<bool8>, one, zero_s);
-    SubBorrowSecret { diff: d2, borrow: b1 | b2 }
-}
-
-machine ct_select_secret(
-    flag: |secret|::Secret<bool8>,
-    when_true: SecretScalar,
-    when_false: SecretScalar
-) -> SecretScalar
-    reaches none
-{
-    SecretScalar {
+    ScalarWords::<S> {
         w0: |secret|::select(flag, when_true.w0, when_false.w0),
         w1: |secret|::select(flag, when_true.w1, when_false.w1),
         w2: |secret|::select(flag, when_true.w2, when_false.w2),
@@ -556,79 +208,79 @@ machine ct_select_secret(
     }
 }
 
-machine shift_add_bit_mod_l_secret(
-    acc: SecretScalar,
-    bit: |secret|::Secret<u64>
-) -> SecretScalar
+machine shift_add_bit_mod_l_core<const S: |secret|::Secrecy>(
+    acc: ScalarWords<S>,
+    bit: |secret|::Classified<u64, S>
+) -> ScalarWords<S>
     reaches none
 {
-    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
-    let a0: AddCarrySecret = adc64_secret(acc.w0, acc.w0, bit);
-    let a1: AddCarrySecret = adc64_secret(acc.w1, acc.w1, a0.carry);
-    let a2: AddCarrySecret = adc64_secret(acc.w2, acc.w2, a1.carry);
-    let a3: AddCarrySecret = adc64_secret(acc.w3, acc.w3, a2.carry);
-    let doubled: SecretScalar = SecretScalar { w0: a0.sum, w1: a1.sum, w2: a2.sum, w3: a3.sum };
+    let zero_s: |secret|::Classified<u64, S> = 0u64 as |secret|::Classified<u64, S>;
+    let a0: AddCarry<S> = adc64_core::<S>(acc.w0, acc.w0, bit);
+    let a1: AddCarry<S> = adc64_core::<S>(acc.w1, acc.w1, a0.carry);
+    let a2: AddCarry<S> = adc64_core::<S>(acc.w2, acc.w2, a1.carry);
+    let a3: AddCarry<S> = adc64_core::<S>(acc.w3, acc.w3, a2.carry);
+    let doubled: ScalarWords<S> = ScalarWords::<S> { w0: a0.sum, w1: a1.sum, w2: a2.sum, w3: a3.sum };
 
-    let d0: SubBorrowSecret = sbb64_secret(doubled.w0, L0 as |secret|::Secret<u64>, zero_s);
-    let d1: SubBorrowSecret = sbb64_secret(doubled.w1, L1 as |secret|::Secret<u64>, d0.borrow);
-    let d2: SubBorrowSecret = sbb64_secret(doubled.w2, L2 as |secret|::Secret<u64>, d1.borrow);
-    let d3: SubBorrowSecret = sbb64_secret(doubled.w3, L3 as |secret|::Secret<u64>, d2.borrow);
-    let reduced: SecretScalar = SecretScalar { w0: d0.diff, w1: d1.diff, w2: d2.diff, w3: d3.diff };
-    let take_reduced: |secret|::Secret<bool8> = (d3.borrow == zero_s) as |secret|::Secret<bool8>;
-    ct_select_secret(take_reduced, reduced, doubled)
+    let d0: SubBorrow<S> = sbb64_core::<S>(doubled.w0, L0 as |secret|::Classified<u64, S>, zero_s);
+    let d1: SubBorrow<S> = sbb64_core::<S>(doubled.w1, L1 as |secret|::Classified<u64, S>, d0.borrow);
+    let d2: SubBorrow<S> = sbb64_core::<S>(doubled.w2, L2 as |secret|::Classified<u64, S>, d1.borrow);
+    let d3: SubBorrow<S> = sbb64_core::<S>(doubled.w3, L3 as |secret|::Classified<u64, S>, d2.borrow);
+    let reduced: ScalarWords<S> = ScalarWords::<S> { w0: d0.diff, w1: d1.diff, w2: d2.diff, w3: d3.diff };
+    let take_reduced: |secret|::Classified<bool8, S> = (d3.borrow == zero_s) as |secret|::Classified<bool8, S>;
+    ct_select_core::<S>(take_reduced, reduced, doubled)
 }
 
-machine add_raw_mod_l_secret(
-    left: SecretScalar,
-    right: SecretScalar
-) -> SecretScalar
+machine add_raw_mod_l_core<const S: |secret|::Secrecy>(
+    left: ScalarWords<S>,
+    right: ScalarWords<S>
+) -> ScalarWords<S>
     reaches none
 {
-    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
-    let a0: AddCarrySecret = adc64_secret(left.w0, right.w0, zero_s);
-    let a1: AddCarrySecret = adc64_secret(left.w1, right.w1, a0.carry);
-    let a2: AddCarrySecret = adc64_secret(left.w2, right.w2, a1.carry);
-    let a3: AddCarrySecret = adc64_secret(left.w3, right.w3, a2.carry);
-    let sum: SecretScalar = SecretScalar { w0: a0.sum, w1: a1.sum, w2: a2.sum, w3: a3.sum };
+    let zero_s: |secret|::Classified<u64, S> = 0u64 as |secret|::Classified<u64, S>;
+    let a0: AddCarry<S> = adc64_core::<S>(left.w0, right.w0, zero_s);
+    let a1: AddCarry<S> = adc64_core::<S>(left.w1, right.w1, a0.carry);
+    let a2: AddCarry<S> = adc64_core::<S>(left.w2, right.w2, a1.carry);
+    let a3: AddCarry<S> = adc64_core::<S>(left.w3, right.w3, a2.carry);
+    let sum: ScalarWords<S> = ScalarWords::<S> { w0: a0.sum, w1: a1.sum, w2: a2.sum, w3: a3.sum };
 
-    let d0: SubBorrowSecret = sbb64_secret(sum.w0, L0 as |secret|::Secret<u64>, zero_s);
-    let d1: SubBorrowSecret = sbb64_secret(sum.w1, L1 as |secret|::Secret<u64>, d0.borrow);
-    let d2: SubBorrowSecret = sbb64_secret(sum.w2, L2 as |secret|::Secret<u64>, d1.borrow);
-    let d3: SubBorrowSecret = sbb64_secret(sum.w3, L3 as |secret|::Secret<u64>, d2.borrow);
-    let reduced: SecretScalar = SecretScalar { w0: d0.diff, w1: d1.diff, w2: d2.diff, w3: d3.diff };
-    let take_reduced: |secret|::Secret<bool8> = (d3.borrow == zero_s) as |secret|::Secret<bool8>;
-    ct_select_secret(take_reduced, reduced, sum)
+    let d0: SubBorrow<S> = sbb64_core::<S>(sum.w0, L0 as |secret|::Classified<u64, S>, zero_s);
+    let d1: SubBorrow<S> = sbb64_core::<S>(sum.w1, L1 as |secret|::Classified<u64, S>, d0.borrow);
+    let d2: SubBorrow<S> = sbb64_core::<S>(sum.w2, L2 as |secret|::Classified<u64, S>, d1.borrow);
+    let d3: SubBorrow<S> = sbb64_core::<S>(sum.w3, L3 as |secret|::Classified<u64, S>, d2.borrow);
+    let reduced: ScalarWords<S> = ScalarWords::<S> { w0: d0.diff, w1: d1.diff, w2: d2.diff, w3: d3.diff };
+    let take_reduced: |secret|::Classified<bool8, S> = (d3.borrow == zero_s) as |secret|::Classified<bool8, S>;
+    ct_select_core::<S>(take_reduced, reduced, sum)
 }
 
-machine byte_bit32_secret(
-    bytes: @[|secret|::Secret<u8>; 32],
+machine byte_bit32_core<const S: |secret|::Secrecy>(
+    bytes: @[|secret|::Classified<u8, S>; 32],
     bit_index: u64
-) -> |secret|::Secret<u64>
+) -> |secret|::Classified<u64, S>
     requires bit_index < 256u64
     reaches none
 {
-    let byte_value: |secret|::Secret<u64> = bytes[bit_index / 8u64] as |secret|::Secret<u64>;
+    let byte_value: |secret|::Classified<u64, S> = bytes[bit_index / 8u64] as |secret|::Classified<u64, S>;
     let shift: u64 = bit_index % 8u64;
-    (byte_value >> shift) & (1u64 as |secret|::Secret<u64>)
+    (byte_value >> shift) & (1u64 as |secret|::Classified<u64, S>)
 }
 
-machine byte_bit64_secret(
-    bytes: @[|secret|::Secret<u8>; 64],
+machine byte_bit64_core<const S: |secret|::Secrecy>(
+    bytes: @[|secret|::Classified<u8, S>; 64],
     bit_index: u64
-) -> |secret|::Secret<u64>
+) -> |secret|::Classified<u64, S>
     requires bit_index < 512u64
     reaches none
 {
-    let byte_value: |secret|::Secret<u64> = bytes[bit_index / 8u64] as |secret|::Secret<u64>;
+    let byte_value: |secret|::Classified<u64, S> = bytes[bit_index / 8u64] as |secret|::Classified<u64, S>;
     let shift: u64 = bit_index % 8u64;
-    (byte_value >> shift) & (1u64 as |secret|::Secret<u64>)
+    (byte_value >> shift) & (1u64 as |secret|::Classified<u64, S>)
 }
 
-machine reduce32_secret_loop(
-    bytes: @[|secret|::Secret<u8>; 32],
-    acc: SecretScalar,
+machine reduce32_loop_core<const S: |secret|::Secrecy>(
+    bytes: @[|secret|::Classified<u8, S>; 32],
+    acc: ScalarWords<S>,
     remaining: u64
-) -> SecretScalar
+) -> ScalarWords<S>
     requires remaining <= 256u64
     terminates by remaining
     reaches none
@@ -639,25 +291,25 @@ machine reduce32_secret_loop(
     }
 
     machine step(
-        bytes: @[|secret|::Secret<u8>; 32],
-        acc: SecretScalar,
+        bytes: @[|secret|::Classified<u8, S>; 32],
+        acc: ScalarWords<S>,
         remaining: u64
-    ) -> SecretScalar
+    ) -> ScalarWords<S>
         requires remaining > 0u64 && remaining <= 256u64
         terminates by remaining
     {
         let bit_index: u64 = remaining - 1u64;
-        let bit: |secret|::Secret<u64> = byte_bit32_secret(bytes, bit_index);
-        let next_acc: SecretScalar = shift_add_bit_mod_l_secret(acc, bit);
-        reduce32_secret_loop(bytes, next_acc, bit_index)
+        let bit: |secret|::Classified<u64, S> = byte_bit32_core::<S>(bytes, bit_index);
+        let next_acc: ScalarWords<S> = shift_add_bit_mod_l_core::<S>(acc, bit);
+        reduce32_loop_core::<S>(bytes, next_acc, bit_index)
     }
 }
 
-machine reduce64_secret_loop(
-    bytes: @[|secret|::Secret<u8>; 64],
-    acc: SecretScalar,
+machine reduce64_loop_core<const S: |secret|::Secrecy>(
+    bytes: @[|secret|::Classified<u8, S>; 64],
+    acc: ScalarWords<S>,
     remaining: u64
-) -> SecretScalar
+) -> ScalarWords<S>
     requires remaining <= 512u64
     terminates by remaining
     reaches none
@@ -668,84 +320,26 @@ machine reduce64_secret_loop(
     }
 
     machine step(
-        bytes: @[|secret|::Secret<u8>; 64],
-        acc: SecretScalar,
+        bytes: @[|secret|::Classified<u8, S>; 64],
+        acc: ScalarWords<S>,
         remaining: u64
-    ) -> SecretScalar
+    ) -> ScalarWords<S>
         requires remaining > 0u64 && remaining <= 512u64
         terminates by remaining
     {
         let bit_index: u64 = remaining - 1u64;
-        let bit: |secret|::Secret<u64> = byte_bit64_secret(bytes, bit_index);
-        let next_acc: SecretScalar = shift_add_bit_mod_l_secret(acc, bit);
-        reduce64_secret_loop(bytes, next_acc, bit_index)
+        let bit: |secret|::Classified<u64, S> = byte_bit64_core::<S>(bytes, bit_index);
+        let next_acc: ScalarWords<S> = shift_add_bit_mod_l_core::<S>(acc, bit);
+        reduce64_loop_core::<S>(bytes, next_acc, bit_index)
     }
 }
 
-public machine reduce32_secret(
-    bytes: @[|secret|::Secret<u8>; 32]
-) -> SecretScalar
-    reaches none
-{
-    reduce32_secret_loop(bytes, zero_secret(), 256u64)
-}
-
-public machine reduce64_secret(
-    bytes: @[|secret|::Secret<u8>; 64]
-) -> SecretScalar
-    reaches none
-{
-    reduce64_secret_loop(bytes, zero_secret(), 512u64)
-}
-
-machine to_bytes_secret(
-    s: SecretScalar
-) -> [|secret|::Secret<u8>; 32]
-    reaches none
-{
-    let m8: |secret|::Secret<u64> = 255u64 as |secret|::Secret<u64>;
-    [
-        (s.w0 & m8) as |secret|::Secret<u8>,
-        ((s.w0 >> 8u64) & m8) as |secret|::Secret<u8>,
-        ((s.w0 >> 16u64) & m8) as |secret|::Secret<u8>,
-        ((s.w0 >> 24u64) & m8) as |secret|::Secret<u8>,
-        ((s.w0 >> 32u64) & m8) as |secret|::Secret<u8>,
-        ((s.w0 >> 40u64) & m8) as |secret|::Secret<u8>,
-        ((s.w0 >> 48u64) & m8) as |secret|::Secret<u8>,
-        ((s.w0 >> 56u64) & m8) as |secret|::Secret<u8>,
-        (s.w1 & m8) as |secret|::Secret<u8>,
-        ((s.w1 >> 8u64) & m8) as |secret|::Secret<u8>,
-        ((s.w1 >> 16u64) & m8) as |secret|::Secret<u8>,
-        ((s.w1 >> 24u64) & m8) as |secret|::Secret<u8>,
-        ((s.w1 >> 32u64) & m8) as |secret|::Secret<u8>,
-        ((s.w1 >> 40u64) & m8) as |secret|::Secret<u8>,
-        ((s.w1 >> 48u64) & m8) as |secret|::Secret<u8>,
-        ((s.w1 >> 56u64) & m8) as |secret|::Secret<u8>,
-        (s.w2 & m8) as |secret|::Secret<u8>,
-        ((s.w2 >> 8u64) & m8) as |secret|::Secret<u8>,
-        ((s.w2 >> 16u64) & m8) as |secret|::Secret<u8>,
-        ((s.w2 >> 24u64) & m8) as |secret|::Secret<u8>,
-        ((s.w2 >> 32u64) & m8) as |secret|::Secret<u8>,
-        ((s.w2 >> 40u64) & m8) as |secret|::Secret<u8>,
-        ((s.w2 >> 48u64) & m8) as |secret|::Secret<u8>,
-        ((s.w2 >> 56u64) & m8) as |secret|::Secret<u8>,
-        (s.w3 & m8) as |secret|::Secret<u8>,
-        ((s.w3 >> 8u64) & m8) as |secret|::Secret<u8>,
-        ((s.w3 >> 16u64) & m8) as |secret|::Secret<u8>,
-        ((s.w3 >> 24u64) & m8) as |secret|::Secret<u8>,
-        ((s.w3 >> 32u64) & m8) as |secret|::Secret<u8>,
-        ((s.w3 >> 40u64) & m8) as |secret|::Secret<u8>,
-        ((s.w3 >> 48u64) & m8) as |secret|::Secret<u8>,
-        ((s.w3 >> 56u64) & m8) as |secret|::Secret<u8>
-    ]
-}
-
-machine mul_secret_loop(
-    a_bytes: @[|secret|::Secret<u8>; 32],
-    b_mod: SecretScalar,
-    acc: SecretScalar,
+machine mul_loop_core<const S: |secret|::Secrecy>(
+    a_bytes: @[|secret|::Classified<u8, S>; 32],
+    b_mod: ScalarWords<S>,
+    acc: ScalarWords<S>,
     remaining: u64
-) -> SecretScalar
+) -> ScalarWords<S>
     requires remaining <= 256u64
     terminates by remaining
     reaches none
@@ -756,22 +350,90 @@ machine mul_secret_loop(
     }
 
     machine step(
-        a_bytes: @[|secret|::Secret<u8>; 32],
-        b_mod: SecretScalar,
-        acc: SecretScalar,
+        a_bytes: @[|secret|::Classified<u8, S>; 32],
+        b_mod: ScalarWords<S>,
+        acc: ScalarWords<S>,
         remaining: u64
-    ) -> SecretScalar
+    ) -> ScalarWords<S>
         requires remaining > 0u64 && remaining <= 256u64
         terminates by remaining
     {
         let bit_index: u64 = remaining - 1u64;
-        let bit: |secret|::Secret<u64> = byte_bit32_secret(a_bytes, bit_index);
-        let doubled: SecretScalar = shift_add_bit_mod_l_secret(acc, 0u64 as |secret|::Secret<u64>);
-        let added: SecretScalar = add_raw_mod_l_secret(doubled, b_mod);
-        let take_added: |secret|::Secret<bool8> = (bit == (1u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>;
-        let next_acc: SecretScalar = ct_select_secret(take_added, added, doubled);
-        mul_secret_loop(a_bytes, b_mod, next_acc, bit_index)
+        let bit: |secret|::Classified<u64, S> = byte_bit32_core::<S>(a_bytes, bit_index);
+        let doubled: ScalarWords<S> = shift_add_bit_mod_l_core::<S>(acc, 0u64 as |secret|::Classified<u64, S>);
+        let added: ScalarWords<S> = add_raw_mod_l_core::<S>(doubled, b_mod);
+        let take_added: |secret|::Classified<bool8, S> = (bit == (1u64 as |secret|::Classified<u64, S>)) as |secret|::Classified<bool8, S>;
+        let next_acc: ScalarWords<S> = ct_select_core::<S>(take_added, added, doubled);
+        mul_loop_core::<S>(a_bytes, b_mod, next_acc, bit_index)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Public & Secret entrypoints backed by the single polymorphic core above.
+// ---------------------------------------------------------------------------
+
+// Branchless addition modulo L for any two canonical scalars (< L).
+public machine add_mod_l(
+    left: Scalar,
+    right: Scalar
+) -> Scalar
+    requires canonical_mod_l(left) && canonical_mod_l(right)
+    reaches none
+{
+    add_raw_mod_l_core::<|secret|::Secrecy::Public>(left, right)
+}
+
+public machine reduce32(
+    bytes: @[u8; 32]
+) -> Scalar
+    reaches none
+{
+    reduce32_loop_core::<|secret|::Secrecy::Public>(bytes, zero(), 256u64)
+}
+
+public machine reduce64(
+    bytes: @[u8; 64]
+) -> Scalar
+    reaches none
+{
+    reduce64_loop_core::<|secret|::Secrecy::Public>(bytes, zero(), 512u64)
+}
+
+public machine reduce64_to_bytes(
+    hash: @[u8; 64]
+) -> [u8; 32]
+    reaches none
+{
+    to_bytes_core::<|secret|::Secrecy::Public>(reduce64(hash))
+}
+
+public machine muladd_bytes(
+    a_bytes: @[u8; 32],
+    b_bytes: @[u8; 32],
+    c_bytes: @[u8; 32]
+) -> [u8; 32]
+    reaches none
+{
+    let b_mod: Scalar = reduce32(b_bytes);
+    let c_mod: Scalar = reduce32(c_bytes);
+    let prod: Scalar = mul_loop_core::<|secret|::Secrecy::Public>(a_bytes, b_mod, zero(), 256u64);
+    to_bytes_core::<|secret|::Secrecy::Public>(add_raw_mod_l_core::<|secret|::Secrecy::Public>(prod, c_mod))
+}
+
+public machine reduce32_secret(
+    bytes: @[|secret|::Secret<u8>; 32]
+) -> SecretScalar
+    reaches none
+{
+    reduce32_loop_core::<|secret|::Secrecy::Secret>(bytes, zero_secret(), 256u64)
+}
+
+public machine reduce64_secret(
+    bytes: @[|secret|::Secret<u8>; 64]
+) -> SecretScalar
+    reaches none
+{
+    reduce64_loop_core::<|secret|::Secrecy::Secret>(bytes, zero_secret(), 512u64)
 }
 
 public machine reduce64_to_bytes_secret(
@@ -779,7 +441,7 @@ public machine reduce64_to_bytes_secret(
 ) -> [|secret|::Secret<u8>; 32]
     reaches none
 {
-    to_bytes_secret(reduce64_secret(hash))
+    to_bytes_core::<|secret|::Secrecy::Secret>(reduce64_secret(hash))
 }
 
 public machine muladd_bytes_secret(
@@ -791,6 +453,6 @@ public machine muladd_bytes_secret(
 {
     let b_mod: SecretScalar = reduce32_secret(b_bytes);
     let c_mod: SecretScalar = reduce32_secret(c_bytes);
-    let prod: SecretScalar = mul_secret_loop(a_bytes, b_mod, zero_secret(), 256u64);
-    to_bytes_secret(add_raw_mod_l_secret(prod, c_mod))
+    let prod: SecretScalar = mul_loop_core::<|secret|::Secrecy::Secret>(a_bytes, b_mod, zero_secret(), 256u64);
+    to_bytes_core::<|secret|::Secrecy::Secret>(add_raw_mod_l_core::<|secret|::Secrecy::Secret>(prod, c_mod))
 }

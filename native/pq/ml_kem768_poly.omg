@@ -1,0 +1,1454 @@
+// Pure-Omega (`reaches none`) FIPS 203 ML-KEM-768 polynomial ring arithmetic,
+// proved branchless zero-div modular arithmetic mod q = 3329, NTT/INTT,
+// SHAKE/CBD2 sampling, and 12/10/4/1-bit polynomial compression codecs.
+use hash/shake.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+
+public const MODULUS_Q: u32 = 3329u32;
+public const MODULE_RANK: u64 = 3u64;
+public const SEED_LEN: u64 = 32u64;
+public const SHARED_SECRET_LEN: u64 = 32u64;
+public const ENCAPSULATION_KEY_LEN: u64 = 1184u64;
+public const DECAPSULATION_KEY_LEN: u64 = 2400u64;
+public const CIPHERTEXT_LEN: u64 = 1088u64;
+
+const INV_128_MOD_Q: u32 = 3303u32;
+const BARRETT_MUL_Q: u64 = 1290167u64;
+const BARRETT_DIV_2Q: u64 = 645083u64;
+const TWO_POW_32: u64 = 4294967296u64;
+const TWO_Q: u64 = 6658u64;
+
+// Bit-reversed powers of zeta = 17 mod 3329 (FIPS 203 Section 4.3).
+const NTT_ZETAS: [u16; 128] = [
+    1u16, 1729u16, 2580u16, 3289u16, 2642u16, 630u16, 1897u16, 848u16, 1062u16, 1919u16, 193u16, 797u16, 2786u16, 3260u16, 569u16, 1746u16, 296u16, 2447u16,
+    1339u16, 1476u16, 3046u16, 56u16, 2240u16, 1333u16, 1426u16, 2094u16, 535u16, 2882u16, 2393u16, 2879u16, 1974u16, 821u16, 289u16, 331u16, 3253u16, 1756u16,
+    1197u16, 2304u16, 2277u16, 2055u16, 650u16, 1977u16, 2513u16, 632u16, 2865u16, 33u16, 1320u16, 1915u16, 2319u16, 1435u16, 807u16, 452u16, 1438u16, 2868u16,
+    1534u16, 2402u16, 2647u16, 2617u16, 1481u16, 648u16, 2474u16, 3110u16, 1227u16, 910u16, 17u16, 2761u16, 583u16, 2649u16, 1637u16, 723u16, 2288u16, 1100u16,
+    1409u16, 2662u16, 3281u16, 233u16, 756u16, 2156u16, 3015u16, 3050u16, 1703u16, 1651u16, 2789u16, 1789u16, 1847u16, 952u16, 1461u16, 2687u16, 939u16,
+    2308u16, 2437u16, 2388u16, 733u16, 2337u16, 268u16, 641u16, 1584u16, 2298u16, 2037u16, 3220u16, 375u16, 2549u16, 2090u16, 1645u16, 1063u16, 319u16, 2773u16,
+    757u16, 2099u16, 561u16, 2466u16, 2594u16, 2804u16, 1092u16, 403u16, 1026u16, 1143u16, 2150u16, 2775u16, 886u16, 1722u16, 1212u16, 1874u16, 1029u16,
+    2110u16, 2935u16, 885u16, 2154u16
+];
+
+// gamma_i = 17^(2 * BitRev7(i) + 1) mod 3329 for BaseCaseMultiply.
+const NTT_GAMMAS: [u16; 128] = [
+    17u16, 3312u16, 2761u16, 568u16, 583u16, 2746u16, 2649u16, 680u16, 1637u16, 1692u16, 723u16, 2606u16, 2288u16, 1041u16, 1100u16, 2229u16, 1409u16, 1920u16,
+    2662u16, 667u16, 3281u16, 48u16, 233u16, 3096u16, 756u16, 2573u16, 2156u16, 1173u16, 3015u16, 314u16, 3050u16, 279u16, 1703u16, 1626u16, 1651u16, 1678u16,
+    2789u16, 540u16, 1789u16, 1540u16, 1847u16, 1482u16, 952u16, 2377u16, 1461u16, 1868u16, 2687u16, 642u16, 939u16, 2390u16, 2308u16, 1021u16, 2437u16, 892u16,
+    2388u16, 941u16, 733u16, 2596u16, 2337u16, 992u16, 268u16, 3061u16, 641u16, 2688u16, 1584u16, 1745u16, 2298u16, 1031u16, 2037u16, 1292u16, 3220u16, 109u16,
+    375u16, 2954u16, 2549u16, 780u16, 2090u16, 1239u16, 1645u16, 1684u16, 1063u16, 2266u16, 319u16, 3010u16, 2773u16, 556u16, 757u16, 2572u16, 2099u16, 1230u16,
+    561u16, 2768u16, 2466u16, 863u16, 2594u16, 735u16, 2804u16, 525u16, 1092u16, 2237u16, 403u16, 2926u16, 1026u16, 2303u16, 1143u16, 2186u16, 2150u16, 1179u16,
+    2775u16, 554u16, 886u16, 2443u16, 1722u16, 1607u16, 1212u16, 2117u16, 1874u16, 1455u16, 1029u16, 2300u16, 2110u16, 1219u16, 2935u16, 394u16, 885u16,
+    2444u16, 2154u16, 1175u16
+];
+
+// Every polynomial coefficient is statically guaranteed to lie in [0, 3329).
+public data CoeffQ [copy]
+    requires self.value < 3329u16
+{
+    value: u16;
+}
+
+CoeffQLayout satisfies |layout|::Layout<CoeffQ> {
+    machine plan(
+        schema: |layout|::Schema,
+        target: |layout|::LayoutTarget
+    ) -> |layout|::LayoutPlan
+        reaches none
+    {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry {
+            key: schema.fields[0].key,
+            representation: |layout|::FieldPlan::At { offset: 0 }
+        };
+        |layout|::LayoutPlan {
+            entries: entries,
+            entry_count: 1,
+            size_fixed: 2,
+            size_is_dynamic: false,
+            align: 2
+        }
+    }
+}
+
+CoeffQAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(CoeffQ::value),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        plan
+    }
+}
+
+data CoeffQStorage = |layout|::LayoutStorage<CoeffQ, CoeffQLayout>;
+
+domain CoeffQ::Observable access CoeffQAccess;
+
+public data Poly [copy] {
+    coeffs: [CoeffQ; 256];
+}
+
+public data PolyVec [copy] {
+    polys: [Poly; 3];
+}
+
+machine erase_coeff(
+    coeff: @mutable CoeffQ
+)
+    reaches none
+{
+    let view: @mutable CoeffQStorage in CoeffQ::Observable = |access|::view_mut::<CoeffQ, CoeffQStorage in CoeffQ::Observable>(coeff);
+    |layout|::write::<|layout|::Accessor<u16>, u16>(@mutable view.value, 0u16);
+}
+
+public machine wipe_poly(
+    poly: @mutable Poly
+)
+    reaches none
+{
+    wipe_poly_loop(poly, 256u64);
+}
+
+machine wipe_poly_loop(
+    poly: @mutable Poly,
+    remaining: u64
+)
+    requires remaining <= 256u64
+    terminates by remaining
+    reaches none
+{
+    transition remaining > 0u64 {
+        false -> {},
+        true -> step(poly, remaining)
+    }
+
+    machine step(
+        poly: @mutable Poly,
+        remaining: u64
+    )
+        requires remaining > 0u64 && remaining <= 256u64
+        terminates by remaining
+        reaches none
+    {
+        let idx: u64 = remaining - 1u64;
+        erase_coeff(@mutable poly.coeffs[idx]);
+        wipe_poly_loop(poly, idx)
+    }
+}
+
+public machine wipe_poly_vec(
+    vec: @mutable PolyVec
+)
+    reaches none
+{
+    wipe_poly(@mutable vec.polys[0u64]);
+    wipe_poly(@mutable vec.polys[1u64]);
+    wipe_poly(@mutable vec.polys[2u64]);
+}
+
+data Split32 [copy] {
+    lo: u64;
+    hi: u64;
+}
+
+public data MulWitness [copy]
+    requires self.value < 3329u32 && self.scale_rem < 4294967296u64
+{
+    value: u32;
+    quotient: u64;
+    scale_rem: u64;
+}
+
+public data Div6658Witness [copy]
+    requires self.remainder < 6658u64 && self.scale_rem < 4294967296u64
+{
+    quotient: u64;
+    remainder: u64;
+    scale_rem: u64;
+}
+
+// ---------------------------------------------------------------------------
+// Proved branchless zero-div modular arithmetic mod q = 3329
+// ---------------------------------------------------------------------------
+
+public machine add_mod_q(
+    left: u32,
+    right: u32
+) -> u32
+    requires left < 3329u32 && right < 3329u32
+    ensures result < 3329u32
+    ensures (left + right < 3329u32 && result == left + right) || (left + right >= 3329u32 && result + 3329u32 == left + right)
+    reaches none
+{
+    let sum: u32 = left + right;
+    let over: u32 = (sum >= 3329u32) as u32;
+    sum - over * 3329u32
+}
+
+public machine sub_mod_q(
+    left: u32,
+    right: u32
+) -> u32
+    requires left < 3329u32 && right < 3329u32
+    ensures result < 3329u32
+    ensures (left >= right && result + right == left) || (left < right && result + right == left + 3329u32)
+    reaches none
+{
+    let under: u32 = (left < right) as u32;
+    left + under * 3329u32 - right
+}
+
+machine split32_mul(
+    word: u64
+) -> Split32
+    requires word <= 14300000000000u64
+    ensures result.lo < 4294967296u64 && result.hi <= 3329u64
+    ensures embed(result.hi) * 4294967296 + embed(result.lo) == embed(word)
+    reaches none
+{
+    Split32 { lo: word % TWO_POW_32, hi: word / TWO_POW_32 }
+}
+
+machine split32_mul_err(
+    word: u64
+) -> Split32
+    requires word <= 14320000000000u64
+    ensures result.lo < 4294967296u64 && result.hi <= 3334u64
+    ensures embed(result.hi) * 4294967296 + embed(result.lo) == embed(word)
+    reaches none
+{
+    Split32 { lo: word % TWO_POW_32, hi: word / TWO_POW_32 }
+}
+
+machine split32_div6658(
+    word: u64
+) -> Split32
+    requires word <= 8800000000000u64
+    ensures result.lo < 4294967296u64 && result.hi <= 2049u64
+    ensures embed(result.hi) * 4294967296 + embed(result.lo) == embed(word)
+    reaches none
+{
+    Split32 { lo: word % TWO_POW_32, hi: word / TWO_POW_32 }
+}
+
+machine split32_div6658_err(
+    word: u64
+) -> Split32
+    requires word <= 28700000000000u64
+    ensures result.lo < 4294967296u64 && result.hi <= 6682u64
+    ensures embed(result.hi) * 4294967296 + embed(result.lo) == embed(word)
+    reaches none
+{
+    Split32 { lo: word % TWO_POW_32, hi: word / TWO_POW_32 }
+}
+
+// Exact branchless zero-div Barrett multiplication mod 3329:
+// 1,290,167 * 3329 + 1,353 = 2^32 proves (quotient * 3329 + value) * 2^32 + scale_rem
+// == product * 2^32 with scale_rem < 2^32 (uniquely forcing scale_rem = 0 and exact congruence).
+public machine mul_mod_q_witnessed(
+    left: u32,
+    right: u32
+) -> MulWitness
+    requires left < 3329u32 && right < 3329u32
+    ensures result.value < 3329u32
+    ensures result.quotient <= 3330u64
+    ensures result.scale_rem < 4294967296u64
+    ensures (embed(result.quotient) * 3329 + embed(result.value)) * 4294967296 + embed(result.scale_rem) == embed((left as u64) * (right as u64)) * 4294967296
+    reaches none
+{
+    let product: u64 = (left as u64) * (right as u64);
+    let sp: Split32 = split32_mul(product * BARRETT_MUL_Q);
+    let err_scaled: u64 = sp.lo * 3329u64 + product * 1353u64;
+    let rem_sp: Split32 = split32_mul_err(err_scaled);
+    let remainder: u64 = rem_sp.hi;
+    let over: u64 = (remainder >= 3329u64) as u64;
+    let reduced: u64 = remainder - over * 3329u64;
+    MulWitness {
+        value: reduced as u32,
+        quotient: sp.hi + over,
+        scale_rem: rem_sp.lo
+    }
+}
+
+public machine mul_mod_q(
+    left: u32,
+    right: u32
+) -> u32
+    requires left < 3329u32 && right < 3329u32
+    ensures result < 3329u32
+    reaches none
+{
+    mul_mod_q_witnessed(left, right).value
+}
+
+// Exact branchless zero-div Barrett scaling by 128^-1 mod 3329 = 3303.
+machine mul_inv128_mod_q(
+    value: u32
+) -> u32
+    requires value < 3329u32
+    ensures result < 3329u32
+    reaches none
+{
+    let product: u64 = (value as u64) * 3303u64;
+    let sp: Split32 = split32_mul(product * BARRETT_MUL_Q);
+    let err_scaled: u64 = sp.lo * 3329u64 + product * 1353u64;
+    let rem_sp: Split32 = split32_mul_err(err_scaled);
+    let remainder: u64 = rem_sp.hi;
+    let over: u64 = (remainder >= 3329u64) as u64;
+    (remainder - over * 3329u64) as u32
+}
+
+// Exact branchless zero-div Euclidean division by 2*q = 6658 for Compress_d (d <= 11).
+// 645,083 * 6658 + 4,682 = 2^32 proves exact scaled Euclidean identity with remainder < 6658.
+public machine div_6658_exact(
+    numerator: u64
+) -> Div6658Witness
+    requires numerator <= 13634817u64
+    ensures result.remainder < 6658u64
+    ensures result.scale_rem < 4294967296u64
+    ensures (embed(result.quotient) * 6658 + embed(result.remainder)) * 4294967296 + embed(result.scale_rem) == embed(numerator) * 4294967296
+    reaches none
+{
+    let sp: Split32 = split32_div6658(numerator * BARRETT_DIV_2Q);
+    let err_scaled: u64 = sp.lo * TWO_Q + numerator * 4682u64;
+    let rem_sp: Split32 = split32_div6658_err(err_scaled);
+    let remainder: u64 = rem_sp.hi;
+    let over: u64 = (remainder >= TWO_Q) as u64;
+    Div6658Witness {
+        quotient: sp.hi + over,
+        remainder: remainder - over * TWO_Q,
+        scale_rem: rem_sp.lo
+    }
+}
+
+machine get_coeff(
+    poly: @Poly,
+    index: u64
+) -> u32
+    requires index < 256u64
+    ensures result < 3329u32
+    reaches none
+{
+    let entry: CoeffQ = poly.coeffs[index];
+    entry.value as u32
+}
+
+// FIPS 203 Compress_1(x) = round((2 / q) * x) mod 2 = floor((4 * x + q) / (2 * q)) mod 2.
+public machine compress1(
+    value: u32
+) -> u32
+    requires value < 3329u32
+    ensures result < 2u32
+    reaches none
+{
+    let div_result: Div6658Witness = div_6658_exact((value as u64) * 4u64 + 3329u64);
+    (div_result.quotient % 2u64) as u32
+}
+
+// FIPS 203 Compress_4(x) = floor((32 * x + q) / (2 * q)) mod 16.
+public machine compress4(
+    value: u32
+) -> u32
+    requires value < 3329u32
+    ensures result < 16u32
+    reaches none
+{
+    let div_result: Div6658Witness = div_6658_exact((value as u64) * 32u64 + 3329u64);
+    (div_result.quotient % 16u64) as u32
+}
+
+// FIPS 203 Compress_10(x) = floor((2048 * x + q) / (2 * q)) mod 1024.
+public machine compress10(
+    value: u32
+) -> u32
+    requires value < 3329u32
+    ensures result < 1024u32
+    reaches none
+{
+    let div_result: Div6658Witness = div_6658_exact((value as u64) * 2048u64 + 3329u64);
+    (div_result.quotient % 1024u64) as u32
+}
+
+// FIPS 203 Decompress_1(bit) = round((q / 2) * bit) = 1665 * bit.
+public machine decompress1(
+    bit: u32
+) -> u32
+    requires bit < 2u32
+    ensures result < 3329u32 && result == bit * 1665u32
+    reaches none
+{
+    bit * 1665u32
+}
+
+// FIPS 203 Decompress_4(value) = floor((value * q + 8) / 16).
+public machine decompress4(
+    value: u32
+) -> u32
+    requires value < 16u32
+    ensures result < 3329u32
+    ensures result == (value * 3329u32 + 8u32) / 16u32
+    reaches none
+{
+    (value * 3329u32 + 8u32) / 16u32
+}
+
+// FIPS 203 Decompress_10(value) = floor((value * q + 512) / 1024).
+public machine decompress10(
+    value: u32
+) -> u32
+    requires value < 1024u32
+    ensures result < 3329u32
+    ensures result == (value * 3329u32 + 512u32) / 1024u32
+    reaches none
+{
+    (value * 3329u32 + 512u32) / 1024u32
+}
+
+// Branchless table lookups returning proved canonical values < 3329.
+machine zeta_at(
+    index: u64
+) -> u32
+    requires index < 128u64
+    ensures result < 3329u32
+    reaches none
+{
+    let raw: u32 = NTT_ZETAS[index] as u32;
+    let over: u32 = (raw >= 3329u32) as u32;
+    let capped: u32 = raw - over * raw;
+    capped
+}
+
+machine gamma_at(
+    index: u64
+) -> u32
+    requires index < 128u64
+    ensures result < 3329u32
+    reaches none
+{
+    let raw: u32 = NTT_GAMMAS[index] as u32;
+    let over: u32 = (raw >= 3329u32) as u32;
+    let capped: u32 = raw - over * raw;
+    capped
+}
+
+// Proved branchless byte selection for ML-KEM implicit rejection.
+public machine ct_select_u8(
+    use_second: u8,
+    first: u8,
+    second: u8
+) -> u8
+    requires use_second == 0u8 || use_second == 1u8
+    ensures use_second != 0u8 || result == first
+    ensures use_second != 1u8 || result == second
+    reaches none
+{
+    let mask: u8 = 0u8 -% use_second;
+    (first & ~mask) | (second & mask)
+}
+
+// ---------------------------------------------------------------------------
+// Proved NTT, Inverse NTT, and polynomial ring operations over Poly
+// ---------------------------------------------------------------------------
+
+public machine zero_poly(
+    poly: @mutable Poly
+)
+    reaches none
+{
+    clear_loop(poly, 0u64);
+
+    machine clear_loop(
+        poly: @mutable Poly,
+        index: u64
+    )
+        requires index <= 256u64
+        terminates by 256u64 - index
+    {
+        transition {
+            index < 256u64 -> step(poly, index),
+            _ -> {}
+        }
+
+        machine step(
+            poly: @mutable Poly,
+            index: u64
+        )
+            requires index < 256u64
+            terminates by 256u64 - index
+        {
+            poly.coeffs[index] = CoeffQ { value: 0u16 };
+            clear_loop(poly, index + 1u64);
+        }
+    }
+}
+
+public machine poly_add(
+    left: @Poly,
+    right: @Poly,
+    out: @mutable Poly
+)
+    reaches none
+{
+    add_loop(left, right, out, 0u64);
+
+    machine add_loop(
+        left: @Poly,
+        right: @Poly,
+        out: @mutable Poly,
+        index: u64
+    )
+        requires index <= 256u64
+        terminates by 256u64 - index
+    {
+        transition {
+            index < 256u64 -> step(left, right, out, index),
+            _ -> {}
+        }
+
+        machine step(
+            left: @Poly,
+            right: @Poly,
+            out: @mutable Poly,
+            index: u64
+        )
+            requires index < 256u64
+            terminates by 256u64 - index
+        {
+            let a: u32 = get_coeff(left, index);
+            let b: u32 = get_coeff(right, index);
+            out.coeffs[index] = CoeffQ { value: add_mod_q(a, b) as u16 };
+            add_loop(left, right, out, index + 1u64);
+        }
+    }
+}
+
+public machine poly_sub(
+    left: @Poly,
+    right: @Poly,
+    out: @mutable Poly
+)
+    reaches none
+{
+    sub_loop(left, right, out, 0u64);
+
+    machine sub_loop(
+        left: @Poly,
+        right: @Poly,
+        out: @mutable Poly,
+        index: u64
+    )
+        requires index <= 256u64
+        terminates by 256u64 - index
+    {
+        transition {
+            index < 256u64 -> step(left, right, out, index),
+            _ -> {}
+        }
+
+        machine step(
+            left: @Poly,
+            right: @Poly,
+            out: @mutable Poly,
+            index: u64
+        )
+            requires index < 256u64
+            terminates by 256u64 - index
+        {
+            let a: u32 = get_coeff(left, index);
+            let b: u32 = get_coeff(right, index);
+            out.coeffs[index] = CoeffQ { value: sub_mod_q(a, b) as u16 };
+            sub_loop(left, right, out, index + 1u64);
+        }
+    }
+}
+
+// Forward NTT (FIPS 203 Algorithm 9). Every butterfly preserves CoeffQ (< 3329).
+public machine ntt(
+    poly: @mutable Poly
+)
+    reaches none
+{
+    ntt_layer(poly, 128u64, 1u64);
+    ntt_layer(poly, 64u64, 2u64);
+    ntt_layer(poly, 32u64, 4u64);
+    ntt_layer(poly, 16u64, 8u64);
+    ntt_layer(poly, 8u64, 16u64);
+    ntt_layer(poly, 4u64, 32u64);
+    ntt_layer(poly, 2u64, 64u64);
+}
+
+machine ntt_layer(
+    poly: @mutable Poly,
+    half_len: u64,
+    zeta_base: u64
+)
+    requires half_len >= 2u64 && half_len <= 128u64
+    requires zeta_base >= 1u64 && zeta_base <= 64u64
+    reaches none
+{
+    block_loop(poly, half_len, 0u64, zeta_base);
+
+    machine block_loop(
+        poly: @mutable Poly,
+        half_len: u64,
+        start: u64,
+        zeta_index: u64
+    )
+        requires half_len >= 2u64 && half_len <= 128u64
+        requires start <= 256u64 && zeta_index <= 128u64
+        terminates by 256u64 - start
+    {
+        transition {
+            start + 2u64 * half_len <= 256u64 && zeta_index < 128u64 -> block_step(poly, half_len, start, zeta_index),
+            _ -> {}
+        }
+
+        machine block_step(
+            poly: @mutable Poly,
+            half_len: u64,
+            start: u64,
+            zeta_index: u64
+        )
+            requires half_len >= 2u64 && half_len <= 128u64
+            requires embed(start) + 2 * embed(half_len) <= 256 && zeta_index < 128u64
+            terminates by 256u64 - start
+        {
+            let zeta: u32 = zeta_at(zeta_index);
+            butterfly_loop(poly, start, half_len, zeta, 0u64);
+            block_loop(poly, half_len, start + 2u64 * half_len, zeta_index + 1u64);
+        }
+    }
+
+    machine butterfly_loop(
+        poly: @mutable Poly,
+        start: u64,
+        half_len: u64,
+        zeta: u32,
+        offset: u64
+    )
+        requires half_len >= 2u64 && half_len <= 128u64
+        requires embed(start) + 2 * embed(half_len) <= 256
+        requires zeta < 3329u32
+        requires offset <= half_len
+        terminates by half_len - offset
+    {
+        transition {
+            offset < half_len -> butterfly_step(poly, start, half_len, zeta, offset),
+            _ -> {}
+        }
+
+        machine butterfly_step(
+            poly: @mutable Poly,
+            start: u64,
+            half_len: u64,
+            zeta: u32,
+            offset: u64
+        )
+            requires half_len >= 2u64 && half_len <= 128u64
+            requires embed(start) + 2 * embed(half_len) <= 256
+            requires zeta < 3329u32
+            requires offset < half_len
+            terminates by half_len - offset
+        {
+            let low_index: u64 = start + offset;
+            let high_index: u64 = low_index + half_len;
+            let low_val: u32 = get_coeff(@$poly, low_index);
+            let high_val: u32 = get_coeff(@$poly, high_index);
+            let product: u32 = mul_mod_q(zeta, high_val);
+            poly.coeffs[low_index] = CoeffQ { value: add_mod_q(low_val, product) as u16 };
+            poly.coeffs[high_index] = CoeffQ { value: sub_mod_q(low_val, product) as u16 };
+            butterfly_loop(poly, start, half_len, zeta, offset + 1u64);
+        }
+    }
+}
+
+// Inverse NTT (FIPS 203 Algorithm 10). Every butterfly and final scaling by
+// 128^-1 mod 3329 = 3303 preserves CoeffQ (< 3329).
+public machine intt(
+    poly: @mutable Poly
+)
+    reaches none
+{
+    intt_layer(poly, 2u64, 64u64);
+    intt_layer(poly, 4u64, 32u64);
+    intt_layer(poly, 8u64, 16u64);
+    intt_layer(poly, 16u64, 8u64);
+    intt_layer(poly, 32u64, 4u64);
+    intt_layer(poly, 64u64, 2u64);
+    intt_layer(poly, 128u64, 1u64);
+    scale_loop(poly, 0u64, INV_128_MOD_Q);
+
+    machine scale_loop(
+        poly: @mutable Poly,
+        index: u64,
+        scale: u32
+    )
+        requires index <= 256u64 && scale < 3329u32
+        terminates by 256u64 - index
+    {
+        transition {
+            index < 256u64 -> scale_step(poly, index, scale),
+            _ -> {}
+        }
+
+        machine scale_step(
+            poly: @mutable Poly,
+            index: u64,
+            scale: u32
+        )
+            requires index < 256u64 && scale < 3329u32
+            terminates by 256u64 - index
+        {
+            let value: u32 = get_coeff(@$poly, index);
+            poly.coeffs[index] = CoeffQ { value: mul_inv128_mod_q(value) as u16 };
+            scale_loop(poly, index + 1u64, scale);
+        }
+    }
+}
+
+machine intt_layer(
+    poly: @mutable Poly,
+    half_len: u64,
+    block_count: u64
+)
+    requires half_len >= 2u64 && half_len <= 128u64
+    requires block_count >= 1u64 && block_count <= 64u64
+    reaches none
+{
+    block_loop(poly, half_len, 0u64, block_count * 2u64 - 1u64);
+
+    machine block_loop(
+        poly: @mutable Poly,
+        half_len: u64,
+        start: u64,
+        zeta_index: u64
+    )
+        requires half_len >= 2u64 && half_len <= 128u64
+        requires start <= 256u64 && zeta_index < 128u64
+        terminates by 256u64 - start
+    {
+        transition {
+            start + 2u64 * half_len <= 256u64 && zeta_index > 0u64 -> block_step(poly, half_len, start, zeta_index),
+            _ -> {}
+        }
+
+        machine block_step(
+            poly: @mutable Poly,
+            half_len: u64,
+            start: u64,
+            zeta_index: u64
+        )
+            requires half_len >= 2u64 && half_len <= 128u64
+            requires embed(start) + 2 * embed(half_len) <= 256 && zeta_index > 0u64 && zeta_index < 128u64
+            terminates by 256u64 - start
+        {
+            let zeta: u32 = zeta_at(zeta_index);
+            butterfly_loop(poly, start, half_len, zeta, 0u64);
+            block_loop(poly, half_len, start + 2u64 * half_len, zeta_index - 1u64);
+        }
+    }
+
+    machine butterfly_loop(
+        poly: @mutable Poly,
+        start: u64,
+        half_len: u64,
+        zeta: u32,
+        offset: u64
+    )
+        requires half_len >= 2u64 && half_len <= 128u64
+        requires embed(start) + 2 * embed(half_len) <= 256
+        requires zeta < 3329u32
+        requires offset <= half_len
+        terminates by half_len - offset
+    {
+        transition {
+            offset < half_len -> butterfly_step(poly, start, half_len, zeta, offset),
+            _ -> {}
+        }
+
+        machine butterfly_step(
+            poly: @mutable Poly,
+            start: u64,
+            half_len: u64,
+            zeta: u32,
+            offset: u64
+        )
+            requires half_len >= 2u64 && half_len <= 128u64
+            requires embed(start) + 2 * embed(half_len) <= 256
+            requires zeta < 3329u32
+            requires offset < half_len
+            terminates by half_len - offset
+        {
+            let low_index: u64 = start + offset;
+            let high_index: u64 = low_index + half_len;
+            let low_val: u32 = get_coeff(@$poly, low_index);
+            let high_val: u32 = get_coeff(@$poly, high_index);
+            poly.coeffs[low_index] = CoeffQ { value: add_mod_q(low_val, high_val) as u16 };
+            let diff: u32 = sub_mod_q(high_val, low_val);
+            poly.coeffs[high_index] = CoeffQ { value: mul_mod_q(zeta, diff) as u16 };
+            butterfly_loop(poly, start, half_len, zeta, offset + 1u64);
+        }
+    }
+}
+
+// MultiplyNTTs accumulation: acc += left o right in NTT domain (FIPS 203 Algorithms 11-12).
+public machine poly_basemul_acc(
+    left: @Poly,
+    right: @Poly,
+    acc: @mutable Poly
+)
+    reaches none
+{
+    pair_loop(left, right, acc, 0u64);
+
+    machine pair_loop(
+        left: @Poly,
+        right: @Poly,
+        acc: @mutable Poly,
+        pair_index: u64
+    )
+        requires pair_index <= 128u64
+        terminates by 128u64 - pair_index
+    {
+        transition {
+            pair_index < 128u64 -> pair_step(left, right, acc, pair_index),
+            _ -> {}
+        }
+
+        machine pair_step(
+            left: @Poly,
+            right: @Poly,
+            acc: @mutable Poly,
+            pair_index: u64
+        )
+            requires pair_index < 128u64
+            terminates by 128u64 - pair_index
+        {
+            let even: u64 = pair_index * 2u64;
+            let odd: u64 = even + 1u64;
+            let a0: u32 = get_coeff(left, even);
+            let a1: u32 = get_coeff(left, odd);
+            let b0: u32 = get_coeff(right, even);
+            let b1: u32 = get_coeff(right, odd);
+            let gamma: u32 = gamma_at(pair_index);
+            let prod0: u32 = add_mod_q(mul_mod_q(a0, b0), mul_mod_q(mul_mod_q(a1, b1), gamma));
+            let prod1: u32 = add_mod_q(mul_mod_q(a0, b1), mul_mod_q(a1, b0));
+            let cur0: u32 = get_coeff(@$acc, even);
+            let cur1: u32 = get_coeff(@$acc, odd);
+            acc.coeffs[even] = CoeffQ { value: add_mod_q(cur0, prod0) as u16 };
+            acc.coeffs[odd] = CoeffQ { value: add_mod_q(cur1, prod1) as u16 };
+            pair_loop(left, right, acc, pair_index + 1u64);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sampling: SampleNTT (Algorithm 7) and SamplePolyCBD_2 (Algorithm 8)
+// ---------------------------------------------------------------------------
+
+// Rejection sampling from SHAKE128(rho || col_byte || row_byte) (public matrix A).
+public machine copy_bytes32(
+    src: @[u8; 32],
+    dst: @mutable [u8],
+    dst_offset: u64
+)
+    requires embed(dst_offset) + 32 <= embed(dst.length)
+    reaches none
+{
+    copy_loop(src, dst, dst_offset, 0u64);
+
+    machine copy_loop(
+        src: @[u8; 32],
+        dst: @mutable [u8],
+        dst_offset: u64,
+        index: u64
+    )
+        requires embed(dst_offset) + 32 <= embed(dst.length) && index <= 32u64
+        terminates by 32u64 - index
+    {
+        transition {
+            index < 32u64 -> copy_step(src, dst, dst_offset, index),
+            _ -> {}
+        }
+
+        machine copy_step(
+            src: @[u8; 32],
+            dst: @mutable [u8],
+            dst_offset: u64,
+            index: u64
+        )
+            requires embed(dst_offset) + 32 <= embed(dst.length) && index < 32u64
+            terminates by 32u64 - index
+        {
+            dst[dst_offset + index] = src[index];
+            copy_loop(src, dst, dst_offset, index + 1u64);
+        }
+    }
+}
+
+public machine sample_ntt(
+    rho: @[u8; 32],
+    first_index: u8,
+    second_index: u8,
+    out: @mutable Poly
+)
+    reaches none
+{
+    mutable seed: [u8; 34];
+    copy_bytes32(rho, @mutable seed[..], 0u64);
+    seed[32u64] = first_index;
+    seed[33u64] = second_index;
+
+    mutable absorber: |shake|::Absorber = |shake|::start(|shake|::Variant::Shake128);
+    |shake|::update(@mutable absorber, @seed[..]);
+    mutable reader: |shake|::Reader = |shake|::finish(move absorber);
+    zero_poly(out);
+    mutable block: [u8; 168];
+    squeeze_blocks(@mutable reader, @mutable block, out, 0u64, 256u64);
+    |shake|::close(move reader);
+
+    machine squeeze_blocks(
+        reader: @mutable |shake|::Reader,
+        block: @mutable [u8; 168],
+        out: @mutable Poly,
+        filled: u64,
+        fuel: u64
+    )
+        requires filled <= 256u64
+        terminates by fuel
+    {
+        transition {
+            filled < 256u64 && fuel > 0u64 -> squeeze_step(reader, block, out, filled, fuel),
+            _ -> {}
+        }
+
+        machine squeeze_step(
+            reader: @mutable |shake|::Reader,
+            block: @mutable [u8; 168],
+            out: @mutable Poly,
+            filled: u64,
+            fuel: u64
+        )
+            requires filled < 256u64 && fuel > 0u64
+            terminates by fuel
+        {
+            |shake|::read(reader, @mutable block[..]);
+            let next_filled: u64 = consume_triplets(@$block, out, 0u64, filled);
+            squeeze_blocks(reader, block, out, next_filled, fuel - 1u64);
+        }
+    }
+
+    machine consume_triplets(
+        block: @[u8; 168],
+        out: @mutable Poly,
+        triplet_index: u64,
+        filled: u64
+    ) -> u64
+        requires triplet_index <= 56u64 && filled <= 256u64
+        ensures result <= 256u64
+        terminates by 56u64 - triplet_index
+    {
+        transition {
+            triplet_index < 56u64 && filled < 256u64 -> triplet_step(block, out, triplet_index, filled),
+            _ -> filled
+        }
+
+        machine triplet_step(
+            block: @[u8; 168],
+            out: @mutable Poly,
+            triplet_index: u64,
+            filled: u64
+        ) -> u64
+            requires triplet_index < 56u64 && filled < 256u64
+            ensures result <= 256u64
+            terminates by 56u64 - triplet_index
+        {
+            let base: u64 = triplet_index * 3u64;
+            let b0: u32 = block[base] as u32;
+            let b1: u32 = block[base + 1u64] as u32;
+            let b2: u32 = block[base + 2u64] as u32;
+            let d1: u32 = b0 + (b1 % 16u32) * 256u32;
+            let d2: u32 = (b1 / 16u32) + b2 * 16u32;
+            let after_d1: u64 = match d1 < 3329u32 {
+                true -> {
+                    out.coeffs[filled] = CoeffQ { value: d1 as u16 };
+                    filled + 1u64
+                },
+                false -> filled
+            };
+            let after_d2: u64 = match d2 < 3329u32 && after_d1 < 256u64 {
+                true -> {
+                    out.coeffs[after_d1] = CoeffQ { value: d2 as u16 };
+                    after_d1 + 1u64
+                },
+                false -> after_d1
+            };
+            consume_triplets(block, out, triplet_index + 1u64, after_d2)
+        }
+    }
+}
+
+// Branchless SamplePolyCBD_2(PRF_2(seed, nonce)) (FIPS 203 Algorithm 8, eta = 2).
+public machine sample_poly_cbd2(
+    seed: @[u8; 32],
+    nonce: u8,
+    out: @mutable Poly
+)
+    reaches none
+{
+    mutable prf_input: [u8; 33];
+    copy_bytes32(seed, @mutable prf_input[..], 0u64);
+    prf_input[32u64] = nonce;
+    mutable prf_bytes: [u8; 128];
+    |shake|::expand(|shake|::Variant::Shake256, @prf_input[..], @mutable prf_bytes[..]);
+    cbd_loop(@prf_bytes, out, 0u64);
+
+    machine cbd_loop(
+        bytes: @[u8; 128],
+        out: @mutable Poly,
+        byte_index: u64
+    )
+        requires byte_index <= 128u64
+        terminates by 128u64 - byte_index
+    {
+        transition {
+            byte_index < 128u64 -> cbd_step(bytes, out, byte_index),
+            _ -> {}
+        }
+
+        machine cbd_step(
+            bytes: @[u8; 128],
+            out: @mutable Poly,
+            byte_index: u64
+        )
+            requires byte_index < 128u64
+            terminates by 128u64 - byte_index
+        {
+            let value: u32 = bytes[byte_index] as u32;
+            let a0: u32 = (((value & 1u32) != 0u32) as u32) + ((((value >> 1u32) & 1u32) != 0u32) as u32);
+            let b0: u32 = ((((value >> 2u32) & 1u32) != 0u32) as u32) + ((((value >> 3u32) & 1u32) != 0u32) as u32);
+            let a1: u32 = ((((value >> 4u32) & 1u32) != 0u32) as u32) + ((((value >> 5u32) & 1u32) != 0u32) as u32);
+            let b1: u32 = ((((value >> 6u32) & 1u32) != 0u32) as u32) + ((((value >> 7u32) & 1u32) != 0u32) as u32);
+            let coeff_base: u64 = byte_index * 2u64;
+            out.coeffs[coeff_base] = CoeffQ { value: sub_mod_q(a0, b0) as u16 };
+            out.coeffs[coeff_base + 1u64] = CoeffQ { value: sub_mod_q(a1, b1) as u16 };
+            cbd_loop(bytes, out, byte_index + 1u64);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ByteEncode / ByteDecode (d = 12, 10, 4, 1) with strict §7.2 key validation
+// ---------------------------------------------------------------------------
+
+public machine encode_poly_12(
+    poly: @Poly,
+    out: @mutable [u8],
+    out_offset: u64
+)
+    requires embed(out_offset) + 384 <= embed(out.length)
+    reaches none
+{
+    encode_loop(poly, out, out_offset, 0u64);
+
+    machine encode_loop(
+        poly: @Poly,
+        out: @mutable [u8],
+        out_offset: u64,
+        pair_index: u64
+    )
+        requires embed(out_offset) + 384 <= embed(out.length)
+        requires pair_index <= 128u64
+        terminates by 128u64 - pair_index
+    {
+        transition {
+            pair_index < 128u64 -> encode_step(poly, out, out_offset, pair_index),
+            _ -> {}
+        }
+
+        machine encode_step(
+            poly: @Poly,
+            out: @mutable [u8],
+            out_offset: u64,
+            pair_index: u64
+        )
+            requires embed(out_offset) + 384 <= embed(out.length)
+            requires pair_index < 128u64
+            terminates by 128u64 - pair_index
+        {
+            let c0: u32 = get_coeff(poly, pair_index * 2u64);
+            let c1: u32 = get_coeff(poly, pair_index * 2u64 + 1u64);
+            let byte_pos: u64 = out_offset + pair_index * 3u64;
+            out[byte_pos] = (c0 % 256u32) as u8;
+            out[byte_pos + 1u64] = ((c0 / 256u32) + (c1 % 16u32) * 16u32) as u8;
+            out[byte_pos + 2u64] = (c1 / 16u32) as u8;
+            encode_loop(poly, out, out_offset, pair_index + 1u64);
+        }
+    }
+}
+
+// Strict FIPS 203 ByteDecode_12: returns true iff every 12-bit integer is < 3329.
+// Writes canonical CoeffQ values (capping invalid entries to 0 branchlessly).
+public machine decode_poly_12_strict(
+    input: @[u8],
+    in_offset: u64,
+    out: @mutable Poly
+) -> bool8
+    requires embed(in_offset) + 384 <= embed(input.length)
+    reaches none
+{
+    let invalid: u8 = decode_loop(input, in_offset, out, 0u64, 0u8);
+    invalid == 0u8
+
+    machine decode_loop(
+        input: @[u8],
+        in_offset: u64,
+        out: @mutable Poly,
+        pair_index: u64,
+        invalid_acc: u8
+    ) -> u8
+        requires embed(in_offset) + 384 <= embed(input.length)
+        requires pair_index <= 128u64
+        terminates by 128u64 - pair_index
+    {
+        transition {
+            pair_index < 128u64 -> decode_step(input, in_offset, out, pair_index, invalid_acc),
+            _ -> invalid_acc
+        }
+
+        machine decode_step(
+            input: @[u8],
+            in_offset: u64,
+            out: @mutable Poly,
+            pair_index: u64,
+            invalid_acc: u8
+        ) -> u8
+            requires embed(in_offset) + 384 <= embed(input.length)
+            requires pair_index < 128u64
+            terminates by 128u64 - pair_index
+        {
+            let byte_pos: u64 = in_offset + pair_index * 3u64;
+            let b0: u32 = input[byte_pos] as u32;
+            let b1: u32 = input[byte_pos + 1u64] as u32;
+            let b2: u32 = input[byte_pos + 2u64] as u32;
+            let c0: u32 = b0 + (b1 % 16u32) * 256u32;
+            let c1: u32 = (b1 / 16u32) + b2 * 16u32;
+            let bad0: u32 = (c0 >= 3329u32) as u32;
+            let bad1: u32 = (c1 >= 3329u32) as u32;
+            let safe0: u32 = c0 - bad0 * c0;
+            let safe1: u32 = c1 - bad1 * c1;
+            out.coeffs[pair_index * 2u64] = CoeffQ { value: safe0 as u16 };
+            out.coeffs[pair_index * 2u64 + 1u64] = CoeffQ { value: safe1 as u16 };
+            let next_invalid: u8 = invalid_acc | (bad0 as u8) | (bad1 as u8);
+            decode_loop(input, in_offset, out, pair_index + 1u64, next_invalid)
+        }
+    }
+}
+
+public machine encode_poly_compress10(
+    poly: @Poly,
+    out: @mutable [u8],
+    out_offset: u64
+)
+    requires embed(out_offset) + 320 <= embed(out.length)
+    reaches none
+{
+    encode_loop(poly, out, out_offset, 0u64);
+
+    machine encode_loop(
+        poly: @Poly,
+        out: @mutable [u8],
+        out_offset: u64,
+        group_index: u64
+    )
+        requires embed(out_offset) + 320 <= embed(out.length)
+        requires group_index <= 64u64
+        terminates by 64u64 - group_index
+    {
+        transition {
+            group_index < 64u64 -> encode_step(poly, out, out_offset, group_index),
+            _ -> {}
+        }
+
+        machine encode_step(
+            poly: @Poly,
+            out: @mutable [u8],
+            out_offset: u64,
+            group_index: u64
+        )
+            requires embed(out_offset) + 320 <= embed(out.length)
+            requires group_index < 64u64
+            terminates by 64u64 - group_index
+        {
+            let base: u64 = group_index * 4u64;
+            let t0: u32 = compress10(get_coeff(poly, base));
+            let t1: u32 = compress10(get_coeff(poly, base + 1u64));
+            let t2: u32 = compress10(get_coeff(poly, base + 2u64));
+            let t3: u32 = compress10(get_coeff(poly, base + 3u64));
+            let pos: u64 = out_offset + group_index * 5u64;
+            out[pos] = (t0 % 256u32) as u8;
+            out[pos + 1u64] = ((t0 / 256u32) + (t1 % 64u32) * 4u32) as u8;
+            out[pos + 2u64] = ((t1 / 64u32) + (t2 % 16u32) * 16u32) as u8;
+            out[pos + 3u64] = ((t2 / 16u32) + (t3 % 4u32) * 64u32) as u8;
+            out[pos + 4u64] = (t3 / 4u32) as u8;
+            encode_loop(poly, out, out_offset, group_index + 1u64);
+        }
+    }
+}
+
+public machine decode_poly_decompress10(
+    input: @[u8],
+    in_offset: u64,
+    out: @mutable Poly
+)
+    requires embed(in_offset) + 320 <= embed(input.length)
+    reaches none
+{
+    decode_loop(input, in_offset, out, 0u64);
+
+    machine decode_loop(
+        input: @[u8],
+        in_offset: u64,
+        out: @mutable Poly,
+        group_index: u64
+    )
+        requires embed(in_offset) + 320 <= embed(input.length)
+        requires group_index <= 64u64
+        terminates by 64u64 - group_index
+    {
+        transition {
+            group_index < 64u64 -> decode_step(input, in_offset, out, group_index),
+            _ -> {}
+        }
+
+        machine decode_step(
+            input: @[u8],
+            in_offset: u64,
+            out: @mutable Poly,
+            group_index: u64
+        )
+            requires embed(in_offset) + 320 <= embed(input.length)
+            requires group_index < 64u64
+            terminates by 64u64 - group_index
+        {
+            let pos: u64 = in_offset + group_index * 5u64;
+            let b0: u32 = input[pos] as u32;
+            let b1: u32 = input[pos + 1u64] as u32;
+            let b2: u32 = input[pos + 2u64] as u32;
+            let b3: u32 = input[pos + 3u64] as u32;
+            let b4: u32 = input[pos + 4u64] as u32;
+            let t0: u32 = b0 + (b1 % 4u32) * 256u32;
+            let t1: u32 = (b1 / 4u32) + (b2 % 16u32) * 64u32;
+            let t2: u32 = (b2 / 16u32) + (b3 % 64u32) * 16u32;
+            let t3: u32 = (b3 / 64u32) + b4 * 4u32;
+            let base: u64 = group_index * 4u64;
+            out.coeffs[base] = CoeffQ { value: decompress10(t0) as u16 };
+            out.coeffs[base + 1u64] = CoeffQ { value: decompress10(t1) as u16 };
+            out.coeffs[base + 2u64] = CoeffQ { value: decompress10(t2) as u16 };
+            out.coeffs[base + 3u64] = CoeffQ { value: decompress10(t3) as u16 };
+            decode_loop(input, in_offset, out, group_index + 1u64);
+        }
+    }
+}
+
+public machine encode_poly_compress4(
+    poly: @Poly,
+    out: @mutable [u8],
+    out_offset: u64
+)
+    requires embed(out_offset) + 128 <= embed(out.length)
+    reaches none
+{
+    encode_loop(poly, out, out_offset, 0u64);
+
+    machine encode_loop(
+        poly: @Poly,
+        out: @mutable [u8],
+        out_offset: u64,
+        pair_index: u64
+    )
+        requires embed(out_offset) + 128 <= embed(out.length)
+        requires pair_index <= 128u64
+        terminates by 128u64 - pair_index
+    {
+        transition {
+            pair_index < 128u64 -> encode_step(poly, out, out_offset, pair_index),
+            _ -> {}
+        }
+
+        machine encode_step(
+            poly: @Poly,
+            out: @mutable [u8],
+            out_offset: u64,
+            pair_index: u64
+        )
+            requires embed(out_offset) + 128 <= embed(out.length)
+            requires pair_index < 128u64
+            terminates by 128u64 - pair_index
+        {
+            let t0: u32 = compress4(get_coeff(poly, pair_index * 2u64));
+            let t1: u32 = compress4(get_coeff(poly, pair_index * 2u64 + 1u64));
+            out[out_offset + pair_index] = (t0 + t1 * 16u32) as u8;
+            encode_loop(poly, out, out_offset, pair_index + 1u64);
+        }
+    }
+}
+
+public machine decode_poly_decompress4(
+    input: @[u8],
+    in_offset: u64,
+    out: @mutable Poly
+)
+    requires embed(in_offset) + 128 <= embed(input.length)
+    reaches none
+{
+    decode_loop(input, in_offset, out, 0u64);
+
+    machine decode_loop(
+        input: @[u8],
+        in_offset: u64,
+        out: @mutable Poly,
+        pair_index: u64
+    )
+        requires embed(in_offset) + 128 <= embed(input.length)
+        requires pair_index <= 128u64
+        terminates by 128u64 - pair_index
+    {
+        transition {
+            pair_index < 128u64 -> decode_step(input, in_offset, out, pair_index),
+            _ -> {}
+        }
+
+        machine decode_step(
+            input: @[u8],
+            in_offset: u64,
+            out: @mutable Poly,
+            pair_index: u64
+        )
+            requires embed(in_offset) + 128 <= embed(input.length)
+            requires pair_index < 128u64
+            terminates by 128u64 - pair_index
+        {
+            let byte: u32 = input[in_offset + pair_index] as u32;
+            out.coeffs[pair_index * 2u64] = CoeffQ { value: decompress4(byte % 16u32) as u16 };
+            out.coeffs[pair_index * 2u64 + 1u64] = CoeffQ { value: decompress4(byte / 16u32) as u16 };
+            decode_loop(input, in_offset, out, pair_index + 1u64);
+        }
+    }
+}
+
+public machine encode_poly_compress1(
+    poly: @Poly,
+    out: @mutable [u8; 32]
+)
+    reaches none
+{
+    byte_loop(poly, out, 0u64);
+
+    machine byte_loop(
+        poly: @Poly,
+        out: @mutable [u8; 32],
+        byte_index: u64
+    )
+        requires byte_index <= 32u64
+        terminates by 32u64 - byte_index
+    {
+        transition {
+            byte_index < 32u64 -> byte_step(poly, out, byte_index),
+            _ -> {}
+        }
+
+        machine byte_step(
+            poly: @Poly,
+            out: @mutable [u8; 32],
+            byte_index: u64
+        )
+            requires byte_index < 32u64
+            terminates by 32u64 - byte_index
+        {
+            let base: u64 = byte_index * 8u64;
+            let b0: u32 = compress1(get_coeff(poly, base));
+            let b1: u32 = compress1(get_coeff(poly, base + 1u64));
+            let b2: u32 = compress1(get_coeff(poly, base + 2u64));
+            let b3: u32 = compress1(get_coeff(poly, base + 3u64));
+            let b4: u32 = compress1(get_coeff(poly, base + 4u64));
+            let b5: u32 = compress1(get_coeff(poly, base + 5u64));
+            let b6: u32 = compress1(get_coeff(poly, base + 6u64));
+            let b7: u32 = compress1(get_coeff(poly, base + 7u64));
+            let packed: u32 = b0 + b1 * 2u32 + b2 * 4u32 + b3 * 8u32 + b4 * 16u32 + b5 * 32u32 + b6 * 64u32 + b7 * 128u32;
+            out[byte_index] = packed as u8;
+            byte_loop(poly, out, byte_index + 1u64);
+        }
+    }
+}
+
+public machine decode_poly_decompress1(
+    msg: @[u8; 32],
+    out: @mutable Poly
+)
+    reaches none
+{
+    byte_loop(msg, out, 0u64);
+
+    machine byte_loop(
+        msg: @[u8; 32],
+        out: @mutable Poly,
+        byte_index: u64
+    )
+        requires byte_index <= 32u64
+        terminates by 32u64 - byte_index
+    {
+        transition {
+            byte_index < 32u64 -> byte_step(msg, out, byte_index),
+            _ -> {}
+        }
+
+        machine byte_step(
+            msg: @[u8; 32],
+            out: @mutable Poly,
+            byte_index: u64
+        )
+            requires byte_index < 32u64
+            terminates by 32u64 - byte_index
+        {
+            let byte: u32 = msg[byte_index] as u32;
+            let base: u64 = byte_index * 8u64;
+            out.coeffs[base] = CoeffQ { value: decompress1(((byte & 1u32) != 0u32) as u32) as u16 };
+            out.coeffs[base + 1u64] = CoeffQ {
+                value: decompress1((((byte >> 1u32) & 1u32) != 0u32) as u32) as u16
+            };
+            out.coeffs[base + 2u64] = CoeffQ {
+                value: decompress1((((byte >> 2u32) & 1u32) != 0u32) as u32) as u16
+            };
+            out.coeffs[base + 3u64] = CoeffQ {
+                value: decompress1((((byte >> 3u32) & 1u32) != 0u32) as u32) as u16
+            };
+            out.coeffs[base + 4u64] = CoeffQ {
+                value: decompress1((((byte >> 4u32) & 1u32) != 0u32) as u32) as u16
+            };
+            out.coeffs[base + 5u64] = CoeffQ {
+                value: decompress1((((byte >> 5u32) & 1u32) != 0u32) as u32) as u16
+            };
+            out.coeffs[base + 6u64] = CoeffQ {
+                value: decompress1((((byte >> 6u32) & 1u32) != 0u32) as u32) as u16
+            };
+            out.coeffs[base + 7u64] = CoeffQ {
+                value: decompress1((((byte >> 7u32) & 1u32) != 0u32) as u32) as u16
+            };
+            byte_loop(msg, out, byte_index + 1u64);
+        }
+    }
+}
