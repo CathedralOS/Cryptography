@@ -1,6 +1,6 @@
 // NIST SP 800-185 section 4.3. Fixed 256-bit key and 512-bit tag.
-// Use Omega's Keccak implementation with the cSHAKE domain separator.
-use {omega}/language/core/cryptography/sha3.omg;
+// Use our pure-Omega Keccak implementation with the cSHAKE domain separator.
+use hash/keccak.omg as sha3;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {omega}/language/core/numeric/integer.omg as int_ops;
 use {omega}/language/core/secret.omg;

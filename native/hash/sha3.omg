@@ -1,5 +1,5 @@
 // FIPS 202 fixed-output hashes. Share the core Keccak-f[1600] sponge.
-use {omega}/language/core/cryptography/sha3.omg as core;
+use hash/keccak.omg as core;
 use hash/domains.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;

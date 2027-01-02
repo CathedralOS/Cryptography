@@ -1,5 +1,5 @@
 use {crypto_native}/hash/domains.omg;
-use {omega}/language/core/cryptography/sha3.omg as core;
+use {crypto_native}/hash/keccak.omg as core;
 
 // Isolate the phase check from the reader's separate issuance policy.
 data OutputPhase
