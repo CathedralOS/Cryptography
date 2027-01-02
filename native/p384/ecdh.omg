@@ -12,6 +12,7 @@
 
 use p384/point.omg as pt;
 use p384/scalar.omg as sc;
+use p384/scalar_secret.omg as scs;
 use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
@@ -307,7 +308,7 @@ public machine diffie_hellman_secret(
     ) -> |secret|::Secret<bool8>
         requires |pt|::canonical_point(peer_point)
     {
-        let sk_ok: |secret|::Secret<bool8> = |sc|::is_valid_nonzero_secret(secret);
+        let sk_ok: |secret|::Secret<bool8> = |scs|::is_valid_nonzero_secret(secret);
         let product: |pt|::SecretProjectivePoint = |pt|::scalar_mul_secret(secret, peer_point);
         mutable x_buf: [|secret|::Secret<u8>; 48];
         let x_ok: |secret|::Secret<bool8> = |pt|::encode_x_secret(product, @mutable x_buf);

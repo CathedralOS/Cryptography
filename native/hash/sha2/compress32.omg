@@ -2,6 +2,7 @@
 // operations wrap. All addressing and round counts use checked arithmetic.
 use hash/sha2/compress32_hw.omg as hw;
 use hash/sha2/constants32.omg as fips;
+use {omega}/language/core/hardware/aarch64.omg as arm;
 use {omega}/language/core/hardware/x86_64.omg as x86;
 use {omega}/language/core/proof/foundation.omg as proof;
 
@@ -28,8 +29,23 @@ machine compress(
 {
     let has_shani: bool8 = |x86|::cpu_supports(|x86|::Feature::ShaNi);
     transition has_shani {
-        true -> |hw|::compress_x86_hw(state, block),
+        true -> compress_x86_guarded(state, block),
         false -> compress_witnessed(state, block, 0, 16, 14, 9, 1, 0)
+    }
+}
+
+machine compress_x86_guarded(
+    state: @mutable [u32; 8],
+    block: @[u8]
+)
+    requires |x86|::cpu_supports(|x86|::Feature::ShaNi)
+    requires block.length == 64
+    reaches none
+{
+    let has_neon: bool8 = |arm|::cpu_supports(|arm|::Feature::Neon);
+    transition has_neon {
+        false -> |hw|::compress_x86_hw(state, block),
+        true -> compress_witnessed(state, block, 0, 16, 14, 9, 1, 0)
     }
 }
 
@@ -136,14 +152,30 @@ machine begin_rounds(
 
 // FIPS 180-4 section 5.2.1. The selected word is interpreted in
 // mathematical integers so the byte weights have no implicit wrap.
-let represents(schedule: @[u32; 64], block: @[u8], slot: u64): |proof|::Strict<0> = embed(schedule[slot]) == embed(block[slot * 4]) * 16777216 + embed(block[slot * 4 + 1]) * 65536 + embed(block[slot * 4 + 2]) * 256 + embed(block[slot * 4 + 3]);
+machine represents(
+    schedule: @[u32; 64],
+    block: @[u8],
+    slot: u64
+) -> |proof|::Strict<0> = embed(schedule[slot]) == embed(block[slot * 4]) * 16777216 + embed(block[slot * 4 + 1]) * 65536 + embed(block[slot * 4 + 2]) * 256 + embed(block[slot * 4 + 3]);
 
 // Each selected expansion word depends on four earlier slots. Naming
 // their indices gives the checker stable observations at loop boundaries.
-let sources(target: u64, recent: u64, middle: u64, earlier: u64, distant: u64): |proof|::Strict<0> = recent == target -2 && middle == target -7
-    && earlier == target -15 && distant == target -16;
+machine sources(
+    target: u64,
+    recent: u64,
+    middle: u64,
+    earlier: u64,
+    distant: u64
+) -> |proof|::Strict<0> = recent == target -2 && middle == target -7 && earlier == target -15 && distant == target -16;
 
-let expanded(schedule: @[u32; 64], target: u64, recent: u64, middle: u64, earlier: u64, distant: u64): |proof|::Strict<0> = schedule[target] == small_one(schedule[recent]) +% schedule[middle] +% small_zero(schedule[earlier]) +% schedule[distant];
+machine expanded(
+    schedule: @[u32; 64],
+    target: u64,
+    recent: u64,
+    middle: u64,
+    earlier: u64,
+    distant: u64
+) -> |proof|::Strict<0> = schedule[target] == small_one(schedule[recent]) +% schedule[middle] +% small_zero(schedule[earlier]) +% schedule[distant];
 
 machine prepare_schedule(
     schedule: @mutable [u32; 64],
@@ -304,12 +336,33 @@ machine expand_word(
 
 // FIPS 180-4, sections 4.1.2 and 6.2.2. Keep the mathematical equations
 // separate from the reduced operations used at runtime.
-let small_zero(word: u32): u32 = ((word >> 7) | (word <<% 25)) ^ ((word >> 18) | (word <<% 14)) ^ (word >> 3);
-let small_one(word: u32): u32 = ((word >> 17) | (word <<% 15)) ^ ((word >> 19) | (word <<% 13)) ^ (word >> 10);
-let large_zero(word: u32): u32 = ((word >> 2) | (word <<% 30)) ^ ((word >> 13) | (word <<% 19)) ^ ((word >> 22) | (word <<% 10));
-let large_one(word: u32): u32 = ((word >> 6) | (word <<% 26)) ^ ((word >> 11) | (word <<% 21)) ^ ((word >> 25) | (word <<% 7));
-let selection(selector: u32, when_set: u32, when_clear: u32): u32 = (selector & when_set) ^ ((selector ^ 0xffffffffu32) & when_clear);
-let vote(first: u32, second: u32, third: u32): u32 = (first & second) ^ (first & third) ^ (second & third);
+machine small_zero(
+    word: u32
+) -> u32 = ((word >> 7) | (word <<% 25)) ^ ((word >> 18) | (word <<% 14)) ^ (word >> 3);
+
+machine small_one(
+    word: u32
+) -> u32 = ((word >> 17) | (word <<% 15)) ^ ((word >> 19) | (word <<% 13)) ^ (word >> 10);
+
+machine large_zero(
+    word: u32
+) -> u32 = ((word >> 2) | (word <<% 30)) ^ ((word >> 13) | (word <<% 19)) ^ ((word >> 22) | (word <<% 10));
+
+machine large_one(
+    word: u32
+) -> u32 = ((word >> 6) | (word <<% 26)) ^ ((word >> 11) | (word <<% 21)) ^ ((word >> 25) | (word <<% 7));
+
+machine selection(
+    selector: u32,
+    when_set: u32,
+    when_clear: u32
+) -> u32 = (selector & when_set) ^ ((selector ^ 0xffffffffu32) & when_clear);
+
+machine vote(
+    first: u32,
+    second: u32,
+    third: u32
+) -> u32 = (first & second) ^ (first & third) ^ (second & third);
 
 machine schedule_word(
     schedule: @[u32; 64],
@@ -350,13 +403,20 @@ machine majority(
 }
 
 // FIPS 180-4 section 6.2.2 orders the working words from a through h.
-let choice_term(fifth: u32, sixth: u32, seventh: u32, eighth: u32, constant: u32, scheduled: u32): u32 = eighth +% large_one(fifth) +% selection(
-    fifth,
-    sixth,
-    seventh
-) +% constant +% scheduled;
+machine choice_term(
+    fifth: u32,
+    sixth: u32,
+    seventh: u32,
+    eighth: u32,
+    constant: u32,
+    scheduled: u32
+) -> u32 = eighth +% large_one(fifth) +% selection(fifth, sixth, seventh) +% constant +% scheduled;
 
-let majority_term(first: u32, second: u32, third: u32): u32 = large_zero(first) +% vote(first, second, third);
+machine majority_term(
+    first: u32,
+    second: u32,
+    third: u32
+) -> u32 = large_zero(first) +% vote(first, second, third);
 
 data WorkingWords [copy] {
     first: u32;

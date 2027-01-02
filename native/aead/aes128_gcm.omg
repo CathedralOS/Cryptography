@@ -4,6 +4,7 @@
 // comparison, end-to-end `Secret<T>` `seal_secret`/`open_secret`, and
 // guaranteed plaintext zeroization on any authentication failure.
 use aead/aes256.omg as aes;
+use aead/aes_gctr.omg;
 use aead/ghash.omg;
 use mac/comparison.omg;
 use secret.omg as ct_secret;
@@ -153,7 +154,7 @@ public machine seal<'s>(
     {
         mutable rk: [u8; 176];
         |aes|::expand_key128(key.bytes, @mutable rk);
-        |aes|::gctr128_stream(@rk, @nonce.bytes, plaintext, ciphertext);
+        |aes_gctr|::gctr128_stream(@rk, @nonce.bytes, plaintext, ciphertext);
         let computed: [u8; 16] = compute_tag(@rk, @nonce.bytes, aad, @ciphertext[..]);
         |wipe|::wipe(@mutable rk[..]);
         |aes|::clear_round_keys128(@mutable rk, 0);
@@ -280,7 +281,7 @@ public machine open_witnessed<'s>(
         requires ciphertext.length in |aes|::GctrLength && plaintext.length == ciphertext.length
         ensures result in Status::Success
     {
-        |aes|::gctr128_stream(@$rk, @nonce.bytes, ciphertext, plaintext);
+        |aes_gctr|::gctr128_stream(@$rk, @nonce.bytes, ciphertext, plaintext);
         |wipe|::wipe(@mutable rk[..]);
         |aes|::clear_round_keys128(rk, 0);
         Status::Success
@@ -363,7 +364,7 @@ machine open_record_witnessed<'s>(
         ensures result in Status::Success
     {
         clear_array::<4096>(plaintext, 0, 0);
-        |aes|::gctr128_stream(@$rk, @nonce.bytes, ciphertext, @mutable plaintext[..ciphertext.length]);
+        |aes_gctr|::gctr128_stream(@$rk, @nonce.bytes, ciphertext, @mutable plaintext[..ciphertext.length]);
         |wipe|::wipe(@mutable rk[..]);
         |aes|::clear_round_keys128(rk, 0);
         Status::Success
@@ -841,7 +842,7 @@ public machine seal_in_place<'s>(
 {
     mutable rk: [u8; 176];
     |aes|::expand_key128(key.bytes, @mutable rk);
-    |aes|::gctr128_stream_in_place(@rk, @nonce.bytes, buffer);
+    |aes_gctr|::gctr128_stream_in_place(@rk, @nonce.bytes, buffer);
     let computed: [u8; 16] = compute_tag(@rk, @nonce.bytes, aad, @$buffer);
     |wipe|::wipe(@mutable rk[..]);
     |aes|::clear_round_keys128(@mutable rk, 0);
@@ -916,7 +917,7 @@ public machine open_in_place_witnessed<'s>(
         requires buffer.length in |aes|::GctrLength
         ensures result in Status::Success
     {
-        |aes|::gctr128_stream_in_place(@$rk, @nonce.bytes, buffer);
+        |aes_gctr|::gctr128_stream_in_place(@$rk, @nonce.bytes, buffer);
         |wipe|::wipe(@mutable rk[..]);
         |aes|::clear_round_keys128(rk, 0);
         Status::Success

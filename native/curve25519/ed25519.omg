@@ -64,8 +64,9 @@ public data PointDecode [copy] {
     point: ExtendedPoint;
 }
 
-public let reduced_point(point: ExtendedPoint): |proof|::Strict<0> = |fe|::reduced_fe(point.x) && |fe|::reduced_fe(point.y) && |fe|::reduced_fe(point.z)
-    && |fe|::reduced_fe(point.t);
+public machine reduced_point(
+    point: ExtendedPoint
+) -> |proof|::Strict<0> = |fe|::reduced_fe(point.x) && |fe|::reduced_fe(point.y) && |fe|::reduced_fe(point.z) && |fe|::reduced_fe(point.t);
 
 // RFC 8032 curve constants in 10-limb 26/25-bit radix 2^25.5 form.
 machine const_d(

@@ -61,38 +61,72 @@ data ReducedWitness [copy] {
 
 // Reduced representation invariant preserved by every field operation:
 // even limbs < 2^26 (l2 <= 2^26 after single-pass carry folding), odd limbs < 2^25.
-public let reduced_fe(element: FieldElement): |proof|::Strict<0> = element.l0 < 67108864 && element.l1 < 33554432 && element.l2 <= 67108864 && element.l3 < 33554432
-    && element.l4 < 67108864 && element.l5 < 33554432 && element.l6 < 67108864 && element.l7 < 33554432 && element.l8 < 67108864 && element.l9 < 33554432;
+public machine reduced_fe(
+    element: FieldElement
+) -> |proof|::Strict<0> = element.l0 < 67108864 && element.l1 < 33554432 && element.l2 <= 67108864 && element.l3 < 33554432 && element.l4 < 67108864
+    && element.l5 < 33554432 && element.l6 < 67108864 && element.l7 < 33554432 && element.l8 < 67108864 && element.l9 < 33554432;
 
 // Strict radix bounds: every limb strictly below its radix base, so 0 <= eval < 2^255.
-public let strict_fe(element: FieldElement): |proof|::Strict<0> = element.l0 < 67108864 && element.l1 < 33554432 && element.l2 < 67108864 && element.l3 < 33554432
-    && element.l4 < 67108864 && element.l5 < 33554432 && element.l6 < 67108864 && element.l7 < 33554432 && element.l8 < 67108864 && element.l9 < 33554432;
+public machine strict_fe(
+    element: FieldElement
+) -> |proof|::Strict<0> = element.l0 < 67108864 && element.l1 < 33554432 && element.l2 < 67108864 && element.l3 < 33554432 && element.l4 < 67108864
+    && element.l5 < 33554432 && element.l6 < 67108864 && element.l7 < 33554432 && element.l8 < 67108864 && element.l9 < 33554432;
 
 // Canonical representative strictly below p = 2^255 - 19.
-public let canonical_mod_p(element: FieldElement): |proof|::Strict<0> = strict_fe(element) && !(element.l0 >= 67108845 && element.l1 == 33554431
-    && element.l2 == 67108863 && element.l3 == 33554431 && element.l4 == 67108863 && element.l5 == 33554431 && element.l6 == 67108863 && element.l7 == 33554431
-    && element.l8 == 67108863 && element.l9 == 33554431);
+public machine canonical_mod_p(
+    element: FieldElement
+) -> |proof|::Strict<0> = strict_fe(element) && !(element.l0 >= 67108845 && element.l1 == 33554431 && element.l2 == 67108863 && element.l3 == 33554431
+    && element.l4 == 67108863 && element.l5 == 33554431 && element.l6 == 67108863 && element.l7 == 33554431 && element.l8 == 67108863 && element.l9 == 33554431);
 
 // 5-pair exact integer telescope for congruence modulo p = 2^255 - 19:
 // Every coefficient fits cleanly in u64 (<= 2^51):
 //   pair0 + 2^51*pair1 + 2^102*pair2 + 2^153*pair3 + 2^204*pair4
 //   == eval10(before) - eval10(after) - q * (2^255 - 19).
-let mod_p_pair0(before: FieldElement, after: FieldElement, quotient: u64, c1: u64): |proof|::Strict<0> = embed(before.l0) + embed(before.l1) * 67108864 + embed(quotient) * 19 == embed(after.l0) + embed(after.l1) * 67108864 + embed(c1) * 2251799813685248;
+machine mod_p_pair0(
+    before: FieldElement,
+    after: FieldElement,
+    quotient: u64,
+    c1: u64
+) -> |proof|::Strict<0> = embed(before.l0) + embed(before.l1) * 67108864 + embed(quotient) * 19 == embed(after.l0) + embed(after.l1) * 67108864 + embed(c1) * 2251799813685248;
 
-let mod_p_pair1(before: FieldElement, after: FieldElement, c1: u64, c3: u64): |proof|::Strict<0> = embed(c1) + embed(before.l2) + embed(before.l3) * 67108864 == embed(after.l2) + embed(after.l3) * 67108864 + embed(c3) * 2251799813685248;
+machine mod_p_pair1(
+    before: FieldElement,
+    after: FieldElement,
+    c1: u64,
+    c3: u64
+) -> |proof|::Strict<0> = embed(c1) + embed(before.l2) + embed(before.l3) * 67108864 == embed(after.l2) + embed(after.l3) * 67108864 + embed(c3) * 2251799813685248;
 
-let mod_p_pair2(before: FieldElement, after: FieldElement, c3: u64, c5: u64): |proof|::Strict<0> = embed(c3) + embed(before.l4) + embed(before.l5) * 67108864 == embed(after.l4) + embed(after.l5) * 67108864 + embed(c5) * 2251799813685248;
+machine mod_p_pair2(
+    before: FieldElement,
+    after: FieldElement,
+    c3: u64,
+    c5: u64
+) -> |proof|::Strict<0> = embed(c3) + embed(before.l4) + embed(before.l5) * 67108864 == embed(after.l4) + embed(after.l5) * 67108864 + embed(c5) * 2251799813685248;
 
-let mod_p_pair3(before: FieldElement, after: FieldElement, c5: u64, c7: u64): |proof|::Strict<0> = embed(c5) + embed(before.l6) + embed(before.l7) * 67108864 == embed(after.l6) + embed(after.l7) * 67108864 + embed(c7) * 2251799813685248;
+machine mod_p_pair3(
+    before: FieldElement,
+    after: FieldElement,
+    c5: u64,
+    c7: u64
+) -> |proof|::Strict<0> = embed(c5) + embed(before.l6) + embed(before.l7) * 67108864 == embed(after.l6) + embed(after.l7) * 67108864 + embed(c7) * 2251799813685248;
 
-let mod_p_pair4(before: FieldElement, after: FieldElement, c7: u64, quotient: u64): |proof|::Strict<0> = embed(c7) + embed(before.l8) + embed(before.l9) * 67108864 == embed(after.l8) + embed(after.l9) * 67108864 + embed(quotient) * 2251799813685248;
+machine mod_p_pair4(
+    before: FieldElement,
+    after: FieldElement,
+    c7: u64,
+    quotient: u64
+) -> |proof|::Strict<0> = embed(c7) + embed(before.l8) + embed(before.l9) * 67108864 == embed(after.l8) + embed(after.l9) * 67108864 + embed(quotient) * 2251799813685248;
 
-let congruent_mod_p(before: FieldElement, after: FieldElement, c1: u64, c3: u64, c5: u64, c7: u64, quotient: u64): |proof|::Strict<0> = mod_p_pair0(
-    before,
-    after,
-    quotient,
-    c1
-) && mod_p_pair1(before, after, c1, c3) && mod_p_pair2(before, after, c3, c5) && mod_p_pair3(before, after, c5, c7) && mod_p_pair4(before, after, c7, quotient);
+machine congruent_mod_p(
+    before: FieldElement,
+    after: FieldElement,
+    c1: u64,
+    c3: u64,
+    c5: u64,
+    c7: u64,
+    quotient: u64
+) -> |proof|::Strict<0> = mod_p_pair0(before, after, quotient, c1) && mod_p_pair1(before, after, c1, c3) && mod_p_pair2(before, after, c3, c5)
+    && mod_p_pair3(before, after, c5, c7) && mod_p_pair4(before, after, c7, quotient);
 
 machine split26_wide(
     word: u64
@@ -490,9 +524,11 @@ machine ct_select_u64(
     (when_zero & ~mask) | (when_one & mask)
 }
 
-public let fe_eq(left: FieldElement, right: FieldElement): |proof|::Strict<0> = left.l0 == right.l0 && left.l1 == right.l1 && left.l2 == right.l2
-    && left.l3 == right.l3 && left.l4 == right.l4 && left.l5 == right.l5 && left.l6 == right.l6 && left.l7 == right.l7 && left.l8 == right.l8
-    && left.l9 == right.l9;
+public machine fe_eq(
+    left: FieldElement,
+    right: FieldElement
+) -> |proof|::Strict<0> = left.l0 == right.l0 && left.l1 == right.l1 && left.l2 == right.l2 && left.l3 == right.l3 && left.l4 == right.l4 && left.l5 == right.l5
+    && left.l6 == right.l6 && left.l7 == right.l7 && left.l8 == right.l8 && left.l9 == right.l9;
 
 // Branchless constant-time field element selector.
 public machine ct_select(

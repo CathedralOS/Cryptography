@@ -16,7 +16,10 @@ domain u64::PendingBytes requires self < 64;
 
 // Evaluate the sum as mathematical integers, including when a caller
 // has not yet established that the machine-word addition is safe.
-public let can_append(prior_bytes: u64, additional_bytes: u64): |proof|::Strict<0> = embed(prior_bytes) + embed(additional_bytes) <= embed(MAX_BYTES);
+public machine can_append(
+    prior_bytes: u64,
+    additional_bytes: u64
+) -> |proof|::Strict<0> = embed(prior_bytes) + embed(additional_bytes) <= embed(MAX_BYTES);
 
 public data Digest [copy] {
     bytes: [u8; 32];
@@ -73,11 +76,23 @@ StreamAccess satisfies |layout|::AccessPolicy {
 
 // The SHA-224 wrapper shares this representation, but only this module
 // constructs it. The alternate initial state stays package-private.
-let sha224_initial(words: [u32; 8]): |proof|::Strict<0> = words[0] == 0xc1059ed8 && words[1] == 0x367cd507 && words[2] == 0x3070dd17 && words[3] == 0xf70e5939
-    && words[4] == 0xffc00b31 && words[5] == 0x68581511 && words[6] == 0x64f98fa7 && words[7] == 0xbefa4fa4;
+machine sha224_initial(
+    words: [u32; 8]
+) -> |proof|::Strict<0> = words[0] == 0xc1059ed8 && words[1] == 0x367cd507 && words[2] == 0x3070dd17 && words[3] == 0xf70e5939 && words[4] == 0xffc00b31
+    && words[5] == 0x68581511 && words[6] == 0x64f98fa7 && words[7] == 0xbefa4fa4;
 
-let same_chaining(words: @[u32; 8], word0: u32, word1: u32, word2: u32, word3: u32, word4: u32, word5: u32, word6: u32, word7: u32): |proof|::Strict<0> = words[0] == word0
-    && words[1] == word1 && words[2] == word2 && words[3] == word3 && words[4] == word4 && words[5] == word5 && words[6] == word6 && words[7] == word7;
+machine same_chaining(
+    words: @[u32; 8],
+    word0: u32,
+    word1: u32,
+    word2: u32,
+    word3: u32,
+    word4: u32,
+    word5: u32,
+    word6: u32,
+    word7: u32
+) -> |proof|::Strict<0> = words[0] == word0 && words[1] == word1 && words[2] == word2 && words[3] == word3 && words[4] == word4 && words[5] == word5
+    && words[6] == word6 && words[7] == word7;
 
 machine start_sha224(
 ) -> Stream
@@ -521,9 +536,12 @@ machine second_block(
     write_length(tail, total, selected, selected, selected);
 }
 
-let length_at_end(tail: @[u8; 64], bits: u64): |proof|::Strict<0> = tail[56] == (((bits >> 56) & 255) as u8) && tail[57] == (((bits >> 48) & 255) as u8)
-    && tail[58] == (((bits >> 40) & 255) as u8) && tail[59] == (((bits >> 32) & 255) as u8) && tail[60] == (((bits >> 24) & 255) as u8) && tail[61] == (((bits >> 16) & 255) as u8)
-    && tail[62] == (((bits >> 8) & 255) as u8) && tail[63] == ((bits & 255) as u8);
+machine length_at_end(
+    tail: @[u8; 64],
+    bits: u64
+) -> |proof|::Strict<0> = tail[56] == (((bits >> 56) & 255) as u8) && tail[57] == (((bits >> 48) & 255) as u8) && tail[58] == (((bits >> 40) & 255) as u8)
+    && tail[59] == (((bits >> 32) & 255) as u8) && tail[60] == (((bits >> 24) & 255) as u8) && tail[61] == (((bits >> 16) & 255) as u8) && tail[62] == (((bits >> 8) & 255) as u8)
+    && tail[63] == ((bits & 255) as u8);
 
 machine write_length(
     tail: @mutable [u8; 64],

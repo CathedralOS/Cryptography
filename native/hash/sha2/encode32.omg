@@ -2,20 +2,30 @@ use {omega}/language/core/proof/foundation.omg as proof;
 
 // FIPS 180-4 section 6.2.2. The postconditions address the entire
 // output so the word order and both ends of each group are checked.
-let big_endian(bytes: [u8; 32], start: u64, word: u32): |proof|::Strict<0> = bytes[start] == (((word >> 24) & 255) as u8) && bytes[start + 1] == (((word >> 16) & 255) as u8)
-    && bytes[start + 2] == (((word >> 8) & 255) as u8) && bytes[start + 3] == ((word & 255) as u8);
+machine big_endian(
+    bytes: [u8; 32],
+    start: u64,
+    word: u32
+) -> |proof|::Strict<0> = bytes[start] == (((word >> 24) & 255) as u8) && bytes[start + 1] == (((word >> 16) & 255) as u8) && bytes[start + 2] == (((word >> 8) & 255) as u8)
+    && bytes[start + 3] == ((word & 255) as u8);
+
+machine big_endian_words_from(
+    bytes: [u8; 32],
+    words: @[u32; 8],
+    index: u64
+) -> |proof|::Strict<0>
+    requires index <= 8u64
+    terminates by 8u64 - index
+    reaches none
+= match index == 8u64 {
+    true -> true,
+    false -> big_endian(bytes, index * 4u64, words[index]) && big_endian_words_from(bytes, words, index + 1u64)
+};
 
 machine encode(
     words: @[u32; 8]
 ) -> [u8; 32]
-    ensures big_endian(result, 0, words[0])
-    ensures big_endian(result, 4, words[1])
-    ensures big_endian(result, 8, words[2])
-    ensures big_endian(result, 12, words[3])
-    ensures big_endian(result, 16, words[4])
-    ensures big_endian(result, 20, words[5])
-    ensures big_endian(result, 24, words[6])
-    ensures big_endian(result, 28, words[7])
+    ensures big_endian_words_from(result, words, 0u64)
 {
     let first: [u8; 4] = encode_word(words[0]);
     let second: [u8; 4] = encode_word(words[1]);
@@ -77,17 +87,24 @@ machine encode_word(
     ]
 }
 
-let same_word(output: [u8; 28], input: @[u8; 32], start: u64): |proof|::Strict<0> = output[start] == input[start] && output[start + 1] == input[start + 1]
-    && output[start + 2] == input[start + 2] && output[start + 3] == input[start + 3];
+machine prefix_bytes_from(
+    output: [u8; 28],
+    input: @[u8; 32],
+    index: u64
+) -> |proof|::Strict<0>
+    requires index <= 28u64
+    terminates by 28u64 - index
+    reaches none
+= match index == 28u64 {
+    true -> true,
+    false -> output[index] == input[index] && prefix_bytes_from(output, input, index + 1u64)
+};
 
 // SHA-224 emits the leftmost seven words of its own final state.
 machine prefix(
     bytes: @[u8; 32]
 ) -> [u8; 28]
-    ensures same_word(result, bytes, 0) && same_word(result, bytes, 4)
-    ensures same_word(result, bytes, 8) && same_word(result, bytes, 12)
-    ensures same_word(result, bytes, 16) && same_word(result, bytes, 20)
-    ensures same_word(result, bytes, 24)
+    ensures prefix_bytes_from(result, bytes, 0u64)
 {
     [
         bytes[0],

@@ -28,35 +28,47 @@ const N10: u64 = 4294967295; // 0xffffffff
 const N11: u64 = 4294967295; // 0xffffffff
 const N0_INV: u64 = 3901742149; // 0xe88fdc45 = -n^-1 mod 2^32
 
-public data Scalar [copy] {
-    l0: u64;
-    l1: u64;
-    l2: u64;
-    l3: u64;
-    l4: u64;
-    l5: u64;
-    l6: u64;
-    l7: u64;
-    l8: u64;
-    l9: u64;
-    l10: u64;
-    l11: u64;
+public data ScalarLimbs<const S: |secret|::Secrecy> [copy] {
+    l0: |secret|::Classified<u64, S>;
+    l1: |secret|::Classified<u64, S>;
+    l2: |secret|::Classified<u64, S>;
+    l3: |secret|::Classified<u64, S>;
+    l4: |secret|::Classified<u64, S>;
+    l5: |secret|::Classified<u64, S>;
+    l6: |secret|::Classified<u64, S>;
+    l7: |secret|::Classified<u64, S>;
+    l8: |secret|::Classified<u64, S>;
+    l9: |secret|::Classified<u64, S>;
+    l10: |secret|::Classified<u64, S>;
+    l11: |secret|::Classified<u64, S>;
 }
 
-public data DecodeResult [copy] {
-    valid: bool8;
-    scalar: Scalar;
+public data Scalar = ScalarLimbs<|secret|::Secrecy::Public>;
+
+public data SecretScalar = ScalarLimbs<|secret|::Secrecy::Secret>;
+
+public data DecodeResultOf<const S: |secret|::Secrecy> [copy] {
+    valid: |secret|::Classified<bool8, S>;
+    scalar: ScalarLimbs<S>;
 }
 
-data Split32 [copy] {
-    lo: u64;
-    hi: u64;
+public data DecodeResult = DecodeResultOf<|secret|::Secrecy::Public>;
+
+public data SecretDecodeResult = DecodeResultOf<|secret|::Secrecy::Secret>;
+
+public data Split32Of<const S: |secret|::Secrecy> [copy] {
+    lo: |secret|::Classified<u64, S>;
+    hi: |secret|::Classified<u64, S>;
 }
 
-data SubStep [copy] {
-    lo: u64;
-    borrow: u64;
+data Split32 = Split32Of<|secret|::Secrecy::Public>;
+
+public data SubStepOf<const S: |secret|::Secrecy> [copy] {
+    lo: |secret|::Classified<u64, S>;
+    borrow: |secret|::Classified<u64, S>;
 }
+
+data SubStep = SubStepOf<|secret|::Secrecy::Public>;
 
 data SubLo2 [copy] {
     l0: u64;
@@ -82,41 +94,60 @@ data SubLo6 [copy] {
     borrow: u64;
 }
 
-data MontAcc [copy] {
-    l0: u64;
-    l1: u64;
-    l2: u64;
-    l3: u64;
-    l4: u64;
-    l5: u64;
-    l6: u64;
-    l7: u64;
-    l8: u64;
-    l9: u64;
-    l10: u64;
-    l11: u64;
-    t12: u64;
+public data MontAccOf<const S: |secret|::Secrecy> [copy] {
+    l0: |secret|::Classified<u64, S>;
+    l1: |secret|::Classified<u64, S>;
+    l2: |secret|::Classified<u64, S>;
+    l3: |secret|::Classified<u64, S>;
+    l4: |secret|::Classified<u64, S>;
+    l5: |secret|::Classified<u64, S>;
+    l6: |secret|::Classified<u64, S>;
+    l7: |secret|::Classified<u64, S>;
+    l8: |secret|::Classified<u64, S>;
+    l9: |secret|::Classified<u64, S>;
+    l10: |secret|::Classified<u64, S>;
+    l11: |secret|::Classified<u64, S>;
+    t12: |secret|::Classified<u64, S>;
 }
 
-public let strict_sc(s: Scalar): |proof|::Strict<0> = s.l0 < 4294967296 && s.l1 < 4294967296 && s.l2 < 4294967296 && s.l3 < 4294967296 && s.l4 < 4294967296
-    && s.l5 < 4294967296 && s.l6 < 4294967296 && s.l7 < 4294967296 && s.l8 < 4294967296 && s.l9 < 4294967296 && s.l10 < 4294967296 && s.l11 < 4294967296;
+data MontAcc = MontAccOf<|secret|::Secrecy::Public>;
 
-let lo2_lt_n(l0: u64, l1: u64): |proof|::Strict<0> = !(l1 > N1 || (l1 == N1 && l0 >= N0));
+public machine strict_sc(
+    s: Scalar
+) -> |proof|::Strict<0> = s.l0 < 4294967296 && s.l1 < 4294967296 && s.l2 < 4294967296 && s.l3 < 4294967296 && s.l4 < 4294967296 && s.l5 < 4294967296
+    && s.l6 < 4294967296 && s.l7 < 4294967296 && s.l8 < 4294967296 && s.l9 < 4294967296 && s.l10 < 4294967296 && s.l11 < 4294967296;
 
-let lo4_lt_n(l0: u64, l1: u64, l2: u64, l3: u64): |proof|::Strict<0> = !(l3 > N3 || (l3 == N3 && (l2 > N2 || (l2 == N2 && !lo2_lt_n(l0, l1)))));
+machine lo2_lt_n(
+    l0: u64,
+    l1: u64
+) -> |proof|::Strict<0> = !(l1 > N1 || (l1 == N1 && l0 >= N0));
 
-let lo6_lt_n(s: Scalar): |proof|::Strict<0> = !(s.l5 > N5 || (s.l5 == N5 && (s.l4 > N4 || (s.l4 == N4 && !lo4_lt_n(s.l0, s.l1, s.l2, s.l3)))));
+machine lo4_lt_n(
+    l0: u64,
+    l1: u64,
+    l2: u64,
+    l3: u64
+) -> |proof|::Strict<0> = !(l3 > N3 || (l3 == N3 && (l2 > N2 || (l2 == N2 && !lo2_lt_n(l0, l1)))));
+
+machine lo6_lt_n(
+    s: Scalar
+) -> |proof|::Strict<0> = !(s.l5 > N5 || (s.l5 == N5 && (s.l4 > N4 || (s.l4 == N4 && !lo4_lt_n(s.l0, s.l1, s.l2, s.l3)))));
 
 // Exact canonical representative strictly below n.
-public let canonical_mod_n(s: Scalar): |proof|::Strict<0> = strict_sc(s) && !(s.l11 == N11 && s.l10 == N10 && s.l9 == N9 && s.l8 == N8 && s.l7 == N7
-    && s.l6 == N6 && !lo6_lt_n(s));
+public machine canonical_mod_n(
+    s: Scalar
+) -> |proof|::Strict<0> = strict_sc(s) && !(s.l11 == N11 && s.l10 == N10 && s.l9 == N9 && s.l8 == N8 && s.l7 == N7 && s.l6 == N6 && !lo6_lt_n(s));
 
-public let sc_eq(a: Scalar, b: Scalar): |proof|::Strict<0> = a.l0 == b.l0 && a.l1 == b.l1 && a.l2 == b.l2 && a.l3 == b.l3 && a.l4 == b.l4 && a.l5 == b.l5
-    && a.l6 == b.l6 && a.l7 == b.l7 && a.l8 == b.l8 && a.l9 == b.l9 && a.l10 == b.l10 && a.l11 == b.l11;
+public machine sc_eq(
+    a: Scalar,
+    b: Scalar
+) -> |proof|::Strict<0> = a.l0 == b.l0 && a.l1 == b.l1 && a.l2 == b.l2 && a.l3 == b.l3 && a.l4 == b.l4 && a.l5 == b.l5 && a.l6 == b.l6 && a.l7 == b.l7
+    && a.l8 == b.l8 && a.l9 == b.l9 && a.l10 == b.l10 && a.l11 == b.l11;
 
-let valid_acc(a: MontAcc): |proof|::Strict<0> = a.l0 < 4294967296 && a.l1 < 4294967296 && a.l2 < 4294967296 && a.l3 < 4294967296 && a.l4 < 4294967296
-    && a.l5 < 4294967296 && a.l6 < 4294967296 && a.l7 < 4294967296 && a.l8 < 4294967296 && a.l9 < 4294967296 && a.l10 < 4294967296 && a.l11 < 4294967296
-    && a.t12 <= 1;
+machine valid_acc(
+    a: MontAcc
+) -> |proof|::Strict<0> = a.l0 < 4294967296 && a.l1 < 4294967296 && a.l2 < 4294967296 && a.l3 < 4294967296 && a.l4 < 4294967296 && a.l5 < 4294967296
+    && a.l6 < 4294967296 && a.l7 < 4294967296 && a.l8 < 4294967296 && a.l9 < 4294967296 && a.l10 < 4294967296 && a.l11 < 4294967296 && a.t12 <= 1;
 
 machine split32(
     word: u64
@@ -256,7 +287,7 @@ public machine one(
 }
 
 // R^2 mod n for converting canonical raw scalars into Montgomery form.
-machine mont_r2(
+public machine mont_r2(
 ) -> Scalar
     ensures canonical_mod_n(result)
     reaches none
@@ -797,9 +828,11 @@ data InvTable [copy] {
     p15: Scalar;
 }
 
-let valid_inv_table(t: InvTable): |proof|::Strict<0> = canonical_mod_n(t.p1) && canonical_mod_n(t.p2) && canonical_mod_n(t.p3) && canonical_mod_n(t.p4)
-    && canonical_mod_n(t.p5) && canonical_mod_n(t.p6) && canonical_mod_n(t.p7) && canonical_mod_n(t.p8) && canonical_mod_n(t.p9) && canonical_mod_n(t.p10)
-    && canonical_mod_n(t.p11) && canonical_mod_n(t.p12) && canonical_mod_n(t.p13) && canonical_mod_n(t.p14) && canonical_mod_n(t.p15);
+machine valid_inv_table(
+    t: InvTable
+) -> |proof|::Strict<0> = canonical_mod_n(t.p1) && canonical_mod_n(t.p2) && canonical_mod_n(t.p3) && canonical_mod_n(t.p4) && canonical_mod_n(t.p5)
+    && canonical_mod_n(t.p6) && canonical_mod_n(t.p7) && canonical_mod_n(t.p8) && canonical_mod_n(t.p9) && canonical_mod_n(t.p10) && canonical_mod_n(t.p11)
+    && canonical_mod_n(t.p12) && canonical_mod_n(t.p13) && canonical_mod_n(t.p14) && canonical_mod_n(t.p15);
 
 machine inv_nibble(
     acc: Scalar,
@@ -1080,695 +1113,3 @@ public machine to_bytes_be(
 // ---------------------------------------------------------------------------
 // First-class Secret<u64> NIST P-384 scalar field arithmetic mod n (`reaches none`)
 // ---------------------------------------------------------------------------
-
-public data SecretScalar [copy] {
-    l0: |secret|::Secret<u64>;
-    l1: |secret|::Secret<u64>;
-    l2: |secret|::Secret<u64>;
-    l3: |secret|::Secret<u64>;
-    l4: |secret|::Secret<u64>;
-    l5: |secret|::Secret<u64>;
-    l6: |secret|::Secret<u64>;
-    l7: |secret|::Secret<u64>;
-    l8: |secret|::Secret<u64>;
-    l9: |secret|::Secret<u64>;
-    l10: |secret|::Secret<u64>;
-    l11: |secret|::Secret<u64>;
-}
-
-public data SecretDecodeResult [copy] {
-    valid: |secret|::Secret<bool8>;
-    scalar: SecretScalar;
-}
-
-data SecretSplit32 [copy] {
-    lo: |secret|::Secret<u64>;
-    hi: |secret|::Secret<u64>;
-}
-
-data SecretSubStep [copy] {
-    lo: |secret|::Secret<u64>;
-    borrow: |secret|::Secret<u64>;
-}
-
-data SecretMontAcc [copy] {
-    l0: |secret|::Secret<u64>;
-    l1: |secret|::Secret<u64>;
-    l2: |secret|::Secret<u64>;
-    l3: |secret|::Secret<u64>;
-    l4: |secret|::Secret<u64>;
-    l5: |secret|::Secret<u64>;
-    l6: |secret|::Secret<u64>;
-    l7: |secret|::Secret<u64>;
-    l8: |secret|::Secret<u64>;
-    l9: |secret|::Secret<u64>;
-    l10: |secret|::Secret<u64>;
-    l11: |secret|::Secret<u64>;
-    t12: |secret|::Secret<u64>;
-}
-
-data SecretInvTable [copy] {
-    p1: SecretScalar;
-    p2: SecretScalar;
-    p3: SecretScalar;
-    p4: SecretScalar;
-    p5: SecretScalar;
-    p6: SecretScalar;
-    p7: SecretScalar;
-    p8: SecretScalar;
-    p9: SecretScalar;
-    p10: SecretScalar;
-    p11: SecretScalar;
-    p12: SecretScalar;
-    p13: SecretScalar;
-    p14: SecretScalar;
-    p15: SecretScalar;
-}
-
-machine classify_sc(
-    s: Scalar
-) -> SecretScalar
-    reaches none
-{
-    SecretScalar {
-        l0: s.l0 as |secret|::Secret<u64>,
-        l1: s.l1 as |secret|::Secret<u64>,
-        l2: s.l2 as |secret|::Secret<u64>,
-        l3: s.l3 as |secret|::Secret<u64>,
-        l4: s.l4 as |secret|::Secret<u64>,
-        l5: s.l5 as |secret|::Secret<u64>,
-        l6: s.l6 as |secret|::Secret<u64>,
-        l7: s.l7 as |secret|::Secret<u64>,
-        l8: s.l8 as |secret|::Secret<u64>,
-        l9: s.l9 as |secret|::Secret<u64>,
-        l10: s.l10 as |secret|::Secret<u64>,
-        l11: s.l11 as |secret|::Secret<u64>
-    }
-}
-
-machine split32_secret(
-    word: |secret|::Secret<u64>
-) -> SecretSplit32
-    reaches none
-{
-    SecretSplit32 {
-        lo: word & (4294967295u64 as |secret|::Secret<u64>),
-        hi: word >> 32u64
-    }
-}
-
-machine sub32_borrow_secret(
-    a: |secret|::Secret<u64>,
-    b: |secret|::Secret<u64>,
-    borrow_in: |secret|::Secret<u64>
-) -> SecretSubStep
-    reaches none
-{
-    let diff: |secret|::Secret<u64> = ((BASE32 as |secret|::Secret<u64>) +% a) -% b -% borrow_in;
-    let sp: SecretSplit32 = split32_secret(diff);
-    SecretSubStep { lo: sp.lo, borrow: (1u64 as |secret|::Secret<u64>) -% sp.hi }
-}
-
-public machine ct_select_secret(
-    flag: |secret|::Secret<bool8>,
-    when_true: SecretScalar,
-    when_false: SecretScalar
-) -> SecretScalar
-    reaches none
-{
-    SecretScalar {
-        l0: |secret|::select(flag, when_true.l0, when_false.l0),
-        l1: |secret|::select(flag, when_true.l1, when_false.l1),
-        l2: |secret|::select(flag, when_true.l2, when_false.l2),
-        l3: |secret|::select(flag, when_true.l3, when_false.l3),
-        l4: |secret|::select(flag, when_true.l4, when_false.l4),
-        l5: |secret|::select(flag, when_true.l5, when_false.l5),
-        l6: |secret|::select(flag, when_true.l6, when_false.l6),
-        l7: |secret|::select(flag, when_true.l7, when_false.l7),
-        l8: |secret|::select(flag, when_true.l8, when_false.l8),
-        l9: |secret|::select(flag, when_true.l9, when_false.l9),
-        l10: |secret|::select(flag, when_true.l10, when_false.l10),
-        l11: |secret|::select(flag, when_true.l11, when_false.l11)
-    }
-}
-
-public machine ct_is_zero_secret(
-    s: SecretScalar
-) -> |secret|::Secret<bool8>
-    reaches none
-{
-    let acc: |secret|::Secret<u64> = s.l0 | s.l1 | s.l2 | s.l3 | s.l4 | s.l5 | s.l6 | s.l7 | s.l8 | s.l9 | s.l10 | s.l11;
-    (acc == (0u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>
-}
-
-machine reduce_strict_mod_n_secret(
-    a: SecretScalar
-) -> SecretScalar
-    reaches none
-{
-    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
-    let s0: SecretSubStep = sub32_borrow_secret(a.l0, N0 as |secret|::Secret<u64>, zero_s);
-    let s1: SecretSubStep = sub32_borrow_secret(a.l1, N1 as |secret|::Secret<u64>, s0.borrow);
-    let s2: SecretSubStep = sub32_borrow_secret(a.l2, N2 as |secret|::Secret<u64>, s1.borrow);
-    let s3: SecretSubStep = sub32_borrow_secret(a.l3, N3 as |secret|::Secret<u64>, s2.borrow);
-    let s4: SecretSubStep = sub32_borrow_secret(a.l4, N4 as |secret|::Secret<u64>, s3.borrow);
-    let s5: SecretSubStep = sub32_borrow_secret(a.l5, N5 as |secret|::Secret<u64>, s4.borrow);
-    let s6: SecretSubStep = sub32_borrow_secret(a.l6, N6 as |secret|::Secret<u64>, s5.borrow);
-    let s7: SecretSubStep = sub32_borrow_secret(a.l7, N7 as |secret|::Secret<u64>, s6.borrow);
-    let s8: SecretSubStep = sub32_borrow_secret(a.l8, N8 as |secret|::Secret<u64>, s7.borrow);
-    let s9: SecretSubStep = sub32_borrow_secret(a.l9, N9 as |secret|::Secret<u64>, s8.borrow);
-    let s10: SecretSubStep = sub32_borrow_secret(a.l10, N10 as |secret|::Secret<u64>, s9.borrow);
-    let s11: SecretSubStep = sub32_borrow_secret(a.l11, N11 as |secret|::Secret<u64>, s10.borrow);
-    let diff: SecretScalar = SecretScalar {
-        l0: s0.lo,
-        l1: s1.lo,
-        l2: s2.lo,
-        l3: s3.lo,
-        l4: s4.lo,
-        l5: s5.lo,
-        l6: s6.lo,
-        l7: s7.lo,
-        l8: s8.lo,
-        l9: s9.lo,
-        l10: s10.lo,
-        l11: s11.lo
-    };
-    let keep_a: |secret|::Secret<bool8> = (s11.borrow == (1u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>;
-    ct_select_secret(keep_a, a, diff)
-}
-
-machine reduce_wide_mod_n_secret(
-    a: SecretScalar,
-    carry: |secret|::Secret<u64>
-) -> SecretScalar
-    reaches none
-{
-    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
-    let s0: SecretSubStep = sub32_borrow_secret(a.l0, N0 as |secret|::Secret<u64>, zero_s);
-    let s1: SecretSubStep = sub32_borrow_secret(a.l1, N1 as |secret|::Secret<u64>, s0.borrow);
-    let s2: SecretSubStep = sub32_borrow_secret(a.l2, N2 as |secret|::Secret<u64>, s1.borrow);
-    let s3: SecretSubStep = sub32_borrow_secret(a.l3, N3 as |secret|::Secret<u64>, s2.borrow);
-    let s4: SecretSubStep = sub32_borrow_secret(a.l4, N4 as |secret|::Secret<u64>, s3.borrow);
-    let s5: SecretSubStep = sub32_borrow_secret(a.l5, N5 as |secret|::Secret<u64>, s4.borrow);
-    let s6: SecretSubStep = sub32_borrow_secret(a.l6, N6 as |secret|::Secret<u64>, s5.borrow);
-    let s7: SecretSubStep = sub32_borrow_secret(a.l7, N7 as |secret|::Secret<u64>, s6.borrow);
-    let s8: SecretSubStep = sub32_borrow_secret(a.l8, N8 as |secret|::Secret<u64>, s7.borrow);
-    let s9: SecretSubStep = sub32_borrow_secret(a.l9, N9 as |secret|::Secret<u64>, s8.borrow);
-    let s10: SecretSubStep = sub32_borrow_secret(a.l10, N10 as |secret|::Secret<u64>, s9.borrow);
-    let s11: SecretSubStep = sub32_borrow_secret(a.l11, N11 as |secret|::Secret<u64>, s10.borrow);
-    let diff: SecretScalar = SecretScalar {
-        l0: s0.lo,
-        l1: s1.lo,
-        l2: s2.lo,
-        l3: s3.lo,
-        l4: s4.lo,
-        l5: s5.lo,
-        l6: s6.lo,
-        l7: s7.lo,
-        l8: s8.lo,
-        l9: s9.lo,
-        l10: s10.lo,
-        l11: s11.lo
-    };
-    let keep_orig: |secret|::Secret<bool8> = ((s11.borrow *% ((1u64 as |secret|::Secret<u64>) -% carry)) == (1u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>;
-    let first: SecretScalar = ct_select_secret(keep_orig, a, diff);
-    reduce_strict_mod_n_secret(first)
-}
-
-public machine add_secret(
-    a: SecretScalar,
-    b: SecretScalar
-) -> SecretScalar
-    reaches none
-{
-    let c0: SecretSplit32 = split32_secret(a.l0 +% b.l0);
-    let c1: SecretSplit32 = split32_secret(a.l1 +% b.l1 +% c0.hi);
-    let c2: SecretSplit32 = split32_secret(a.l2 +% b.l2 +% c1.hi);
-    let c3: SecretSplit32 = split32_secret(a.l3 +% b.l3 +% c2.hi);
-    let c4: SecretSplit32 = split32_secret(a.l4 +% b.l4 +% c3.hi);
-    let c5: SecretSplit32 = split32_secret(a.l5 +% b.l5 +% c4.hi);
-    let c6: SecretSplit32 = split32_secret(a.l6 +% b.l6 +% c5.hi);
-    let c7: SecretSplit32 = split32_secret(a.l7 +% b.l7 +% c6.hi);
-    let c8: SecretSplit32 = split32_secret(a.l8 +% b.l8 +% c7.hi);
-    let c9: SecretSplit32 = split32_secret(a.l9 +% b.l9 +% c8.hi);
-    let c10: SecretSplit32 = split32_secret(a.l10 +% b.l10 +% c9.hi);
-    let c11: SecretSplit32 = split32_secret(a.l11 +% b.l11 +% c10.hi);
-    let sum: SecretScalar = SecretScalar {
-        l0: c0.lo,
-        l1: c1.lo,
-        l2: c2.lo,
-        l3: c3.lo,
-        l4: c4.lo,
-        l5: c5.lo,
-        l6: c6.lo,
-        l7: c7.lo,
-        l8: c8.lo,
-        l9: c9.lo,
-        l10: c10.lo,
-        l11: c11.lo
-    };
-    reduce_wide_mod_n_secret(sum, c11.hi)
-}
-
-machine mont_step_secret(
-    acc: SecretMontAcc,
-    ai: |secret|::Secret<u64>,
-    b: SecretScalar
-) -> SecretMontAcc
-    reaches none
-{
-    let p0: SecretSplit32 = split32_secret(acc.l0 +% (ai *% b.l0));
-    let p1: SecretSplit32 = split32_secret(acc.l1 +% (ai *% b.l1) +% p0.hi);
-    let p2: SecretSplit32 = split32_secret(acc.l2 +% (ai *% b.l2) +% p1.hi);
-    let p3: SecretSplit32 = split32_secret(acc.l3 +% (ai *% b.l3) +% p2.hi);
-    let p4: SecretSplit32 = split32_secret(acc.l4 +% (ai *% b.l4) +% p3.hi);
-    let p5: SecretSplit32 = split32_secret(acc.l5 +% (ai *% b.l5) +% p4.hi);
-    let p6: SecretSplit32 = split32_secret(acc.l6 +% (ai *% b.l6) +% p5.hi);
-    let p7: SecretSplit32 = split32_secret(acc.l7 +% (ai *% b.l7) +% p6.hi);
-    let p8: SecretSplit32 = split32_secret(acc.l8 +% (ai *% b.l8) +% p7.hi);
-    let p9: SecretSplit32 = split32_secret(acc.l9 +% (ai *% b.l9) +% p8.hi);
-    let p10: SecretSplit32 = split32_secret(acc.l10 +% (ai *% b.l10) +% p9.hi);
-    let p11: SecretSplit32 = split32_secret(acc.l11 +% (ai *% b.l11) +% p10.hi);
-    let p12: SecretSplit32 = split32_secret(acc.t12 +% p11.hi);
-    let m: |secret|::Secret<u64> = (p0.lo *% (N0_INV as |secret|::Secret<u64>)) & (4294967295u64 as |secret|::Secret<u64>);
-    let r0: SecretSplit32 = split32_secret(p0.lo +% (m *% (N0 as |secret|::Secret<u64>)));
-    let r1: SecretSplit32 = split32_secret(p1.lo +% (m *% (N1 as |secret|::Secret<u64>)) +% r0.hi);
-    let r2: SecretSplit32 = split32_secret(p2.lo +% (m *% (N2 as |secret|::Secret<u64>)) +% r1.hi);
-    let r3: SecretSplit32 = split32_secret(p3.lo +% (m *% (N3 as |secret|::Secret<u64>)) +% r2.hi);
-    let r4: SecretSplit32 = split32_secret(p4.lo +% (m *% (N4 as |secret|::Secret<u64>)) +% r3.hi);
-    let r5: SecretSplit32 = split32_secret(p5.lo +% (m *% (N5 as |secret|::Secret<u64>)) +% r4.hi);
-    let r6: SecretSplit32 = split32_secret(p6.lo +% (m *% (N6 as |secret|::Secret<u64>)) +% r5.hi);
-    let r7: SecretSplit32 = split32_secret(p7.lo +% (m *% (N7 as |secret|::Secret<u64>)) +% r6.hi);
-    let r8: SecretSplit32 = split32_secret(p8.lo +% (m *% (N8 as |secret|::Secret<u64>)) +% r7.hi);
-    let r9: SecretSplit32 = split32_secret(p9.lo +% (m *% (N9 as |secret|::Secret<u64>)) +% r8.hi);
-    let r10: SecretSplit32 = split32_secret(p10.lo +% (m *% (N10 as |secret|::Secret<u64>)) +% r9.hi);
-    let r11: SecretSplit32 = split32_secret(p11.lo +% (m *% (N11 as |secret|::Secret<u64>)) +% r10.hi);
-    let r12: SecretSplit32 = split32_secret(p12.lo +% r11.hi);
-    SecretMontAcc {
-        l0: r1.lo,
-        l1: r2.lo,
-        l2: r3.lo,
-        l3: r4.lo,
-        l4: r5.lo,
-        l5: r6.lo,
-        l6: r7.lo,
-        l7: r8.lo,
-        l8: r9.lo,
-        l9: r10.lo,
-        l10: r11.lo,
-        l11: r12.lo,
-        t12: p12.hi +% r12.hi
-    }
-}
-
-public machine mul_secret(
-    a: SecretScalar,
-    b: SecretScalar
-) -> SecretScalar
-    reaches none
-{
-    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
-    let t0: SecretMontAcc = SecretMontAcc {
-        l0: zero_s,
-        l1: zero_s,
-        l2: zero_s,
-        l3: zero_s,
-        l4: zero_s,
-        l5: zero_s,
-        l6: zero_s,
-        l7: zero_s,
-        l8: zero_s,
-        l9: zero_s,
-        l10: zero_s,
-        l11: zero_s,
-        t12: zero_s
-    };
-    let t1: SecretMontAcc = mont_step_secret(t0, a.l0, b);
-    let t2: SecretMontAcc = mont_step_secret(t1, a.l1, b);
-    let t3: SecretMontAcc = mont_step_secret(t2, a.l2, b);
-    let t4: SecretMontAcc = mont_step_secret(t3, a.l3, b);
-    let t5: SecretMontAcc = mont_step_secret(t4, a.l4, b);
-    let t6: SecretMontAcc = mont_step_secret(t5, a.l5, b);
-    let t7: SecretMontAcc = mont_step_secret(t6, a.l6, b);
-    let t8: SecretMontAcc = mont_step_secret(t7, a.l7, b);
-    let t9: SecretMontAcc = mont_step_secret(t8, a.l8, b);
-    let t10: SecretMontAcc = mont_step_secret(t9, a.l9, b);
-    let t11: SecretMontAcc = mont_step_secret(t10, a.l10, b);
-    let t12: SecretMontAcc = mont_step_secret(t11, a.l11, b);
-    reduce_wide_mod_n_secret(
-        SecretScalar {
-            l0: t12.l0,
-            l1: t12.l1,
-            l2: t12.l2,
-            l3: t12.l3,
-            l4: t12.l4,
-            l5: t12.l5,
-            l6: t12.l6,
-            l7: t12.l7,
-            l8: t12.l8,
-            l9: t12.l9,
-            l10: t12.l10,
-            l11: t12.l11
-        },
-        t12.t12
-    )
-}
-
-public machine sq_secret(
-    a: SecretScalar
-) -> SecretScalar
-    reaches none
-{
-    mul_secret(a, a)
-}
-
-machine sq_n_secret(
-    a: SecretScalar,
-    count: u64
-) -> SecretScalar
-    requires count <= 128
-    terminates by count
-    reaches none
-{
-    transition count == 0 {
-        true -> a,
-        false -> step(a, count)
-    }
-
-    machine step(
-        a: SecretScalar,
-        count: u64
-    ) -> SecretScalar
-        requires count > 0 && count <= 128
-        terminates by count
-    {
-        sq_n_secret(sq_secret(a), count - 1)
-    }
-}
-
-public machine to_mont_secret(
-    raw: SecretScalar
-) -> SecretScalar
-    reaches none
-{
-    mul_secret(raw, classify_sc(mont_r2()))
-}
-
-public machine from_mont_secret(
-    s: SecretScalar
-) -> SecretScalar
-    reaches none
-{
-    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
-    let raw_one: SecretScalar = SecretScalar {
-        l0: 1u64 as |secret|::Secret<u64>,
-        l1: zero_s,
-        l2: zero_s,
-        l3: zero_s,
-        l4: zero_s,
-        l5: zero_s,
-        l6: zero_s,
-        l7: zero_s,
-        l8: zero_s,
-        l9: zero_s,
-        l10: zero_s,
-        l11: zero_s
-    };
-    mul_secret(s, raw_one)
-}
-
-machine inv_nibble_secret(
-    acc: SecretScalar,
-    digit: SecretScalar
-) -> SecretScalar
-    reaches none
-{
-    mul_secret(sq_n_secret(acc, 4), digit)
-}
-
-machine inv_lo_hi64_secret(
-    acc: SecretScalar,
-    t: @SecretInvTable
-) -> SecretScalar
-    reaches none
-{
-    mutable r: SecretScalar = inv_nibble_secret(acc, t.p12);
-    r = inv_nibble_secret(r, t.p7);
-    r = inv_nibble_secret(r, t.p6);
-    r = inv_nibble_secret(r, t.p3);
-    r = inv_nibble_secret(r, t.p4);
-    r = inv_nibble_secret(r, t.p13);
-    r = inv_nibble_secret(r, t.p8);
-    r = inv_nibble_secret(r, t.p1);
-    r = inv_nibble_secret(r, t.p15);
-    r = inv_nibble_secret(r, t.p4);
-    r = inv_nibble_secret(r, t.p3);
-    r = inv_nibble_secret(r, t.p7);
-    r = inv_nibble_secret(r, t.p2);
-    r = inv_nibble_secret(r, t.p13);
-    r = inv_nibble_secret(r, t.p13);
-    inv_nibble_secret(r, t.p15)
-}
-
-machine inv_lo_mid64_secret(
-    acc: SecretScalar,
-    t: @SecretInvTable
-) -> SecretScalar
-    reaches none
-{
-    mutable r: SecretScalar = inv_nibble_secret(acc, t.p5);
-    r = inv_nibble_secret(r, t.p8);
-    r = inv_nibble_secret(r, t.p1);
-    r = inv_nibble_secret(r, t.p10);
-    r = sq_n_secret(r, 4);
-    r = inv_nibble_secret(r, t.p13);
-    r = inv_nibble_secret(r, t.p11);
-    r = inv_nibble_secret(r, t.p2);
-    r = inv_nibble_secret(r, t.p4);
-    r = inv_nibble_secret(r, t.p8);
-    r = inv_nibble_secret(r, t.p11);
-    r = sq_n_secret(r, 4);
-    r = inv_nibble_secret(r, t.p10);
-    r = inv_nibble_secret(r, t.p7);
-    r = inv_nibble_secret(r, t.p7);
-    inv_nibble_secret(r, t.p10)
-}
-
-machine inv_lo_lo64_secret(
-    acc: SecretScalar,
-    t: @SecretInvTable
-) -> SecretScalar
-    reaches none
-{
-    mutable r: SecretScalar = inv_nibble_secret(acc, t.p14);
-    r = inv_nibble_secret(r, t.p12);
-    r = inv_nibble_secret(r, t.p14);
-    r = inv_nibble_secret(r, t.p12);
-    r = inv_nibble_secret(r, t.p1);
-    r = inv_nibble_secret(r, t.p9);
-    r = inv_nibble_secret(r, t.p6);
-    r = inv_nibble_secret(r, t.p10);
-    r = inv_nibble_secret(r, t.p12);
-    r = inv_nibble_secret(r, t.p12);
-    r = inv_nibble_secret(r, t.p12);
-    r = inv_nibble_secret(r, t.p5);
-    r = inv_nibble_secret(r, t.p2);
-    r = inv_nibble_secret(r, t.p9);
-    r = inv_nibble_secret(r, t.p7);
-    inv_nibble_secret(r, t.p1)
-}
-
-// Constant-time secret Fermat inversion mod n: a^(n - 2) mod n (`reaches none`).
-public machine inv_secret(
-    a: SecretScalar
-) -> SecretScalar
-    reaches none
-{
-    let p2: SecretScalar = sq_secret(a);
-    let p3: SecretScalar = mul_secret(p2, a);
-    let p4: SecretScalar = sq_secret(p2);
-    let p5: SecretScalar = mul_secret(p4, a);
-    let p6: SecretScalar = sq_secret(p3);
-    let p7: SecretScalar = mul_secret(p6, a);
-    let p8: SecretScalar = sq_secret(p4);
-    let p9: SecretScalar = mul_secret(p8, a);
-    let p10: SecretScalar = sq_secret(p5);
-    let p11: SecretScalar = mul_secret(p10, a);
-    let p12: SecretScalar = sq_secret(p6);
-    let p13: SecretScalar = mul_secret(p12, a);
-    let p14: SecretScalar = sq_secret(p7);
-    let p15: SecretScalar = mul_secret(p14, a);
-    let tbl: SecretInvTable = SecretInvTable {
-        p1: a,
-        p2: p2,
-        p3: p3,
-        p4: p4,
-        p5: p5,
-        p6: p6,
-        p7: p7,
-        p8: p8,
-        p9: p9,
-        p10: p10,
-        p11: p11,
-        p12: p12,
-        p13: p13,
-        p14: p14,
-        p15: p15
-    };
-    let x8: SecretScalar = mul_secret(sq_n_secret(p15, 4), p15);
-    let x16: SecretScalar = mul_secret(sq_n_secret(x8, 8), x8);
-    let x32: SecretScalar = mul_secret(sq_n_secret(x16, 16), x16);
-    let x64: SecretScalar = mul_secret(sq_n_secret(x32, 32), x32);
-    let x128: SecretScalar = mul_secret(sq_n_secret(x64, 64), x64);
-    let h: SecretScalar = mul_secret(sq_n_secret(x128, 64), x64);
-    let m1: SecretScalar = inv_lo_hi64_secret(h, @tbl);
-    let m2: SecretScalar = inv_lo_mid64_secret(m1, @tbl);
-    inv_lo_lo64_secret(m2, @tbl)
-}
-
-machine load_be32_secret(
-    bytes: @[|secret|::Secret<u8>; 48],
-    offset: u64
-) -> |secret|::Secret<u64>
-    requires offset <= 44
-    reaches none
-{
-    let b0: |secret|::Secret<u64> = (bytes[offset] as |secret|::Secret<u64>) <<% 24u64;
-    let b1: |secret|::Secret<u64> = (bytes[offset + 1] as |secret|::Secret<u64>) <<% 16u64;
-    let b2: |secret|::Secret<u64> = (bytes[offset + 2] as |secret|::Secret<u64>) <<% 8u64;
-    let b3: |secret|::Secret<u64> = bytes[offset + 3] as |secret|::Secret<u64>;
-    (b0 | b1) | (b2 | b3)
-}
-
-machine store_be32_secret(
-    dst: @mutable [|secret|::Secret<u8>; 48],
-    offset: u64,
-    word: |secret|::Secret<u64>
-)
-    requires offset <= 44
-    reaches none
-{
-    let mask: |secret|::Secret<u64> = 255u64 as |secret|::Secret<u64>;
-    dst[offset] = ((word >> 24u64) & mask) as |secret|::Secret<u8>;
-    dst[offset + 1] = ((word >> 16u64) & mask) as |secret|::Secret<u8>;
-    dst[offset + 2] = ((word >> 8u64) & mask) as |secret|::Secret<u8>;
-    dst[offset + 3] = (word & mask) as |secret|::Secret<u8>;
-}
-
-machine is_less_than_n_secret(
-    raw: SecretScalar
-) -> |secret|::Secret<bool8>
-    reaches none
-{
-    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
-    let s0: SecretSubStep = sub32_borrow_secret(raw.l0, N0 as |secret|::Secret<u64>, zero_s);
-    let s1: SecretSubStep = sub32_borrow_secret(raw.l1, N1 as |secret|::Secret<u64>, s0.borrow);
-    let s2: SecretSubStep = sub32_borrow_secret(raw.l2, N2 as |secret|::Secret<u64>, s1.borrow);
-    let s3: SecretSubStep = sub32_borrow_secret(raw.l3, N3 as |secret|::Secret<u64>, s2.borrow);
-    let s4: SecretSubStep = sub32_borrow_secret(raw.l4, N4 as |secret|::Secret<u64>, s3.borrow);
-    let s5: SecretSubStep = sub32_borrow_secret(raw.l5, N5 as |secret|::Secret<u64>, s4.borrow);
-    let s6: SecretSubStep = sub32_borrow_secret(raw.l6, N6 as |secret|::Secret<u64>, s5.borrow);
-    let s7: SecretSubStep = sub32_borrow_secret(raw.l7, N7 as |secret|::Secret<u64>, s6.borrow);
-    let s8: SecretSubStep = sub32_borrow_secret(raw.l8, N8 as |secret|::Secret<u64>, s7.borrow);
-    let s9: SecretSubStep = sub32_borrow_secret(raw.l9, N9 as |secret|::Secret<u64>, s8.borrow);
-    let s10: SecretSubStep = sub32_borrow_secret(raw.l10, N10 as |secret|::Secret<u64>, s9.borrow);
-    let s11: SecretSubStep = sub32_borrow_secret(raw.l11, N11 as |secret|::Secret<u64>, s10.borrow);
-    (s11.borrow == (1u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>
-}
-
-public machine from_bytes_be_nonzero_secret(
-    bytes: @[|secret|::Secret<u8>; 48]
-) -> SecretDecodeResult
-    reaches none
-{
-    let raw: SecretScalar = SecretScalar {
-        l11: load_be32_secret(bytes, 0),
-        l10: load_be32_secret(bytes, 4),
-        l9: load_be32_secret(bytes, 8),
-        l8: load_be32_secret(bytes, 12),
-        l7: load_be32_secret(bytes, 16),
-        l6: load_be32_secret(bytes, 20),
-        l5: load_be32_secret(bytes, 24),
-        l4: load_be32_secret(bytes, 28),
-        l3: load_be32_secret(bytes, 32),
-        l2: load_be32_secret(bytes, 36),
-        l1: load_be32_secret(bytes, 40),
-        l0: load_be32_secret(bytes, 44)
-    };
-    let lt_n: |secret|::Secret<bool8> = is_less_than_n_secret(raw);
-    let is_z: |secret|::Secret<bool8> = ct_is_zero_secret(raw);
-    let nz: |secret|::Secret<bool8> = (is_z == (false as |secret|::Secret<bool8>)) as |secret|::Secret<bool8>;
-    let valid: |secret|::Secret<bool8> = |secret|::select(lt_n, nz, false as |secret|::Secret<bool8>);
-    let safe_raw: SecretScalar = reduce_strict_mod_n_secret(raw);
-    let mont: SecretScalar = ct_select_secret(valid, to_mont_secret(safe_raw), classify_sc(zero()));
-    SecretDecodeResult { valid: valid, scalar: mont }
-}
-
-public machine is_valid_nonzero_secret(
-    bytes: @[|secret|::Secret<u8>; 48]
-) -> |secret|::Secret<bool8>
-    reaches none
-{
-    let raw: SecretScalar = SecretScalar {
-        l11: load_be32_secret(bytes, 0),
-        l10: load_be32_secret(bytes, 4),
-        l9: load_be32_secret(bytes, 8),
-        l8: load_be32_secret(bytes, 12),
-        l7: load_be32_secret(bytes, 16),
-        l6: load_be32_secret(bytes, 20),
-        l5: load_be32_secret(bytes, 24),
-        l4: load_be32_secret(bytes, 28),
-        l3: load_be32_secret(bytes, 32),
-        l2: load_be32_secret(bytes, 36),
-        l1: load_be32_secret(bytes, 40),
-        l0: load_be32_secret(bytes, 44)
-    };
-    let lt_n: |secret|::Secret<bool8> = is_less_than_n_secret(raw);
-    let is_z: |secret|::Secret<bool8> = ct_is_zero_secret(raw);
-    let nz: |secret|::Secret<bool8> = (is_z == (false as |secret|::Secret<bool8>)) as |secret|::Secret<bool8>;
-    |secret|::select(lt_n, nz, false as |secret|::Secret<bool8>)
-}
-
-public machine from_bytes_be_reduce_secret(
-    bytes: @[|secret|::Secret<u8>; 48]
-) -> SecretScalar
-    reaches none
-{
-    let raw: SecretScalar = SecretScalar {
-        l11: load_be32_secret(bytes, 0),
-        l10: load_be32_secret(bytes, 4),
-        l9: load_be32_secret(bytes, 8),
-        l8: load_be32_secret(bytes, 12),
-        l7: load_be32_secret(bytes, 16),
-        l6: load_be32_secret(bytes, 20),
-        l5: load_be32_secret(bytes, 24),
-        l4: load_be32_secret(bytes, 28),
-        l3: load_be32_secret(bytes, 32),
-        l2: load_be32_secret(bytes, 36),
-        l1: load_be32_secret(bytes, 40),
-        l0: load_be32_secret(bytes, 44)
-    };
-    to_mont_secret(reduce_strict_mod_n_secret(raw))
-}
-
-public machine to_bytes_be_secret(
-    s: SecretScalar
-) -> [|secret|::Secret<u8>; 48]
-    reaches none
-{
-    let raw: SecretScalar = from_mont_secret(s);
-    mutable out: [|secret|::Secret<u8>; 48];
-    store_be32_secret(@mutable out, 0, raw.l11);
-    store_be32_secret(@mutable out, 4, raw.l10);
-    store_be32_secret(@mutable out, 8, raw.l9);
-    store_be32_secret(@mutable out, 12, raw.l8);
-    store_be32_secret(@mutable out, 16, raw.l7);
-    store_be32_secret(@mutable out, 20, raw.l6);
-    store_be32_secret(@mutable out, 24, raw.l5);
-    store_be32_secret(@mutable out, 28, raw.l4);
-    store_be32_secret(@mutable out, 32, raw.l3);
-    store_be32_secret(@mutable out, 36, raw.l2);
-    store_be32_secret(@mutable out, 40, raw.l1);
-    store_be32_secret(@mutable out, 44, raw.l0);
-    out
-}

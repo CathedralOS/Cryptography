@@ -15,7 +15,9 @@ public data NielsPoint [copy] {
     xy2d: |fe|::FieldElement;
 }
 
-public let reduced_niels(point: NielsPoint): |proof|::Strict<0> = |fe|::reduced_fe(point.y_plus_x) && |fe|::reduced_fe(point.y_minus_x) && |fe|::reduced_fe(point.xy2d);
+public machine reduced_niels(
+    point: NielsPoint
+) -> |proof|::Strict<0> = |fe|::reduced_fe(point.y_plus_x) && |fe|::reduced_fe(point.y_minus_x) && |fe|::reduced_fe(point.xy2d);
 
 public machine niels_identity(
 ) -> NielsPoint

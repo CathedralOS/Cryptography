@@ -1,0 +1,866 @@
+// NIST SP 800-38D §6.5 AES-128 & AES-256 GCTR streaming (4-block pipelined
+// x86-64 AES-NI + proved 4-block bitsliced fallback, zero counter wrap, and
+// observable keystream/schedule erasure). Pure (`reaches none`).
+use aead/aes256.omg as aes;
+use aead/aes_hw.omg;
+use wipe.omg;
+use {omega}/language/core/hardware/x86_64.omg as x86;
+
+// ---------------------------------------------------------------------------
+// NIST SP 800-38D §6.5 GCTR streaming (4-block pipelined AES-NI + proved
+// 4-block bitsliced fallback, zero counter wrap, full keystream/schedule wipe)
+// ---------------------------------------------------------------------------
+
+machine make_counter_block(
+    nonce: @[u8; 12],
+    counter: u32
+) -> [u8; 16]
+    reaches none
+{
+    [
+        nonce[0],
+        nonce[1],
+        nonce[2],
+        nonce[3],
+        nonce[4],
+        nonce[5],
+        nonce[6],
+        nonce[7],
+        nonce[8],
+        nonce[9],
+        nonce[10],
+        nonce[11],
+        ((counter >> 24u32) & 0xFFu32) as u8,
+        ((counter >> 16u32) & 0xFFu32) as u8,
+        ((counter >> 8u32) & 0xFFu32) as u8,
+        (counter & 0xFFu32) as u8
+    ]
+}
+
+machine xor_bytes64(
+    keystream: @[u8; 64],
+    input: @[u8],
+    output: @mutable [u8],
+    base: u64,
+    count: u64,
+    index: u64
+)
+    requires count <= 64 && index <= count && base <= input.length && count <= input.length - base && output.length == input.length
+    terminates by count - index
+    reaches none
+{
+    transition index == count {
+        true -> {},
+        false -> xor_step(keystream, input, output, base, count, index)
+    }
+
+    machine xor_step(
+        keystream: @[u8; 64],
+        input: @[u8],
+        output: @mutable [u8],
+        base: u64,
+        count: u64,
+        index: u64
+    )
+        requires count <= 64 && index < count && base <= input.length && count <= input.length - base && output.length == input.length
+        terminates by count - index
+        reaches none
+    {
+        output[base + index] = input[base + index] ^ keystream[index];
+        xor_bytes64(keystream, input, output, base, count, index + 1)
+    }
+}
+
+machine xor_bytes64_in_place(
+    keystream: @[u8; 64],
+    buffer: @mutable [u8],
+    base: u64,
+    count: u64,
+    index: u64
+)
+    requires count <= 64 && index <= count && base <= buffer.length && count <= buffer.length - base
+    terminates by count - index
+    reaches none
+{
+    transition index == count {
+        true -> {},
+        false -> xor_step(keystream, buffer, base, count, index)
+    }
+
+    machine xor_step(
+        keystream: @[u8; 64],
+        buffer: @mutable [u8],
+        base: u64,
+        count: u64,
+        index: u64
+    )
+        requires count <= 64 && index < count && base <= buffer.length && count <= buffer.length - base
+        terminates by count - index
+        reaches none
+    {
+        buffer[base + index] = buffer[base + index] ^ keystream[index];
+        xor_bytes64_in_place(keystream, buffer, base, count, index + 1)
+    }
+}
+
+machine encrypt_4counter_blocks(
+    keys: @|aes|::RoundKeys64,
+    nonce: @[u8; 12],
+    c0: u32,
+    c1: u32,
+    c2: u32,
+    c3: u32
+) -> [u8; 64]
+    reaches none
+{
+    let b0: [u8; 16] = make_counter_block(nonce, c0);
+    let b1: [u8; 16] = make_counter_block(nonce, c1);
+    let b2: [u8; 16] = make_counter_block(nonce, c2);
+    let b3: [u8; 16] = make_counter_block(nonce, c3);
+    let packed: |aes|::BitPlanes64 = |aes|::pack_4blocks(@b0, @b1, @b2, @b3);
+    let encrypted: |aes|::BitPlanes64 = |aes|::encrypt_planes64(keys, packed);
+    |aes|::unpack_4blocks(@encrypted)
+}
+
+machine encrypt_4counter_blocks_x86_hw(
+    rk: @[u8; 240],
+    nonce: @[u8; 12],
+    c0: u32,
+    c1: u32,
+    c2: u32,
+    c3: u32
+) -> [u8; 64]
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    reaches none
+{
+    let b0: [u8; 16] = make_counter_block(nonce, c0);
+    let b1: [u8; 16] = make_counter_block(nonce, c1);
+    let b2: [u8; 16] = make_counter_block(nonce, c2);
+    let b3: [u8; 16] = make_counter_block(nonce, c3);
+    |aes_hw|::aes256_encrypt_4blocks_x86_hw(rk, @b0, @b1, @b2, @b3)
+}
+
+machine encrypt_4counter_blocks128(
+    keys: @|aes|::RoundKeys128_64,
+    nonce: @[u8; 12],
+    c0: u32,
+    c1: u32,
+    c2: u32,
+    c3: u32
+) -> [u8; 64]
+    reaches none
+{
+    let b0: [u8; 16] = make_counter_block(nonce, c0);
+    let b1: [u8; 16] = make_counter_block(nonce, c1);
+    let b2: [u8; 16] = make_counter_block(nonce, c2);
+    let b3: [u8; 16] = make_counter_block(nonce, c3);
+    let packed: |aes|::BitPlanes64 = |aes|::pack_4blocks(@b0, @b1, @b2, @b3);
+    let encrypted: |aes|::BitPlanes64 = |aes|::encrypt_planes128_64(keys, packed);
+    |aes|::unpack_4blocks(@encrypted)
+}
+
+machine encrypt_4counter_blocks128_x86_hw(
+    rk: @[u8; 176],
+    nonce: @[u8; 12],
+    c0: u32,
+    c1: u32,
+    c2: u32,
+    c3: u32
+) -> [u8; 64]
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    reaches none
+{
+    let b0: [u8; 16] = make_counter_block(nonce, c0);
+    let b1: [u8; 16] = make_counter_block(nonce, c1);
+    let b2: [u8; 16] = make_counter_block(nonce, c2);
+    let b3: [u8; 16] = make_counter_block(nonce, c3);
+    |aes_hw|::aes128_encrypt_4blocks_x86_hw(rk, @b0, @b1, @b2, @b3)
+}
+
+public machine gctr_stream(
+    rk: @[u8; 240],
+    nonce: @[u8; 12],
+    input: @[u8],
+    output: @mutable [u8]
+)
+    requires input.length in |aes|::GctrLength && output.length == input.length
+    reaches none
+{
+    transition input.length == 0u64 {
+        true -> {},
+        false -> gctr_dispatch(rk, nonce, input, output)
+    }
+
+    machine gctr_dispatch(
+        rk: @[u8; 240],
+        nonce: @[u8; 12],
+        input: @[u8],
+        output: @mutable [u8]
+    )
+        requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+        reaches none
+    {
+        let has_aesni: bool8 = |x86|::cpu_supports(|x86|::Feature::AesNi);
+        transition has_aesni {
+            true -> gctr_hw_loop(rk, nonce, 0u64, input, output),
+            false -> gctr_start(rk, nonce, input, output)
+        }
+    }
+
+    machine gctr_start(
+        rk: @[u8; 240],
+        nonce: @[u8; 12],
+        input: @[u8],
+        output: @mutable [u8]
+    )
+        requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+        reaches none
+    {
+        mutable keys: |aes|::RoundKeys64 = |aes|::pack_all_round_keys(rk);
+        gctr_quad_loop(@keys, nonce, 0u64, input, output);
+        |aes|::wipe_round_keys64(@mutable keys);
+    }
+}
+
+machine gctr_hw_loop(
+    rk: @[u8; 240],
+    nonce: @[u8; 12],
+    quad: u64,
+    input: @[u8],
+    output: @mutable [u8]
+)
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+    requires quad <= 1073741823u64 && quad * 64u64 < input.length
+    terminates by input.length - quad * 64u64
+    reaches none
+{
+    let offset: u64 = quad * 64u64;
+    let remaining: u64 = input.length - offset;
+    transition {
+        quad < 1073741823u64 && remaining > 64u64 -> gctr_hw_step(rk, nonce, quad, input, output),
+        _ -> gctr_hw_tail(rk, nonce, quad, input, output)
+    }
+
+    machine gctr_hw_step(
+        rk: @[u8; 240],
+        nonce: @[u8; 12],
+        quad: u64,
+        input: @[u8],
+        output: @mutable [u8]
+    )
+        requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+        requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+        requires quad <= 1073741822u64 && quad * 64u64 + 64u64 < input.length
+        terminates by input.length - quad * 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let counter: u64 = 2u64 + quad * 4u64;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks_x86_hw(
+            rk,
+            nonce,
+            counter as u32,
+            (counter + 1u64) as u32,
+            (counter + 2u64) as u32,
+            (counter + 3u64) as u32
+        );
+        xor_bytes64(@ks, input, output, offset, 64u64, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+        gctr_hw_loop(rk, nonce, quad + 1u64, input, output)
+    }
+
+    machine gctr_hw_tail(
+        rk: @[u8; 240],
+        nonce: @[u8; 12],
+        quad: u64,
+        input: @[u8],
+        output: @mutable [u8]
+    )
+        requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+        requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+        requires quad <= 1073741823u64 && quad * 64u64 < input.length && input.length - quad * 64u64 <= 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let remaining: u64 = input.length - offset;
+        let c0: u32 = (2u64 + quad * 4u64) as u32;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks_x86_hw(rk, nonce, c0, c0 +% 1u32, c0 +% 2u32, c0 +% 3u32);
+        xor_bytes64(@ks, input, output, offset, remaining, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+    }
+}
+
+machine gctr_quad_loop(
+    keys: @|aes|::RoundKeys64,
+    nonce: @[u8; 12],
+    quad: u64,
+    input: @[u8],
+    output: @mutable [u8]
+)
+    requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+    requires quad <= 1073741823u64 && quad * 64u64 < input.length
+    terminates by input.length - quad * 64u64
+    reaches none
+{
+    let offset: u64 = quad * 64u64;
+    let remaining: u64 = input.length - offset;
+    transition {
+        quad < 1073741823u64 && remaining > 64u64 -> gctr_quad_step(keys, nonce, quad, input, output),
+        _ -> gctr_tail_step(keys, nonce, quad, input, output)
+    }
+
+    machine gctr_quad_step(
+        keys: @|aes|::RoundKeys64,
+        nonce: @[u8; 12],
+        quad: u64,
+        input: @[u8],
+        output: @mutable [u8]
+    )
+        requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+        requires quad <= 1073741822u64 && quad * 64u64 + 64u64 < input.length
+        terminates by input.length - quad * 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let counter: u64 = 2u64 + quad * 4u64;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks(keys, nonce, counter as u32, (counter + 1u64) as u32, (counter + 2u64) as u32, (counter + 3u64) as u32);
+        xor_bytes64(@ks, input, output, offset, 64u64, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+        gctr_quad_loop(keys, nonce, quad + 1u64, input, output)
+    }
+
+    machine gctr_tail_step(
+        keys: @|aes|::RoundKeys64,
+        nonce: @[u8; 12],
+        quad: u64,
+        input: @[u8],
+        output: @mutable [u8]
+    )
+        requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+        requires quad <= 1073741823u64 && quad * 64u64 < input.length && input.length - quad * 64u64 <= 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let remaining: u64 = input.length - offset;
+        let c0: u32 = (2u64 + quad * 4u64) as u32;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks(keys, nonce, c0, c0 +% 1u32, c0 +% 2u32, c0 +% 3u32);
+        xor_bytes64(@ks, input, output, offset, remaining, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+    }
+}
+
+public machine gctr_stream_in_place(
+    rk: @[u8; 240],
+    nonce: @[u8; 12],
+    buffer: @mutable [u8]
+)
+    requires buffer.length in |aes|::GctrLength
+    reaches none
+{
+    transition buffer.length == 0u64 {
+        true -> {},
+        false -> gctr_dispatch_in_place(rk, nonce, buffer)
+    }
+
+    machine gctr_dispatch_in_place(
+        rk: @[u8; 240],
+        nonce: @[u8; 12],
+        buffer: @mutable [u8]
+    )
+        requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+        reaches none
+    {
+        let has_aesni: bool8 = |x86|::cpu_supports(|x86|::Feature::AesNi);
+        transition has_aesni {
+            true -> gctr_hw_loop_in_place(rk, nonce, 0u64, buffer),
+            false -> gctr_start_in_place(rk, nonce, buffer)
+        }
+    }
+
+    machine gctr_start_in_place(
+        rk: @[u8; 240],
+        nonce: @[u8; 12],
+        buffer: @mutable [u8]
+    )
+        requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+        reaches none
+    {
+        mutable keys: |aes|::RoundKeys64 = |aes|::pack_all_round_keys(rk);
+        gctr_quad_loop_in_place(@keys, nonce, 0u64, buffer);
+        |aes|::wipe_round_keys64(@mutable keys);
+    }
+}
+
+machine gctr_hw_loop_in_place(
+    rk: @[u8; 240],
+    nonce: @[u8; 12],
+    quad: u64,
+    buffer: @mutable [u8]
+)
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+    requires quad <= 1073741823u64 && quad * 64u64 < buffer.length
+    terminates by buffer.length - quad * 64u64
+    reaches none
+{
+    let offset: u64 = quad * 64u64;
+    let remaining: u64 = buffer.length - offset;
+    transition {
+        quad < 1073741823u64 && remaining > 64u64 -> gctr_hw_step_ip(rk, nonce, quad, buffer),
+        _ -> gctr_hw_tail_ip(rk, nonce, quad, buffer)
+    }
+
+    machine gctr_hw_step_ip(
+        rk: @[u8; 240],
+        nonce: @[u8; 12],
+        quad: u64,
+        buffer: @mutable [u8]
+    )
+        requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+        requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+        requires quad <= 1073741822u64 && quad * 64u64 + 64u64 < buffer.length
+        terminates by buffer.length - quad * 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let counter: u64 = 2u64 + quad * 4u64;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks_x86_hw(
+            rk,
+            nonce,
+            counter as u32,
+            (counter + 1u64) as u32,
+            (counter + 2u64) as u32,
+            (counter + 3u64) as u32
+        );
+        xor_bytes64_in_place(@ks, buffer, offset, 64u64, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+        gctr_hw_loop_in_place(rk, nonce, quad + 1u64, buffer)
+    }
+
+    machine gctr_hw_tail_ip(
+        rk: @[u8; 240],
+        nonce: @[u8; 12],
+        quad: u64,
+        buffer: @mutable [u8]
+    )
+        requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+        requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+        requires quad <= 1073741823u64 && quad * 64u64 < buffer.length && buffer.length - quad * 64u64 <= 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let remaining: u64 = buffer.length - offset;
+        let c0: u32 = (2u64 + quad * 4u64) as u32;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks_x86_hw(rk, nonce, c0, c0 +% 1u32, c0 +% 2u32, c0 +% 3u32);
+        xor_bytes64_in_place(@ks, buffer, offset, remaining, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+    }
+}
+
+machine gctr_quad_loop_in_place(
+    keys: @|aes|::RoundKeys64,
+    nonce: @[u8; 12],
+    quad: u64,
+    buffer: @mutable [u8]
+)
+    requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+    requires quad <= 1073741823u64 && quad * 64u64 < buffer.length
+    terminates by buffer.length - quad * 64u64
+    reaches none
+{
+    let offset: u64 = quad * 64u64;
+    let remaining: u64 = buffer.length - offset;
+    transition {
+        quad < 1073741823u64 && remaining > 64u64 -> gctr_quad_step_in_place(keys, nonce, quad, buffer),
+        _ -> gctr_tail_step_in_place(keys, nonce, quad, buffer)
+    }
+
+    machine gctr_quad_step_in_place(
+        keys: @|aes|::RoundKeys64,
+        nonce: @[u8; 12],
+        quad: u64,
+        buffer: @mutable [u8]
+    )
+        requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+        requires quad <= 1073741822u64 && quad * 64u64 + 64u64 < buffer.length
+        terminates by buffer.length - quad * 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let counter: u64 = 2u64 + quad * 4u64;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks(keys, nonce, counter as u32, (counter + 1u64) as u32, (counter + 2u64) as u32, (counter + 3u64) as u32);
+        xor_bytes64_in_place(@ks, buffer, offset, 64u64, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+        gctr_quad_loop_in_place(keys, nonce, quad + 1u64, buffer)
+    }
+
+    machine gctr_tail_step_in_place(
+        keys: @|aes|::RoundKeys64,
+        nonce: @[u8; 12],
+        quad: u64,
+        buffer: @mutable [u8]
+    )
+        requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+        requires quad <= 1073741823u64 && quad * 64u64 < buffer.length && buffer.length - quad * 64u64 <= 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let remaining: u64 = buffer.length - offset;
+        let c0: u32 = (2u64 + quad * 4u64) as u32;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks(keys, nonce, c0, c0 +% 1u32, c0 +% 2u32, c0 +% 3u32);
+        xor_bytes64_in_place(@ks, buffer, offset, remaining, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+    }
+}
+
+public machine gctr128_stream(
+    rk: @[u8; 176],
+    nonce: @[u8; 12],
+    input: @[u8],
+    output: @mutable [u8]
+)
+    requires input.length in |aes|::GctrLength && output.length == input.length
+    reaches none
+{
+    transition input.length == 0u64 {
+        true -> {},
+        false -> gctr128_dispatch(rk, nonce, input, output)
+    }
+
+    machine gctr128_dispatch(
+        rk: @[u8; 176],
+        nonce: @[u8; 12],
+        input: @[u8],
+        output: @mutable [u8]
+    )
+        requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+        reaches none
+    {
+        let has_aesni: bool8 = |x86|::cpu_supports(|x86|::Feature::AesNi);
+        transition has_aesni {
+            true -> gctr128_hw_loop(rk, nonce, 0u64, input, output),
+            false -> gctr128_start(rk, nonce, input, output)
+        }
+    }
+
+    machine gctr128_start(
+        rk: @[u8; 176],
+        nonce: @[u8; 12],
+        input: @[u8],
+        output: @mutable [u8]
+    )
+        requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+        reaches none
+    {
+        mutable keys: |aes|::RoundKeys128_64 = |aes|::pack_all_round_keys128(rk);
+        gctr128_quad_loop(@keys, nonce, 0u64, input, output);
+        |aes|::wipe_round_keys128_64(@mutable keys);
+    }
+}
+
+machine gctr128_hw_loop(
+    rk: @[u8; 176],
+    nonce: @[u8; 12],
+    quad: u64,
+    input: @[u8],
+    output: @mutable [u8]
+)
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+    requires quad <= 1073741823u64 && quad * 64u64 < input.length
+    terminates by input.length - quad * 64u64
+    reaches none
+{
+    let offset: u64 = quad * 64u64;
+    let remaining: u64 = input.length - offset;
+    transition {
+        quad < 1073741823u64 && remaining > 64u64 -> gctr128_hw_step(rk, nonce, quad, input, output),
+        _ -> gctr128_hw_tail(rk, nonce, quad, input, output)
+    }
+
+    machine gctr128_hw_step(
+        rk: @[u8; 176],
+        nonce: @[u8; 12],
+        quad: u64,
+        input: @[u8],
+        output: @mutable [u8]
+    )
+        requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+        requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+        requires quad <= 1073741822u64 && quad * 64u64 + 64u64 < input.length
+        terminates by input.length - quad * 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let counter: u64 = 2u64 + quad * 4u64;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks128_x86_hw(
+            rk,
+            nonce,
+            counter as u32,
+            (counter + 1u64) as u32,
+            (counter + 2u64) as u32,
+            (counter + 3u64) as u32
+        );
+        xor_bytes64(@ks, input, output, offset, 64u64, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+        gctr128_hw_loop(rk, nonce, quad + 1u64, input, output)
+    }
+
+    machine gctr128_hw_tail(
+        rk: @[u8; 176],
+        nonce: @[u8; 12],
+        quad: u64,
+        input: @[u8],
+        output: @mutable [u8]
+    )
+        requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+        requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+        requires quad <= 1073741823u64 && quad * 64u64 < input.length && input.length - quad * 64u64 <= 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let remaining: u64 = input.length - offset;
+        let c0: u32 = (2u64 + quad * 4u64) as u32;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks128_x86_hw(rk, nonce, c0, c0 +% 1u32, c0 +% 2u32, c0 +% 3u32);
+        xor_bytes64(@ks, input, output, offset, remaining, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+    }
+}
+
+machine gctr128_quad_loop(
+    keys: @|aes|::RoundKeys128_64,
+    nonce: @[u8; 12],
+    quad: u64,
+    input: @[u8],
+    output: @mutable [u8]
+)
+    requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+    requires quad <= 1073741823u64 && quad * 64u64 < input.length
+    terminates by input.length - quad * 64u64
+    reaches none
+{
+    let offset: u64 = quad * 64u64;
+    let remaining: u64 = input.length - offset;
+    transition {
+        quad < 1073741823u64 && remaining > 64u64 -> gctr128_quad_step(keys, nonce, quad, input, output),
+        _ -> gctr128_tail_step(keys, nonce, quad, input, output)
+    }
+
+    machine gctr128_quad_step(
+        keys: @|aes|::RoundKeys128_64,
+        nonce: @[u8; 12],
+        quad: u64,
+        input: @[u8],
+        output: @mutable [u8]
+    )
+        requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+        requires quad <= 1073741822u64 && quad * 64u64 + 64u64 < input.length
+        terminates by input.length - quad * 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let counter: u64 = 2u64 + quad * 4u64;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks128(
+            keys,
+            nonce,
+            counter as u32,
+            (counter + 1u64) as u32,
+            (counter + 2u64) as u32,
+            (counter + 3u64) as u32
+        );
+        xor_bytes64(@ks, input, output, offset, 64u64, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+        gctr128_quad_loop(keys, nonce, quad + 1u64, input, output)
+    }
+
+    machine gctr128_tail_step(
+        keys: @|aes|::RoundKeys128_64,
+        nonce: @[u8; 12],
+        quad: u64,
+        input: @[u8],
+        output: @mutable [u8]
+    )
+        requires input.length in |aes|::GctrLength && input.length > 0u64 && output.length == input.length
+        requires quad <= 1073741823u64 && quad * 64u64 < input.length && input.length - quad * 64u64 <= 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let remaining: u64 = input.length - offset;
+        let c0: u32 = (2u64 + quad * 4u64) as u32;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks128(keys, nonce, c0, c0 +% 1u32, c0 +% 2u32, c0 +% 3u32);
+        xor_bytes64(@ks, input, output, offset, remaining, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+    }
+}
+
+public machine gctr128_stream_in_place(
+    rk: @[u8; 176],
+    nonce: @[u8; 12],
+    buffer: @mutable [u8]
+)
+    requires buffer.length in |aes|::GctrLength
+    reaches none
+{
+    transition buffer.length == 0u64 {
+        true -> {},
+        false -> gctr128_dispatch_in_place(rk, nonce, buffer)
+    }
+
+    machine gctr128_dispatch_in_place(
+        rk: @[u8; 176],
+        nonce: @[u8; 12],
+        buffer: @mutable [u8]
+    )
+        requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+        reaches none
+    {
+        let has_aesni: bool8 = |x86|::cpu_supports(|x86|::Feature::AesNi);
+        transition has_aesni {
+            true -> gctr128_hw_loop_in_place(rk, nonce, 0u64, buffer),
+            false -> gctr128_start_in_place(rk, nonce, buffer)
+        }
+    }
+
+    machine gctr128_start_in_place(
+        rk: @[u8; 176],
+        nonce: @[u8; 12],
+        buffer: @mutable [u8]
+    )
+        requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+        reaches none
+    {
+        mutable keys: |aes|::RoundKeys128_64 = |aes|::pack_all_round_keys128(rk);
+        gctr128_quad_loop_in_place(@keys, nonce, 0u64, buffer);
+        |aes|::wipe_round_keys128_64(@mutable keys);
+    }
+}
+
+machine gctr128_hw_loop_in_place(
+    rk: @[u8; 176],
+    nonce: @[u8; 12],
+    quad: u64,
+    buffer: @mutable [u8]
+)
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+    requires quad <= 1073741823u64 && quad * 64u64 < buffer.length
+    terminates by buffer.length - quad * 64u64
+    reaches none
+{
+    let offset: u64 = quad * 64u64;
+    let remaining: u64 = buffer.length - offset;
+    transition {
+        quad < 1073741823u64 && remaining > 64u64 -> gctr128_hw_step_ip(rk, nonce, quad, buffer),
+        _ -> gctr128_hw_tail_ip(rk, nonce, quad, buffer)
+    }
+
+    machine gctr128_hw_step_ip(
+        rk: @[u8; 176],
+        nonce: @[u8; 12],
+        quad: u64,
+        buffer: @mutable [u8]
+    )
+        requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+        requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+        requires quad <= 1073741822u64 && quad * 64u64 + 64u64 < buffer.length
+        terminates by buffer.length - quad * 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let counter: u64 = 2u64 + quad * 4u64;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks128_x86_hw(
+            rk,
+            nonce,
+            counter as u32,
+            (counter + 1u64) as u32,
+            (counter + 2u64) as u32,
+            (counter + 3u64) as u32
+        );
+        xor_bytes64_in_place(@ks, buffer, offset, 64u64, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+        gctr128_hw_loop_in_place(rk, nonce, quad + 1u64, buffer)
+    }
+
+    machine gctr128_hw_tail_ip(
+        rk: @[u8; 176],
+        nonce: @[u8; 12],
+        quad: u64,
+        buffer: @mutable [u8]
+    )
+        requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+        requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+        requires quad <= 1073741823u64 && quad * 64u64 < buffer.length && buffer.length - quad * 64u64 <= 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let remaining: u64 = buffer.length - offset;
+        let c0: u32 = (2u64 + quad * 4u64) as u32;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks128_x86_hw(rk, nonce, c0, c0 +% 1u32, c0 +% 2u32, c0 +% 3u32);
+        xor_bytes64_in_place(@ks, buffer, offset, remaining, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+    }
+}
+
+machine gctr128_quad_loop_in_place(
+    keys: @|aes|::RoundKeys128_64,
+    nonce: @[u8; 12],
+    quad: u64,
+    buffer: @mutable [u8]
+)
+    requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+    requires quad <= 1073741823u64 && quad * 64u64 < buffer.length
+    terminates by buffer.length - quad * 64u64
+    reaches none
+{
+    let offset: u64 = quad * 64u64;
+    let remaining: u64 = buffer.length - offset;
+    transition {
+        quad < 1073741823u64 && remaining > 64u64 -> gctr128_quad_step_ip(keys, nonce, quad, buffer),
+        _ -> gctr128_tail_step_ip(keys, nonce, quad, buffer)
+    }
+
+    machine gctr128_quad_step_ip(
+        keys: @|aes|::RoundKeys128_64,
+        nonce: @[u8; 12],
+        quad: u64,
+        buffer: @mutable [u8]
+    )
+        requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+        requires quad <= 1073741822u64 && quad * 64u64 + 64u64 < buffer.length
+        terminates by buffer.length - quad * 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let counter: u64 = 2u64 + quad * 4u64;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks128(
+            keys,
+            nonce,
+            counter as u32,
+            (counter + 1u64) as u32,
+            (counter + 2u64) as u32,
+            (counter + 3u64) as u32
+        );
+        xor_bytes64_in_place(@ks, buffer, offset, 64u64, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+        gctr128_quad_loop_in_place(keys, nonce, quad + 1u64, buffer)
+    }
+
+    machine gctr128_tail_step_ip(
+        keys: @|aes|::RoundKeys128_64,
+        nonce: @[u8; 12],
+        quad: u64,
+        buffer: @mutable [u8]
+    )
+        requires buffer.length in |aes|::GctrLength && buffer.length > 0u64
+        requires quad <= 1073741823u64 && quad * 64u64 < buffer.length && buffer.length - quad * 64u64 <= 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let remaining: u64 = buffer.length - offset;
+        let c0: u32 = (2u64 + quad * 4u64) as u32;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks128(keys, nonce, c0, c0 +% 1u32, c0 +% 2u32, c0 +% 3u32);
+        xor_bytes64_in_place(@ks, buffer, offset, remaining, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+    }
+}

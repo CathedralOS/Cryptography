@@ -14,6 +14,7 @@
 //   curve equation y^2 == x^3 - 3x + b (mod p), and point-at-infinity rejection.
 
 use p384/field.omg as fe;
+use p384/field_secret.omg as fes;
 use {omega}/language/core/proof/foundation.omg as proof;
 use {omega}/language/core/secret.omg;
 
@@ -59,11 +60,15 @@ data WindowTable [copy] {
     p15: ProjectivePoint;
 }
 
-public let canonical_point(p: ProjectivePoint): |proof|::Strict<0> = |fe|::canonical_mod_p(p.x) && |fe|::canonical_mod_p(p.y) && |fe|::canonical_mod_p(p.z);
+public machine canonical_point(
+    p: ProjectivePoint
+) -> |proof|::Strict<0> = |fe|::canonical_mod_p(p.x) && |fe|::canonical_mod_p(p.y) && |fe|::canonical_mod_p(p.z);
 
-let valid_window(t: WindowTable): |proof|::Strict<0> = canonical_point(t.p0) && canonical_point(t.p1) && canonical_point(t.p2) && canonical_point(t.p3)
-    && canonical_point(t.p4) && canonical_point(t.p5) && canonical_point(t.p6) && canonical_point(t.p7) && canonical_point(t.p8) && canonical_point(t.p9)
-    && canonical_point(t.p10) && canonical_point(t.p11) && canonical_point(t.p12) && canonical_point(t.p13) && canonical_point(t.p14) && canonical_point(t.p15);
+machine valid_window(
+    t: WindowTable
+) -> |proof|::Strict<0> = canonical_point(t.p0) && canonical_point(t.p1) && canonical_point(t.p2) && canonical_point(t.p3) && canonical_point(t.p4)
+    && canonical_point(t.p5) && canonical_point(t.p6) && canonical_point(t.p7) && canonical_point(t.p8) && canonical_point(t.p9) && canonical_point(t.p10)
+    && canonical_point(t.p11) && canonical_point(t.p12) && canonical_point(t.p13) && canonical_point(t.p14) && canonical_point(t.p15);
 
 // Point at infinity: (0 : 1 : 0) in Montgomery coordinates.
 public machine identity(
@@ -753,9 +758,9 @@ public machine identity_secret(
     reaches none
 {
     SecretProjectivePoint {
-        x: |fe|::classify_fe(|fe|::zero()),
-        y: |fe|::classify_fe(|fe|::one()),
-        z: |fe|::classify_fe(|fe|::zero())
+        x: |fes|::classify_fe(|fe|::zero()),
+        y: |fes|::classify_fe(|fe|::one()),
+        z: |fes|::classify_fe(|fe|::zero())
     }
 }
 
@@ -767,9 +772,9 @@ machine point_select_public_secret(
     reaches none
 {
     SecretProjectivePoint {
-        x: |fe|::ct_select_public_secret(flag, @when_true.x, @when_false.x),
-        y: |fe|::ct_select_public_secret(flag, @when_true.y, @when_false.y),
-        z: |fe|::ct_select_public_secret(flag, @when_true.z, @when_false.z)
+        x: |fes|::ct_select_public_secret(flag, @when_true.x, @when_false.x),
+        y: |fes|::ct_select_public_secret(flag, @when_true.y, @when_false.y),
+        z: |fes|::ct_select_public_secret(flag, @when_true.z, @when_false.z)
     }
 }
 
@@ -779,50 +784,50 @@ public machine point_add_secret(
 ) -> SecretProjectivePoint
     reaches none
 {
-    let b: |fe|::SecretFieldElement = |fe|::classify_fe(|fe|::const_b());
-    let t0_a: |fe|::SecretFieldElement = |fe|::mul_secret(p.x, q.x);
-    let t1_a: |fe|::SecretFieldElement = |fe|::mul_secret(p.y, q.y);
-    let t2_a: |fe|::SecretFieldElement = |fe|::mul_secret(p.z, q.z);
-    let t3_a: |fe|::SecretFieldElement = |fe|::add_secret(p.x, p.y);
-    let t4_a: |fe|::SecretFieldElement = |fe|::add_secret(q.x, q.y);
-    let t3_b: |fe|::SecretFieldElement = |fe|::mul_secret(t3_a, t4_a);
-    let t4_b: |fe|::SecretFieldElement = |fe|::add_secret(t0_a, t1_a);
-    let t3_c: |fe|::SecretFieldElement = |fe|::sub_secret(t3_b, t4_b);
-    let t4_c: |fe|::SecretFieldElement = |fe|::add_secret(p.y, p.z);
-    let x3_a: |fe|::SecretFieldElement = |fe|::add_secret(q.y, q.z);
-    let t4_d: |fe|::SecretFieldElement = |fe|::mul_secret(t4_c, x3_a);
-    let x3_b: |fe|::SecretFieldElement = |fe|::add_secret(t1_a, t2_a);
-    let t4_e: |fe|::SecretFieldElement = |fe|::sub_secret(t4_d, x3_b);
-    let x3_c: |fe|::SecretFieldElement = |fe|::add_secret(p.x, p.z);
-    let y3_a: |fe|::SecretFieldElement = |fe|::add_secret(q.x, q.z);
-    let x3_d: |fe|::SecretFieldElement = |fe|::mul_secret(x3_c, y3_a);
-    let y3_b: |fe|::SecretFieldElement = |fe|::add_secret(t0_a, t2_a);
-    let y3_c: |fe|::SecretFieldElement = |fe|::sub_secret(x3_d, y3_b);
-    let z3_a: |fe|::SecretFieldElement = |fe|::mul_secret(b, t2_a);
-    let x3_e: |fe|::SecretFieldElement = |fe|::sub_secret(y3_c, z3_a);
-    let z3_b: |fe|::SecretFieldElement = |fe|::double_secret(x3_e);
-    let x3_f: |fe|::SecretFieldElement = |fe|::add_secret(x3_e, z3_b);
-    let z3_c: |fe|::SecretFieldElement = |fe|::sub_secret(t1_a, x3_f);
-    let x3_g: |fe|::SecretFieldElement = |fe|::add_secret(t1_a, x3_f);
-    let y3_d: |fe|::SecretFieldElement = |fe|::mul_secret(b, y3_c);
-    let t1_b: |fe|::SecretFieldElement = |fe|::double_secret(t2_a);
-    let t2_b: |fe|::SecretFieldElement = |fe|::add_secret(t1_b, t2_a);
-    let y3_e: |fe|::SecretFieldElement = |fe|::sub_secret(y3_d, t2_b);
-    let y3_f: |fe|::SecretFieldElement = |fe|::sub_secret(y3_e, t0_a);
-    let t1_c: |fe|::SecretFieldElement = |fe|::double_secret(y3_f);
-    let y3_g: |fe|::SecretFieldElement = |fe|::add_secret(t1_c, y3_f);
-    let t1_d: |fe|::SecretFieldElement = |fe|::double_secret(t0_a);
-    let t0_b: |fe|::SecretFieldElement = |fe|::add_secret(t1_d, t0_a);
-    let t0_c: |fe|::SecretFieldElement = |fe|::sub_secret(t0_b, t2_b);
-    let t1_e: |fe|::SecretFieldElement = |fe|::mul_secret(t4_e, y3_g);
-    let t2_c: |fe|::SecretFieldElement = |fe|::mul_secret(t0_c, y3_g);
-    let y3_h: |fe|::SecretFieldElement = |fe|::mul_secret(x3_g, z3_c);
-    let y3_out: |fe|::SecretFieldElement = |fe|::add_secret(y3_h, t2_c);
-    let x3_h: |fe|::SecretFieldElement = |fe|::mul_secret(t3_c, x3_g);
-    let x3_out: |fe|::SecretFieldElement = |fe|::sub_secret(x3_h, t1_e);
-    let z3_d: |fe|::SecretFieldElement = |fe|::mul_secret(t4_e, z3_c);
-    let t1_f: |fe|::SecretFieldElement = |fe|::mul_secret(t3_c, t0_c);
-    let z3_out: |fe|::SecretFieldElement = |fe|::add_secret(z3_d, t1_f);
+    let b: |fe|::SecretFieldElement = |fes|::classify_fe(|fe|::const_b());
+    let t0_a: |fe|::SecretFieldElement = |fes|::mul_secret(p.x, q.x);
+    let t1_a: |fe|::SecretFieldElement = |fes|::mul_secret(p.y, q.y);
+    let t2_a: |fe|::SecretFieldElement = |fes|::mul_secret(p.z, q.z);
+    let t3_a: |fe|::SecretFieldElement = |fes|::add_secret(p.x, p.y);
+    let t4_a: |fe|::SecretFieldElement = |fes|::add_secret(q.x, q.y);
+    let t3_b: |fe|::SecretFieldElement = |fes|::mul_secret(t3_a, t4_a);
+    let t4_b: |fe|::SecretFieldElement = |fes|::add_secret(t0_a, t1_a);
+    let t3_c: |fe|::SecretFieldElement = |fes|::sub_secret(t3_b, t4_b);
+    let t4_c: |fe|::SecretFieldElement = |fes|::add_secret(p.y, p.z);
+    let x3_a: |fe|::SecretFieldElement = |fes|::add_secret(q.y, q.z);
+    let t4_d: |fe|::SecretFieldElement = |fes|::mul_secret(t4_c, x3_a);
+    let x3_b: |fe|::SecretFieldElement = |fes|::add_secret(t1_a, t2_a);
+    let t4_e: |fe|::SecretFieldElement = |fes|::sub_secret(t4_d, x3_b);
+    let x3_c: |fe|::SecretFieldElement = |fes|::add_secret(p.x, p.z);
+    let y3_a: |fe|::SecretFieldElement = |fes|::add_secret(q.x, q.z);
+    let x3_d: |fe|::SecretFieldElement = |fes|::mul_secret(x3_c, y3_a);
+    let y3_b: |fe|::SecretFieldElement = |fes|::add_secret(t0_a, t2_a);
+    let y3_c: |fe|::SecretFieldElement = |fes|::sub_secret(x3_d, y3_b);
+    let z3_a: |fe|::SecretFieldElement = |fes|::mul_secret(b, t2_a);
+    let x3_e: |fe|::SecretFieldElement = |fes|::sub_secret(y3_c, z3_a);
+    let z3_b: |fe|::SecretFieldElement = |fes|::double_secret(x3_e);
+    let x3_f: |fe|::SecretFieldElement = |fes|::add_secret(x3_e, z3_b);
+    let z3_c: |fe|::SecretFieldElement = |fes|::sub_secret(t1_a, x3_f);
+    let x3_g: |fe|::SecretFieldElement = |fes|::add_secret(t1_a, x3_f);
+    let y3_d: |fe|::SecretFieldElement = |fes|::mul_secret(b, y3_c);
+    let t1_b: |fe|::SecretFieldElement = |fes|::double_secret(t2_a);
+    let t2_b: |fe|::SecretFieldElement = |fes|::add_secret(t1_b, t2_a);
+    let y3_e: |fe|::SecretFieldElement = |fes|::sub_secret(y3_d, t2_b);
+    let y3_f: |fe|::SecretFieldElement = |fes|::sub_secret(y3_e, t0_a);
+    let t1_c: |fe|::SecretFieldElement = |fes|::double_secret(y3_f);
+    let y3_g: |fe|::SecretFieldElement = |fes|::add_secret(t1_c, y3_f);
+    let t1_d: |fe|::SecretFieldElement = |fes|::double_secret(t0_a);
+    let t0_b: |fe|::SecretFieldElement = |fes|::add_secret(t1_d, t0_a);
+    let t0_c: |fe|::SecretFieldElement = |fes|::sub_secret(t0_b, t2_b);
+    let t1_e: |fe|::SecretFieldElement = |fes|::mul_secret(t4_e, y3_g);
+    let t2_c: |fe|::SecretFieldElement = |fes|::mul_secret(t0_c, y3_g);
+    let y3_h: |fe|::SecretFieldElement = |fes|::mul_secret(x3_g, z3_c);
+    let y3_out: |fe|::SecretFieldElement = |fes|::add_secret(y3_h, t2_c);
+    let x3_h: |fe|::SecretFieldElement = |fes|::mul_secret(t3_c, x3_g);
+    let x3_out: |fe|::SecretFieldElement = |fes|::sub_secret(x3_h, t1_e);
+    let z3_d: |fe|::SecretFieldElement = |fes|::mul_secret(t4_e, z3_c);
+    let t1_f: |fe|::SecretFieldElement = |fes|::mul_secret(t3_c, t0_c);
+    let z3_out: |fe|::SecretFieldElement = |fes|::add_secret(z3_d, t1_f);
     SecretProjectivePoint { x: x3_out, y: y3_out, z: z3_out }
 }
 
@@ -831,41 +836,41 @@ public machine point_double_secret(
 ) -> SecretProjectivePoint
     reaches none
 {
-    let b: |fe|::SecretFieldElement = |fe|::classify_fe(|fe|::const_b());
-    let t0: |fe|::SecretFieldElement = |fe|::sq_secret(p.x);
-    let t1: |fe|::SecretFieldElement = |fe|::sq_secret(p.y);
-    let t2: |fe|::SecretFieldElement = |fe|::sq_secret(p.z);
-    let t3_a: |fe|::SecretFieldElement = |fe|::mul_secret(p.x, p.y);
-    let t3: |fe|::SecretFieldElement = |fe|::double_secret(t3_a);
-    let z3_a: |fe|::SecretFieldElement = |fe|::mul_secret(p.x, p.z);
-    let z3_b: |fe|::SecretFieldElement = |fe|::double_secret(z3_a);
-    let y3_a: |fe|::SecretFieldElement = |fe|::mul_secret(b, t2);
-    let y3_b: |fe|::SecretFieldElement = |fe|::sub_secret(y3_a, z3_b);
-    let x3_a: |fe|::SecretFieldElement = |fe|::double_secret(y3_b);
-    let y3_c: |fe|::SecretFieldElement = |fe|::add_secret(x3_a, y3_b);
-    let x3_b: |fe|::SecretFieldElement = |fe|::sub_secret(t1, y3_c);
-    let y3_d: |fe|::SecretFieldElement = |fe|::add_secret(t1, y3_c);
-    let y3_e: |fe|::SecretFieldElement = |fe|::mul_secret(x3_b, y3_d);
-    let x3_c: |fe|::SecretFieldElement = |fe|::mul_secret(x3_b, t3);
-    let t3_b: |fe|::SecretFieldElement = |fe|::double_secret(t2);
-    let t2_b: |fe|::SecretFieldElement = |fe|::add_secret(t2, t3_b);
-    let z3_c: |fe|::SecretFieldElement = |fe|::mul_secret(b, z3_b);
-    let z3_d: |fe|::SecretFieldElement = |fe|::sub_secret(z3_c, t2_b);
-    let z3_e: |fe|::SecretFieldElement = |fe|::sub_secret(z3_d, t0);
-    let t3_c: |fe|::SecretFieldElement = |fe|::double_secret(z3_e);
-    let z3_f: |fe|::SecretFieldElement = |fe|::add_secret(z3_e, t3_c);
-    let t3_d: |fe|::SecretFieldElement = |fe|::double_secret(t0);
-    let t0_b: |fe|::SecretFieldElement = |fe|::add_secret(t3_d, t0);
-    let t0_c: |fe|::SecretFieldElement = |fe|::sub_secret(t0_b, t2_b);
-    let t0_d: |fe|::SecretFieldElement = |fe|::mul_secret(t0_c, z3_f);
-    let y3_out: |fe|::SecretFieldElement = |fe|::add_secret(y3_e, t0_d);
-    let t0_e: |fe|::SecretFieldElement = |fe|::mul_secret(p.y, p.z);
-    let t0_f: |fe|::SecretFieldElement = |fe|::double_secret(t0_e);
-    let z3_g: |fe|::SecretFieldElement = |fe|::mul_secret(t0_f, z3_f);
-    let x3_out: |fe|::SecretFieldElement = |fe|::sub_secret(x3_c, z3_g);
-    let z3_h: |fe|::SecretFieldElement = |fe|::mul_secret(t0_f, t1);
-    let z3_i: |fe|::SecretFieldElement = |fe|::double_secret(z3_h);
-    let z3_out: |fe|::SecretFieldElement = |fe|::double_secret(z3_i);
+    let b: |fe|::SecretFieldElement = |fes|::classify_fe(|fe|::const_b());
+    let t0: |fe|::SecretFieldElement = |fes|::sq_secret(p.x);
+    let t1: |fe|::SecretFieldElement = |fes|::sq_secret(p.y);
+    let t2: |fe|::SecretFieldElement = |fes|::sq_secret(p.z);
+    let t3_a: |fe|::SecretFieldElement = |fes|::mul_secret(p.x, p.y);
+    let t3: |fe|::SecretFieldElement = |fes|::double_secret(t3_a);
+    let z3_a: |fe|::SecretFieldElement = |fes|::mul_secret(p.x, p.z);
+    let z3_b: |fe|::SecretFieldElement = |fes|::double_secret(z3_a);
+    let y3_a: |fe|::SecretFieldElement = |fes|::mul_secret(b, t2);
+    let y3_b: |fe|::SecretFieldElement = |fes|::sub_secret(y3_a, z3_b);
+    let x3_a: |fe|::SecretFieldElement = |fes|::double_secret(y3_b);
+    let y3_c: |fe|::SecretFieldElement = |fes|::add_secret(x3_a, y3_b);
+    let x3_b: |fe|::SecretFieldElement = |fes|::sub_secret(t1, y3_c);
+    let y3_d: |fe|::SecretFieldElement = |fes|::add_secret(t1, y3_c);
+    let y3_e: |fe|::SecretFieldElement = |fes|::mul_secret(x3_b, y3_d);
+    let x3_c: |fe|::SecretFieldElement = |fes|::mul_secret(x3_b, t3);
+    let t3_b: |fe|::SecretFieldElement = |fes|::double_secret(t2);
+    let t2_b: |fe|::SecretFieldElement = |fes|::add_secret(t2, t3_b);
+    let z3_c: |fe|::SecretFieldElement = |fes|::mul_secret(b, z3_b);
+    let z3_d: |fe|::SecretFieldElement = |fes|::sub_secret(z3_c, t2_b);
+    let z3_e: |fe|::SecretFieldElement = |fes|::sub_secret(z3_d, t0);
+    let t3_c: |fe|::SecretFieldElement = |fes|::double_secret(z3_e);
+    let z3_f: |fe|::SecretFieldElement = |fes|::add_secret(z3_e, t3_c);
+    let t3_d: |fe|::SecretFieldElement = |fes|::double_secret(t0);
+    let t0_b: |fe|::SecretFieldElement = |fes|::add_secret(t3_d, t0);
+    let t0_c: |fe|::SecretFieldElement = |fes|::sub_secret(t0_b, t2_b);
+    let t0_d: |fe|::SecretFieldElement = |fes|::mul_secret(t0_c, z3_f);
+    let y3_out: |fe|::SecretFieldElement = |fes|::add_secret(y3_e, t0_d);
+    let t0_e: |fe|::SecretFieldElement = |fes|::mul_secret(p.y, p.z);
+    let t0_f: |fe|::SecretFieldElement = |fes|::double_secret(t0_e);
+    let z3_g: |fe|::SecretFieldElement = |fes|::mul_secret(t0_f, z3_f);
+    let x3_out: |fe|::SecretFieldElement = |fes|::sub_secret(x3_c, z3_g);
+    let z3_h: |fe|::SecretFieldElement = |fes|::mul_secret(t0_f, t1);
+    let z3_i: |fe|::SecretFieldElement = |fes|::double_secret(z3_h);
+    let z3_out: |fe|::SecretFieldElement = |fes|::double_secret(z3_i);
     SecretProjectivePoint { x: x3_out, y: y3_out, z: z3_out }
 }
 
@@ -966,11 +971,11 @@ public machine encode_x_secret(
 ) -> |secret|::Secret<bool8>
     reaches none
 {
-    let is_inf: |secret|::Secret<bool8> = |fe|::ct_is_zero_secret(p.z);
+    let is_inf: |secret|::Secret<bool8> = |fes|::ct_is_zero_secret(p.z);
     let valid: |secret|::Secret<bool8> = (is_inf == (false as |secret|::Secret<bool8>)) as |secret|::Secret<bool8>;
-    let zinv: |fe|::SecretFieldElement = |fe|::inv_secret(p.z);
-    let ax: |fe|::SecretFieldElement = |fe|::mul_secret(p.x, zinv);
-    let raw: [|secret|::Secret<u8>; 48] = |fe|::to_bytes_be_secret(ax);
+    let zinv: |fe|::SecretFieldElement = |fes|::inv_secret(p.z);
+    let ax: |fe|::SecretFieldElement = |fes|::mul_secret(p.x, zinv);
+    let raw: [|secret|::Secret<u8>; 48] = |fes|::to_bytes_be_secret(ax);
     mask48_secret(valid, @raw, out, 0);
     valid
 
