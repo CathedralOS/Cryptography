@@ -1464,3 +1464,54 @@ public machine invert_secret(
     let base: SecretPowBase = pow_250_minus_1_secret(z);
     mul_secret(sq_n_secret(base.z_250_minus_1, 5), base.z11)
 }
+
+public machine ct_select_secret(
+    flag: |secret|::Secret<bool8>,
+    when_true: SecretFieldElement,
+    when_false: SecretFieldElement
+) -> SecretFieldElement
+    reaches none
+{
+    SecretFieldElement {
+        l0: |secret|::select(flag, when_true.l0, when_false.l0),
+        l1: |secret|::select(flag, when_true.l1, when_false.l1),
+        l2: |secret|::select(flag, when_true.l2, when_false.l2),
+        l3: |secret|::select(flag, when_true.l3, when_false.l3),
+        l4: |secret|::select(flag, when_true.l4, when_false.l4),
+        l5: |secret|::select(flag, when_true.l5, when_false.l5),
+        l6: |secret|::select(flag, when_true.l6, when_false.l6),
+        l7: |secret|::select(flag, when_true.l7, when_false.l7),
+        l8: |secret|::select(flag, when_true.l8, when_false.l8),
+        l9: |secret|::select(flag, when_true.l9, when_false.l9)
+    }
+}
+
+public machine ct_select_public_secret(
+    flag: |secret|::Secret<bool8>,
+    when_true: @FieldElement,
+    when_false: @SecretFieldElement
+) -> SecretFieldElement
+    reaches none
+{
+    SecretFieldElement {
+        l0: |secret|::select(flag, when_true.l0 as |secret|::Secret<u64>, when_false.l0),
+        l1: |secret|::select(flag, when_true.l1 as |secret|::Secret<u64>, when_false.l1),
+        l2: |secret|::select(flag, when_true.l2 as |secret|::Secret<u64>, when_false.l2),
+        l3: |secret|::select(flag, when_true.l3 as |secret|::Secret<u64>, when_false.l3),
+        l4: |secret|::select(flag, when_true.l4 as |secret|::Secret<u64>, when_false.l4),
+        l5: |secret|::select(flag, when_true.l5 as |secret|::Secret<u64>, when_false.l5),
+        l6: |secret|::select(flag, when_true.l6 as |secret|::Secret<u64>, when_false.l6),
+        l7: |secret|::select(flag, when_true.l7 as |secret|::Secret<u64>, when_false.l7),
+        l8: |secret|::select(flag, when_true.l8 as |secret|::Secret<u64>, when_false.l8),
+        l9: |secret|::select(flag, when_true.l9 as |secret|::Secret<u64>, when_false.l9)
+    }
+}
+
+public machine is_negative_secret(
+    value: SecretFieldElement
+) -> |secret|::Secret<u8>
+    reaches none
+{
+    let bytes: [|secret|::Secret<u8>; 32] = to_bytes_secret(value);
+    bytes[0] & (1u8 as |secret|::Secret<u8>)
+}

@@ -6,6 +6,7 @@ use aead/ghash.omg;
 use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/secret.omg;
 use {omega}/language/core/types/reflect.omg;
 
 public const MAX_RECORDS: u64 = 16777216;
@@ -38,6 +39,7 @@ SenderAccess satisfies |layout|::AccessPolicy {
                 |reflect|::callable(seal_next),
                 |reflect|::callable(open),
                 |reflect|::callable(open_witnessed),
+                |reflect|::callable(open_secret),
                 |reflect|::callable(close)
             ]
         );
@@ -178,6 +180,24 @@ machine open_witnessed<'s>(
 {
     let key: |gcm|::Key<'_> = |gcm|::Key { bytes: @$sender.secret };
     |gcm|::open_record_witnessed(@key, nonce, aad, ciphertext, tag, plaintext, target)
+}
+
+// Open one record of up to 4096 bytes into a `Secret<u8>` plaintext buffer.
+// Returns `Secret<bool8>` and branchlessly zeroes the entire output buffer
+// when authentication fails, keeping the sole `declassify` boundary in the caller.
+public machine open_secret<'s>(
+    sender: @Sender<'s>,
+    nonce: @|gcm|::Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @|gcm|::Tag,
+    plaintext: @mutable [|secret|::Secret<u8>]
+) -> |secret|::Secret<bool8>
+    requires aad.length in |ghash|::GhashLength && ciphertext.length <= MAX_RECORD_BYTES
+    reaches none
+{
+    let key: |gcm|::Key<'_> = |gcm|::Key { bytes: @$sender.secret };
+    |gcm|::open_secret(@key, nonce, aad, ciphertext, tag, plaintext)
 }
 
 // Deterministic 96-bit nonce layout: 9 zero bytes || 24-bit big-endian counter.

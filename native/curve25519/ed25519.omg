@@ -12,6 +12,7 @@ use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/proof/foundation.omg as proof;
+use {omega}/language/core/secret.omg;
 use {omega}/language/core/types/reflect.omg;
 
 public data PublicKey [copy] {
@@ -36,7 +37,16 @@ SigningKeyAccess satisfies |layout|::AccessPolicy {
         reaches none
     {
         mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(from_seed)] });
-        |access|::allow_readers(@mutable plan, schema, [|reflect|::callable(public_key), |reflect|::callable(sign), |reflect|::callable(close)]);
+        |access|::allow_readers(
+            @mutable plan,
+            schema,
+            [
+                |reflect|::callable(public_key),
+                |reflect|::callable(sign),
+                |reflect|::callable(sign_secret),
+                |reflect|::callable(close)
+            ]
+        );
         |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
         plan
     }
@@ -663,6 +673,25 @@ public machine sign<'s>(
     Signature { bytes: raw }
 }
 
+// Opt-in end-to-end `Secret<u8>` / `Secret<u64>` deterministic RFC 8032
+// Ed25519 signing (`reaches none`): keeps the seed, SHA-512 expansion, secret
+// scalar, nonce `r`, comb scalar multiplications `[a]B` and `[r]B`, field
+// inversion, and `S = r + k * a mod L` strictly sealed in `Secret<T>` under
+// automatic AArch64 PSTATE.DIT + sb frames.
+public machine sign_secret<'s>(
+    key: @SigningKey<'s>,
+    message: @[u8]
+) -> [|secret|::Secret<u8>; 64]
+    requires message.length <= 18446744073709551551
+    reaches none
+{
+    mutable seed_sec: [|secret|::Secret<u8>; 32];
+    classify_seed32(@$key.seed, @mutable seed_sec, 0u64);
+    let sig: [|secret|::Secret<u8>; 64] = sign_with_seed_secret(@seed_sec, message);
+    |wipe|::wipe_secret(@mutable seed_sec[..]);
+    sig
+}
+
 // Consume the linear SigningKey and prove every byte of the 32-byte seed is zeroed.
 public machine close<'s>(
     key: SigningKey<'s>
@@ -982,4 +1011,401 @@ machine check_group_eq(
     let lhs_bytes: [u8; 32] = point_encode(sb);
     let rhs_bytes: [u8; 32] = point_encode(rhs);
     |comparison|::equal32(@lhs_bytes, @rhs_bytes)
+}
+
+// ---------------------------------------------------------------------------
+// First-class Secret<u64> / Secret<u8> Ed25519 signing core (`reaches none`).
+// ---------------------------------------------------------------------------
+
+public data ExtendedPointSecret [copy] {
+    x: |fe|::SecretFieldElement;
+    y: |fe|::SecretFieldElement;
+    z: |fe|::SecretFieldElement;
+    t: |fe|::SecretFieldElement;
+}
+
+public machine identity_secret(
+) -> ExtendedPointSecret
+    reaches none
+{
+    ExtendedPointSecret {
+        x: |fe|::zero_secret(),
+        y: |fe|::one_secret(),
+        z: |fe|::one_secret(),
+        t: |fe|::zero_secret()
+    }
+}
+
+public machine point_double_secret(
+    p: ExtendedPointSecret
+) -> ExtendedPointSecret
+    reaches none
+{
+    let a: |fe|::SecretFieldElement = |fe|::sq_secret(p.x);
+    let b: |fe|::SecretFieldElement = |fe|::sq_secret(p.y);
+    let zz: |fe|::SecretFieldElement = |fe|::sq_secret(p.z);
+    let c: |fe|::SecretFieldElement = |fe|::add_secret(zz, zz);
+    let h: |fe|::SecretFieldElement = |fe|::add_secret(a, b);
+    let xy_sq: |fe|::SecretFieldElement = |fe|::sq_secret(|fe|::add_secret(p.x, p.y));
+    let e: |fe|::SecretFieldElement = |fe|::sub_secret(h, xy_sq);
+    let g: |fe|::SecretFieldElement = |fe|::sub_secret(a, b);
+    let f: |fe|::SecretFieldElement = |fe|::add_secret(c, g);
+    ExtendedPointSecret {
+        x: |fe|::mul_secret(e, f),
+        y: |fe|::mul_secret(g, h),
+        z: |fe|::mul_secret(f, g),
+        t: |fe|::mul_secret(e, h)
+    }
+}
+
+machine point_add_niels_secret(
+    p: ExtendedPointSecret,
+    n: |tbl|::NielsPointSecret
+) -> ExtendedPointSecret
+    reaches none
+{
+    let a: |fe|::SecretFieldElement = |fe|::mul_secret(|fe|::sub_secret(p.y, p.x), n.y_minus_x);
+    let b: |fe|::SecretFieldElement = |fe|::mul_secret(|fe|::add_secret(p.y, p.x), n.y_plus_x);
+    let c: |fe|::SecretFieldElement = |fe|::mul_secret(p.t, n.xy2d);
+    let d: |fe|::SecretFieldElement = |fe|::add_secret(p.z, p.z);
+    let e: |fe|::SecretFieldElement = |fe|::sub_secret(b, a);
+    let f: |fe|::SecretFieldElement = |fe|::sub_secret(d, c);
+    let g: |fe|::SecretFieldElement = |fe|::add_secret(d, c);
+    let h: |fe|::SecretFieldElement = |fe|::add_secret(b, a);
+    ExtendedPointSecret {
+        x: |fe|::mul_secret(e, f),
+        y: |fe|::mul_secret(g, h),
+        z: |fe|::mul_secret(f, g),
+        t: |fe|::mul_secret(e, h)
+    }
+}
+
+machine scalar_bit_256_secret(
+    scalar: @[|secret|::Secret<u8>; 32],
+    bit_index: u64
+) -> |secret|::Secret<u64>
+    requires bit_index < 256u64
+    reaches none
+{
+    let byte_value: |secret|::Secret<u64> = scalar[bit_index / 8u64] as |secret|::Secret<u64>;
+    let shift: u64 = bit_index % 8u64;
+    (byte_value >> shift) & (1u64 as |secret|::Secret<u64>)
+}
+
+machine comb_mask4_lo_secret(
+    scalar: @[|secret|::Secret<u8>; 32],
+    bit_offset: u64
+) -> |secret|::Secret<u64>
+    requires bit_offset < 32u64
+    reaches none
+{
+    let b0: |secret|::Secret<u64> = scalar_bit_256_secret(scalar, bit_offset);
+    let b1: |secret|::Secret<u64> = scalar_bit_256_secret(scalar, bit_offset + 32u64);
+    let b2: |secret|::Secret<u64> = scalar_bit_256_secret(scalar, bit_offset + 64u64);
+    let b3: |secret|::Secret<u64> = scalar_bit_256_secret(scalar, bit_offset + 96u64);
+    b0 | (b1 <<% 1u64) | (b2 <<% 2u64) | (b3 <<% 3u64)
+}
+
+machine comb_mask4_hi_secret(
+    scalar: @[|secret|::Secret<u8>; 32],
+    bit_offset: u64
+) -> |secret|::Secret<u64>
+    requires bit_offset < 32u64
+    reaches none
+{
+    let b0: |secret|::Secret<u64> = scalar_bit_256_secret(scalar, bit_offset + 128u64);
+    let b1: |secret|::Secret<u64> = scalar_bit_256_secret(scalar, bit_offset + 160u64);
+    let b2: |secret|::Secret<u64> = scalar_bit_256_secret(scalar, bit_offset + 192u64);
+    let b3: |secret|::Secret<u64> = scalar_bit_256_secret(scalar, bit_offset + 224u64);
+    b0 | (b1 <<% 1u64) | (b2 <<% 2u64) | (b3 <<% 3u64)
+}
+
+machine scalar_mul_base_secret_loop(
+    scalar: @[|secret|::Secret<u8>; 32],
+    acc: ExtendedPointSecret,
+    remaining: u64
+) -> ExtendedPointSecret
+    requires remaining <= 32u64
+    terminates by remaining
+    reaches none
+{
+    transition remaining == 0u64 {
+        true -> acc,
+        false -> step(scalar, acc, remaining)
+    }
+
+    machine step(
+        scalar: @[|secret|::Secret<u8>; 32],
+        acc: ExtendedPointSecret,
+        remaining: u64
+    ) -> ExtendedPointSecret
+        requires remaining > 0u64 && remaining <= 32u64
+        terminates by remaining
+    {
+        let bit_offset: u64 = remaining - 1u64;
+        let doubled: ExtendedPointSecret = match remaining == 32u64 {
+            true -> acc,
+            false -> point_double_secret(acc)
+        };
+        let lo_mask: |secret|::Secret<u64> = comb_mask4_lo_secret(scalar, bit_offset);
+        let hi_mask: |secret|::Secret<u64> = comb_mask4_hi_secret(scalar, bit_offset);
+        let with_lo: ExtendedPointSecret = point_add_niels_secret(doubled, |tbl|::select_lo_secret(lo_mask));
+        let next_acc: ExtendedPointSecret = point_add_niels_secret(with_lo, |tbl|::select_hi_secret(hi_mask));
+        scalar_mul_base_secret_loop(scalar, next_acc, bit_offset)
+    }
+}
+
+public machine scalar_mul_base_secret(
+    scalar: @[|secret|::Secret<u8>; 32]
+) -> ExtendedPointSecret
+    reaches none
+{
+    scalar_mul_base_secret_loop(scalar, identity_secret(), 32u64)
+}
+
+public machine point_encode_secret(
+    point: ExtendedPointSecret
+) -> [|secret|::Secret<u8>; 32]
+    reaches none
+{
+    let recip: |fe|::SecretFieldElement = |fe|::invert_secret(point.z);
+    let x: |fe|::SecretFieldElement = |fe|::mul_secret(point.x, recip);
+    let y: |fe|::SecretFieldElement = |fe|::mul_secret(point.y, recip);
+    let y_bytes: [|secret|::Secret<u8>; 32] = |fe|::to_bytes_secret(y);
+    let sign: |secret|::Secret<u8> = |fe|::is_negative_secret(x);
+    [
+        y_bytes[0],
+        y_bytes[1],
+        y_bytes[2],
+        y_bytes[3],
+        y_bytes[4],
+        y_bytes[5],
+        y_bytes[6],
+        y_bytes[7],
+        y_bytes[8],
+        y_bytes[9],
+        y_bytes[10],
+        y_bytes[11],
+        y_bytes[12],
+        y_bytes[13],
+        y_bytes[14],
+        y_bytes[15],
+        y_bytes[16],
+        y_bytes[17],
+        y_bytes[18],
+        y_bytes[19],
+        y_bytes[20],
+        y_bytes[21],
+        y_bytes[22],
+        y_bytes[23],
+        y_bytes[24],
+        y_bytes[25],
+        y_bytes[26],
+        y_bytes[27],
+        y_bytes[28],
+        y_bytes[29],
+        y_bytes[30],
+        y_bytes[31] | (sign <<% 7u8)
+    ]
+}
+
+machine clamp_expanded_seed_secret(
+    digest: @[|secret|::Secret<u8>; 64]
+) -> [|secret|::Secret<u8>; 32]
+    reaches none
+{
+    [
+        digest[0] & (248u8 as |secret|::Secret<u8>),
+        digest[1],
+        digest[2],
+        digest[3],
+        digest[4],
+        digest[5],
+        digest[6],
+        digest[7],
+        digest[8],
+        digest[9],
+        digest[10],
+        digest[11],
+        digest[12],
+        digest[13],
+        digest[14],
+        digest[15],
+        digest[16],
+        digest[17],
+        digest[18],
+        digest[19],
+        digest[20],
+        digest[21],
+        digest[22],
+        digest[23],
+        digest[24],
+        digest[25],
+        digest[26],
+        digest[27],
+        digest[28],
+        digest[29],
+        digest[30],
+        (digest[31] & (63u8 as |secret|::Secret<u8>)) | (64u8 as |secret|::Secret<u8>)
+    ]
+}
+
+machine sha512_one_secret(
+    input: @[|secret|::Secret<u8>; 32]
+) -> [|secret|::Secret<u8>; 64]
+    reaches none
+{
+    mutable stream: |sha512|::StreamSecret = |sha512|::start_sha512_secret();
+    |sha512|::update_secret(@mutable stream, @input[..]);
+    |sha512|::finish_sha512_secret(@mutable stream)
+}
+
+machine sha512_two_secret(
+    first: @[|secret|::Secret<u8>],
+    second: @[u8]
+) -> [|secret|::Secret<u8>; 64]
+    requires first.length <= 64u64 && second.length <= 18446744073709551551u64
+    reaches none
+{
+    mutable stream: |sha512|::StreamSecret = |sha512|::start_sha512_secret();
+    |sha512|::update_secret(@mutable stream, first);
+    |sha512|::update_public_secret(@mutable stream, second);
+    |sha512|::finish_sha512_secret(@mutable stream)
+}
+
+machine sha512_three_secret(
+    first: @[|secret|::Secret<u8>; 32],
+    second: @[|secret|::Secret<u8>; 32],
+    third: @[u8]
+) -> [|secret|::Secret<u8>; 64]
+    requires third.length <= 18446744073709551551u64
+    reaches none
+{
+    mutable stream: |sha512|::StreamSecret = |sha512|::start_sha512_secret();
+    |sha512|::update_secret(@mutable stream, @first[..]);
+    |sha512|::update_secret(@mutable stream, @second[..]);
+    |sha512|::update_public_secret(@mutable stream, third);
+    |sha512|::finish_sha512_secret(@mutable stream)
+}
+
+machine classify_seed32(
+    src: @[u8; 32],
+    dst: @mutable [|secret|::Secret<u8>; 32],
+    idx: u64
+)
+    requires idx <= 32u64
+    terminates by 32u64 - idx
+    reaches none
+{
+    transition idx == 32u64 {
+        true -> {},
+        false -> step(src, dst, idx)
+    }
+
+    machine step(
+        src: @[u8; 32],
+        dst: @mutable [|secret|::Secret<u8>; 32],
+        idx: u64
+    )
+        requires idx < 32u64
+        terminates by 32u64 - idx
+    {
+        dst[idx] = src[idx] as |secret|::Secret<u8>;
+        classify_seed32(src, dst, idx + 1u64);
+    }
+}
+
+// End-to-end `Secret<u8>` deterministic RFC 8032 section 5.1.6 Ed25519 signing.
+public machine sign_with_seed_secret(
+    seed: @[|secret|::Secret<u8>; 32],
+    message: @[u8]
+) -> [|secret|::Secret<u8>; 64]
+    requires message.length <= 18446744073709551551u64
+    reaches none
+{
+    mutable expanded: [|secret|::Secret<u8>; 64] = sha512_one_secret(seed);
+    mutable secret_scalar: [|secret|::Secret<u8>; 32] = clamp_expanded_seed_secret(@expanded);
+    let pub_bytes: [|secret|::Secret<u8>; 32] = point_encode_secret(scalar_mul_base_secret(@secret_scalar));
+
+    mutable r_hash: [|secret|::Secret<u8>; 64] = sha512_two_secret(@expanded[32..64], message);
+    mutable r_scalar: [|secret|::Secret<u8>; 32] = |sc|::reduce64_to_bytes_secret(@r_hash);
+    let r_bytes: [|secret|::Secret<u8>; 32] = point_encode_secret(scalar_mul_base_secret(@r_scalar));
+
+    mutable k_hash: [|secret|::Secret<u8>; 64] = sha512_three_secret(@r_bytes, @pub_bytes, message);
+    mutable k_scalar: [|secret|::Secret<u8>; 32] = |sc|::reduce64_to_bytes_secret(@k_hash);
+    let s_bytes: [|secret|::Secret<u8>; 32] = |sc|::muladd_bytes_secret(@k_scalar, @secret_scalar, @r_scalar);
+
+    let signature: [|secret|::Secret<u8>; 64] = [
+        r_bytes[0],
+        r_bytes[1],
+        r_bytes[2],
+        r_bytes[3],
+        r_bytes[4],
+        r_bytes[5],
+        r_bytes[6],
+        r_bytes[7],
+        r_bytes[8],
+        r_bytes[9],
+        r_bytes[10],
+        r_bytes[11],
+        r_bytes[12],
+        r_bytes[13],
+        r_bytes[14],
+        r_bytes[15],
+        r_bytes[16],
+        r_bytes[17],
+        r_bytes[18],
+        r_bytes[19],
+        r_bytes[20],
+        r_bytes[21],
+        r_bytes[22],
+        r_bytes[23],
+        r_bytes[24],
+        r_bytes[25],
+        r_bytes[26],
+        r_bytes[27],
+        r_bytes[28],
+        r_bytes[29],
+        r_bytes[30],
+        r_bytes[31],
+        s_bytes[0],
+        s_bytes[1],
+        s_bytes[2],
+        s_bytes[3],
+        s_bytes[4],
+        s_bytes[5],
+        s_bytes[6],
+        s_bytes[7],
+        s_bytes[8],
+        s_bytes[9],
+        s_bytes[10],
+        s_bytes[11],
+        s_bytes[12],
+        s_bytes[13],
+        s_bytes[14],
+        s_bytes[15],
+        s_bytes[16],
+        s_bytes[17],
+        s_bytes[18],
+        s_bytes[19],
+        s_bytes[20],
+        s_bytes[21],
+        s_bytes[22],
+        s_bytes[23],
+        s_bytes[24],
+        s_bytes[25],
+        s_bytes[26],
+        s_bytes[27],
+        s_bytes[28],
+        s_bytes[29],
+        s_bytes[30],
+        s_bytes[31]
+    ];
+    |wipe|::wipe_secret(@mutable expanded[..]);
+    |wipe|::wipe_secret(@mutable secret_scalar[..]);
+    |wipe|::wipe_secret(@mutable r_hash[..]);
+    |wipe|::wipe_secret(@mutable r_scalar[..]);
+    |wipe|::wipe_secret(@mutable k_hash[..]);
+    |wipe|::wipe_secret(@mutable k_scalar[..]);
+    signature
 }
