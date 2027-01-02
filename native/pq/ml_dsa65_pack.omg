@@ -1,0 +1,1059 @@
+// Pure-Omega (`reaches none`) FIPS 204 ML-DSA-65 SHAKE sampling
+// (RejNTTPoly, RejBoundedPoly, SampleInBall, ExpandMask) and strict
+// bit-packing/unpacking codecs (t1, t0, eta, gamma1, w1, hints).
+use hash/shake.omg;
+use pq/ml_dsa65_poly.omg as dsa_poly;
+
+const TAU: u64 = 49u64;
+const ETA: u32 = 4u32;
+const GAMMA1: u32 = 524288u32;
+const OMEGA_MAX: u64 = 55u64;
+
+public data CoeffQ = |dsa_poly|::CoeffQ;
+public data Poly = |dsa_poly|::Poly;
+
+// ---------------------------------------------------------------------------
+// Sampling: RejNTTPoly, RejBoundedPoly (eta = 4), SampleInBall, ExpandMask
+// ---------------------------------------------------------------------------
+
+public machine copy_range(
+    src: @[u8],
+    src_offset: u64,
+    dst: @mutable [u8],
+    dst_offset: u64,
+    count: u64
+)
+    requires embed(src_offset) + embed(count) <= embed(src.length) && embed(dst_offset) + embed(count) <= embed(dst.length)
+    reaches none
+{
+    copy_loop(src, src_offset, dst, dst_offset, count, 0u64);
+
+    machine copy_loop(
+        src: @[u8],
+        src_offset: u64,
+        dst: @mutable [u8],
+        dst_offset: u64,
+        count: u64,
+        index: u64
+    )
+        requires embed(src_offset) + embed(count) <= embed(src.length) && embed(dst_offset) + embed(count) <= embed(dst.length)
+        requires index <= count
+        terminates by count - index
+    {
+        transition {
+            index < count -> copy_step(src, src_offset, dst, dst_offset, count, index),
+            _ -> {}
+        }
+
+        machine copy_step(
+            src: @[u8],
+            src_offset: u64,
+            dst: @mutable [u8],
+            dst_offset: u64,
+            count: u64,
+            index: u64
+        )
+            requires embed(src_offset) + embed(count) <= embed(src.length) && embed(dst_offset) + embed(count) <= embed(dst.length)
+            requires index < count
+            terminates by count - index
+        {
+            dst[dst_offset + index] = src[src_offset + index];
+            copy_loop(src, src_offset, dst, dst_offset, count, index + 1u64);
+        }
+    }
+}
+
+// FIPS 204 Algorithm 30: RejNTTPoly(rho || col || row) via SHAKE128.
+public machine sample_a_poly(
+    rho: @[u8; 32],
+    row: u8,
+    col: u8,
+    out: @mutable Poly
+)
+    reaches none
+{
+    mutable seed: [u8; 34];
+    copy_range(@rho[..], 0u64, @mutable seed[..], 0u64, 32u64);
+    seed[32u64] = col;
+    seed[33u64] = row;
+
+    mutable absorber: |shake|::Absorber = |shake|::start(|shake|::Variant::Shake128);
+    |shake|::update(@mutable absorber, @seed[..]);
+    mutable reader: |shake|::Reader = |shake|::finish(move absorber);
+    |dsa_poly|::zero_poly(out);
+    mutable block: [u8; 168];
+    squeeze_blocks(@mutable reader, @mutable block, out, 0u64, 256u64);
+    |shake|::close(move reader);
+
+    machine squeeze_blocks(
+        reader: @mutable |shake|::Reader,
+        block: @mutable [u8; 168],
+        out: @mutable Poly,
+        filled: u64,
+        fuel: u64
+    )
+        requires filled <= 256u64
+        terminates by fuel
+    {
+        transition {
+            filled < 256u64 && fuel > 0u64 -> squeeze_step(reader, block, out, filled, fuel),
+            _ -> {}
+        }
+
+        machine squeeze_step(
+            reader: @mutable |shake|::Reader,
+            block: @mutable [u8; 168],
+            out: @mutable Poly,
+            filled: u64,
+            fuel: u64
+        )
+            requires filled < 256u64 && fuel > 0u64
+            terminates by fuel
+        {
+            |shake|::read(reader, @mutable block[..]);
+            let next_filled: u64 = consume_triplets(@$block, out, 0u64, filled);
+            squeeze_blocks(reader, block, out, next_filled, fuel - 1u64);
+        }
+    }
+
+    machine consume_triplets(
+        block: @[u8; 168],
+        out: @mutable Poly,
+        triplet_index: u64,
+        filled: u64
+    ) -> u64
+        requires triplet_index <= 56u64 && filled <= 256u64
+        ensures result <= 256u64
+        terminates by 56u64 - triplet_index
+    {
+        transition {
+            triplet_index < 56u64 && filled < 256u64 -> triplet_step(block, out, triplet_index, filled),
+            _ -> filled
+        }
+
+        machine triplet_step(
+            block: @[u8; 168],
+            out: @mutable Poly,
+            triplet_index: u64,
+            filled: u64
+        ) -> u64
+            requires triplet_index < 56u64 && filled < 256u64
+            ensures result <= 256u64
+            terminates by 56u64 - triplet_index
+        {
+            let base: u64 = triplet_index * 3u64;
+            let b0: u32 = block[base] as u32;
+            let b1: u32 = block[base + 1u64] as u32;
+            let b2: u32 = (block[base + 2u64] as u32) % 128u32;
+            let cand: u32 = b0 + b1 * 256u32 + b2 * 65536u32;
+            let next_filled: u64 = match cand < 8380417u32 {
+                true -> {
+                    out.coeffs[filled] = CoeffQ { value: cand };
+                    filled + 1u64
+                },
+                false -> filled
+            };
+            consume_triplets(block, out, triplet_index + 1u64, next_filled)
+        }
+    }
+}
+
+// FIPS 204 Algorithm 31: RejBoundedPoly(rho' || nonce_le16) for eta = 4 via SHAKE256.
+public machine sample_eta_poly(
+    rho_prime: @[u8; 64],
+    nonce: u16,
+    out: @mutable Poly
+)
+    reaches none
+{
+    mutable seed: [u8; 66];
+    copy_range(@rho_prime[..], 0u64, @mutable seed[..], 0u64, 64u64);
+    seed[64u64] = (nonce % 256u16) as u8;
+    seed[65u64] = (nonce / 256u16) as u8;
+
+    mutable absorber: |shake|::Absorber = |shake|::start(|shake|::Variant::Shake256);
+    |shake|::update(@mutable absorber, @seed[..]);
+    mutable reader: |shake|::Reader = |shake|::finish(move absorber);
+    |dsa_poly|::zero_poly(out);
+    mutable block: [u8; 136];
+    squeeze_blocks(@mutable reader, @mutable block, out, 0u64, 256u64);
+    |shake|::close(move reader);
+
+    machine squeeze_blocks(
+        reader: @mutable |shake|::Reader,
+        block: @mutable [u8; 136],
+        out: @mutable Poly,
+        filled: u64,
+        fuel: u64
+    )
+        requires filled <= 256u64
+        terminates by fuel
+    {
+        transition {
+            filled < 256u64 && fuel > 0u64 -> squeeze_step(reader, block, out, filled, fuel),
+            _ -> {}
+        }
+
+        machine squeeze_step(
+            reader: @mutable |shake|::Reader,
+            block: @mutable [u8; 136],
+            out: @mutable Poly,
+            filled: u64,
+            fuel: u64
+        )
+            requires filled < 256u64 && fuel > 0u64
+            terminates by fuel
+        {
+            |shake|::read(reader, @mutable block[..]);
+            let next_filled: u64 = consume_bytes(@$block, out, 0u64, filled);
+            squeeze_blocks(reader, block, out, next_filled, fuel - 1u64);
+        }
+    }
+
+    machine consume_bytes(
+        block: @[u8; 136],
+        out: @mutable Poly,
+        byte_index: u64,
+        filled: u64
+    ) -> u64
+        requires byte_index <= 136u64 && filled <= 256u64
+        ensures result <= 256u64
+        terminates by 136u64 - byte_index
+    {
+        transition {
+            byte_index < 136u64 && filled < 256u64 -> byte_step(block, out, byte_index, filled),
+            _ -> filled
+        }
+
+        machine byte_step(
+            block: @[u8; 136],
+            out: @mutable Poly,
+            byte_index: u64,
+            filled: u64
+        ) -> u64
+            requires byte_index < 136u64 && filled < 256u64
+            ensures result <= 256u64
+            terminates by 136u64 - byte_index
+        {
+            let value: u32 = block[byte_index] as u32;
+            let z0: u32 = value % 16u32;
+            let z1: u32 = value / 16u32;
+            let after_z0: u64 = match z0 < 9u32 {
+                true -> {
+                    out.coeffs[filled] = CoeffQ { value: |dsa_poly|::sub_mod_q(ETA, z0) };
+                    filled + 1u64
+                },
+                false -> filled
+            };
+            let after_z1: u64 = match z1 < 9u32 && after_z0 < 256u64 {
+                true -> {
+                    out.coeffs[after_z0] = CoeffQ { value: |dsa_poly|::sub_mod_q(ETA, z1) };
+                    after_z0 + 1u64
+                },
+                false -> after_z0
+            };
+            consume_bytes(block, out, byte_index + 1u64, after_z1)
+        }
+    }
+}
+
+// FIPS 204 Algorithm 29: SampleInBall(c_tilde) with tau = 49.
+public machine sample_in_ball(
+    c_tilde: @[u8; 48],
+    out: @mutable Poly
+)
+    reaches none
+{
+    mutable absorber: |shake|::Absorber = |shake|::start(|shake|::Variant::Shake256);
+    |shake|::update(@mutable absorber, @c_tilde[..]);
+    mutable reader: |shake|::Reader = |shake|::finish(move absorber);
+    |dsa_poly|::zero_poly(out);
+    mutable sign_bytes: [u8; 8];
+    |shake|::read(@mutable reader, @mutable sign_bytes[..]);
+    mutable one_byte: [u8; 1];
+    ball_loop(@mutable reader, @sign_bytes, @mutable one_byte, out, 256u64 - TAU, 0u64);
+    |shake|::close(move reader);
+
+    machine ball_loop(
+        reader: @mutable |shake|::Reader,
+        sign_bytes: @[u8; 8],
+        one_byte: @mutable [u8; 1],
+        out: @mutable Poly,
+        pos: u64,
+        step_idx: u64
+    )
+        requires pos >= 207u64 && pos <= 256u64 && step_idx <= 49u64
+        requires pos == 207u64 + step_idx
+        terminates by 256u64 - pos
+    {
+        transition {
+            pos < 256u64 -> ball_step(reader, sign_bytes, one_byte, out, pos, step_idx),
+            _ -> {}
+        }
+
+        machine ball_step(
+            reader: @mutable |shake|::Reader,
+            sign_bytes: @[u8; 8],
+            one_byte: @mutable [u8; 1],
+            out: @mutable Poly,
+            pos: u64,
+            step_idx: u64
+        )
+            requires pos >= 207u64 && pos < 256u64 && step_idx < 49u64
+            requires pos == 207u64 + step_idx
+            terminates by 256u64 - pos
+        {
+            let target_idx: u64 = draw_le(reader, one_byte, pos, 256u64);
+            let moved_val: u32 = |dsa_poly|::get_coeff(@$out, target_idx);
+            out.coeffs[pos] = CoeffQ { value: moved_val };
+            let sign_byte: u32 = sign_bytes[step_idx / 8u64] as u32;
+            let bit_shift: u32 = (step_idx % 8u64) as u32;
+            let is_neg: u32 = (((sign_byte >> bit_shift) & 1u32) != 0u32) as u32;
+            // sign = 1 when is_neg == 0, else q - 1 = 8380416
+            let signed_one: u32 = 1u32 + is_neg * 8380415u32;
+            out.coeffs[target_idx] = CoeffQ { value: signed_one };
+            ball_loop(reader, sign_bytes, one_byte, out, pos + 1u64, step_idx + 1u64);
+        }
+    }
+
+    machine draw_le(
+        reader: @mutable |shake|::Reader,
+        one_byte: @mutable [u8; 1],
+        limit: u64,
+        fuel: u64
+    ) -> u64
+        requires limit < 256u64
+        ensures result <= limit
+        terminates by fuel
+    {
+        transition {
+            fuel > 0u64 -> draw_step(reader, one_byte, limit, fuel),
+            _ -> 0u64
+        }
+
+        machine draw_step(
+            reader: @mutable |shake|::Reader,
+            one_byte: @mutable [u8; 1],
+            limit: u64,
+            fuel: u64
+        ) -> u64
+            requires limit < 256u64 && fuel > 0u64
+            ensures result <= limit
+            terminates by fuel
+        {
+            |shake|::read(reader, @mutable one_byte[..]);
+            let cand: u64 = one_byte[0u64] as u64;
+            transition cand <= limit {
+                true -> cand,
+                false -> draw_le(reader, one_byte, limit, fuel - 1u64)
+            }
+        }
+    }
+}
+
+// FIPS 204 Algorithm 34: ExpandMask(rho'', kappa + col) for gamma1 = 2^19 (20 bits/coeff).
+public machine expand_mask_poly(
+    rho_double_prime: @[u8; 64],
+    counter: u16,
+    out: @mutable Poly
+)
+    reaches none
+{
+    mutable seed: [u8; 66];
+    copy_range(@rho_double_prime[..], 0u64, @mutable seed[..], 0u64, 64u64);
+    seed[64u64] = (counter % 256u16) as u8;
+    seed[65u64] = (counter / 256u16) as u8;
+    mutable raw: [u8; 640];
+    |shake|::expand(|shake|::Variant::Shake256, @seed[..], @mutable raw[..]);
+    unpack_gamma1_poly(@raw[..], 0u64, out);
+}
+
+// ---------------------------------------------------------------------------
+// FIPS 204 BitPack / BitUnpack (t1, t0, eta = 4, gamma1 = 2^19, w1, hints)
+// ---------------------------------------------------------------------------
+
+// SimpleBitPack(t1, 10 bits/coeff) -> 320 bytes.
+public machine pack_t1_poly(
+    poly: @Poly,
+    out: @mutable [u8],
+    out_offset: u64
+)
+    requires embed(out_offset) + 320 <= embed(out.length)
+    reaches none
+{
+    pack_loop(poly, out, out_offset, 0u64);
+
+    machine pack_loop(
+        poly: @Poly,
+        out: @mutable [u8],
+        out_offset: u64,
+        group: u64
+    )
+        requires embed(out_offset) + 320 <= embed(out.length) && group <= 64u64
+        terminates by 64u64 - group
+    {
+        transition {
+            group < 64u64 -> pack_step(poly, out, out_offset, group),
+            _ -> {}
+        }
+
+        machine pack_step(
+            poly: @Poly,
+            out: @mutable [u8],
+            out_offset: u64,
+            group: u64
+        )
+            requires embed(out_offset) + 320 <= embed(out.length) && group < 64u64
+            terminates by 64u64 - group
+        {
+            let base: u64 = group * 4u64;
+            let t0: u32 = |dsa_poly|::get_coeff(poly, base) % 1024u32;
+            let t1: u32 = |dsa_poly|::get_coeff(poly, base + 1u64) % 1024u32;
+            let t2: u32 = |dsa_poly|::get_coeff(poly, base + 2u64) % 1024u32;
+            let t3: u32 = |dsa_poly|::get_coeff(poly, base + 3u64) % 1024u32;
+            let pos: u64 = out_offset + group * 5u64;
+            out[pos] = (t0 % 256u32) as u8;
+            out[pos + 1u64] = ((t0 / 256u32) + (t1 % 64u32) * 4u32) as u8;
+            out[pos + 2u64] = ((t1 / 64u32) + (t2 % 16u32) * 16u32) as u8;
+            out[pos + 3u64] = ((t2 / 16u32) + (t3 % 4u32) * 64u32) as u8;
+            out[pos + 4u64] = (t3 / 4u32) as u8;
+            pack_loop(poly, out, out_offset, group + 1u64);
+        }
+    }
+}
+
+// Unpack t1 (10 bits/coeff) and shift left by d = 13 (t1 * 8192 < 8380417).
+public machine unpack_t1_shifted_poly(
+    input: @[u8],
+    in_offset: u64,
+    out: @mutable Poly
+)
+    requires embed(in_offset) + 320 <= embed(input.length)
+    reaches none
+{
+    unpack_loop(input, in_offset, out, 0u64);
+
+    machine unpack_loop(
+        input: @[u8],
+        in_offset: u64,
+        out: @mutable Poly,
+        group: u64
+    )
+        requires embed(in_offset) + 320 <= embed(input.length) && group <= 64u64
+        terminates by 64u64 - group
+    {
+        transition {
+            group < 64u64 -> unpack_step(input, in_offset, out, group),
+            _ -> {}
+        }
+
+        machine unpack_step(
+            input: @[u8],
+            in_offset: u64,
+            out: @mutable Poly,
+            group: u64
+        )
+            requires embed(in_offset) + 320 <= embed(input.length) && group < 64u64
+            terminates by 64u64 - group
+        {
+            let pos: u64 = in_offset + group * 5u64;
+            let b0: u32 = input[pos] as u32;
+            let b1: u32 = input[pos + 1u64] as u32;
+            let b2: u32 = input[pos + 2u64] as u32;
+            let b3: u32 = input[pos + 3u64] as u32;
+            let b4: u32 = input[pos + 4u64] as u32;
+            let t0: u32 = b0 + (b1 % 4u32) * 256u32;
+            let t1: u32 = (b1 / 4u32) + (b2 % 16u32) * 64u32;
+            let t2: u32 = (b2 / 16u32) + (b3 % 64u32) * 16u32;
+            let t3: u32 = (b3 / 64u32) + b4 * 4u32;
+            let base: u64 = group * 4u64;
+            // t_i <= 1023, so t_i * 8192 <= 8380416 < 8380417!
+            out.coeffs[base] = CoeffQ { value: t0 * 8192u32 };
+            out.coeffs[base + 1u64] = CoeffQ { value: t1 * 8192u32 };
+            out.coeffs[base + 2u64] = CoeffQ { value: t2 * 8192u32 };
+            out.coeffs[base + 3u64] = CoeffQ { value: t3 * 8192u32 };
+            unpack_loop(input, in_offset, out, group + 1u64);
+        }
+    }
+}
+
+// BitPack(s, eta = 4): encodes (4 - s) in [0, 8] as 4 bits/coeff -> 128 bytes.
+public machine pack_eta_poly(
+    poly: @Poly,
+    out: @mutable [u8],
+    out_offset: u64
+)
+    requires embed(out_offset) + 128 <= embed(out.length)
+    reaches none
+{
+    pack_loop(poly, out, out_offset, 0u64);
+
+    machine pack_loop(
+        poly: @Poly,
+        out: @mutable [u8],
+        out_offset: u64,
+        pair: u64
+    )
+        requires embed(out_offset) + 128 <= embed(out.length) && pair <= 128u64
+        terminates by 128u64 - pair
+    {
+        transition {
+            pair < 128u64 -> pack_step(poly, out, out_offset, pair),
+            _ -> {}
+        }
+
+        machine pack_step(
+            poly: @Poly,
+            out: @mutable [u8],
+            out_offset: u64,
+            pair: u64
+        )
+            requires embed(out_offset) + 128 <= embed(out.length) && pair < 128u64
+            terminates by 128u64 - pair
+        {
+            let e0: u32 = |dsa_poly|::sub_mod_q(ETA, |dsa_poly|::get_coeff(poly, pair * 2u64)) % 16u32;
+            let e1: u32 = |dsa_poly|::sub_mod_q(ETA, |dsa_poly|::get_coeff(poly, pair * 2u64 + 1u64)) % 16u32;
+            out[out_offset + pair] = (e0 + e1 * 16u32) as u8;
+            pack_loop(poly, out, out_offset, pair + 1u64);
+        }
+    }
+}
+
+public machine unpack_eta_poly(
+    input: @[u8],
+    in_offset: u64,
+    out: @mutable Poly
+)
+    requires embed(in_offset) + 128 <= embed(input.length)
+    reaches none
+{
+    unpack_loop(input, in_offset, out, 0u64);
+
+    machine unpack_loop(
+        input: @[u8],
+        in_offset: u64,
+        out: @mutable Poly,
+        pair: u64
+    )
+        requires embed(in_offset) + 128 <= embed(input.length) && pair <= 128u64
+        terminates by 128u64 - pair
+    {
+        transition {
+            pair < 128u64 -> unpack_step(input, in_offset, out, pair),
+            _ -> {}
+        }
+
+        machine unpack_step(
+            input: @[u8],
+            in_offset: u64,
+            out: @mutable Poly,
+            pair: u64
+        )
+            requires embed(in_offset) + 128 <= embed(input.length) && pair < 128u64
+            terminates by 128u64 - pair
+        {
+            let byte: u32 = input[in_offset + pair] as u32;
+            let e0: u32 = byte % 16u32;
+            let e1: u32 = byte / 16u32;
+            out.coeffs[pair * 2u64] = CoeffQ { value: |dsa_poly|::sub_mod_q(ETA, e0) };
+            out.coeffs[pair * 2u64 + 1u64] = CoeffQ { value: |dsa_poly|::sub_mod_q(ETA, e1) };
+            unpack_loop(input, in_offset, out, pair + 1u64);
+        }
+    }
+}
+
+// BitPack(t0, 2^12 - 1, 2^12): expects poly coeffs already storing (4096 - t0) in [0, 8191].
+// 8 coeffs * 13 bits = 104 bits = 13 bytes -> 32 groups * 13 = 416 bytes.
+public machine pack_t0_poly(
+    poly: @Poly,
+    out: @mutable [u8],
+    out_offset: u64
+)
+    requires embed(out_offset) + 416 <= embed(out.length)
+    reaches none
+{
+    pack_loop(poly, out, out_offset, 0u64);
+
+    machine pack_loop(
+        poly: @Poly,
+        out: @mutable [u8],
+        out_offset: u64,
+        group: u64
+    )
+        requires embed(out_offset) + 416 <= embed(out.length) && group <= 32u64
+        terminates by 32u64 - group
+    {
+        transition {
+            group < 32u64 -> pack_step(poly, out, out_offset, group),
+            _ -> {}
+        }
+
+        machine pack_step(
+            poly: @Poly,
+            out: @mutable [u8],
+            out_offset: u64,
+            group: u64
+        )
+            requires embed(out_offset) + 416 <= embed(out.length) && group < 32u64
+            terminates by 32u64 - group
+        {
+            let b: u64 = group * 8u64;
+            let c0: u32 = |dsa_poly|::get_coeff(poly, b) % 8192u32;
+            let c1: u32 = |dsa_poly|::get_coeff(poly, b + 1u64) % 8192u32;
+            let c2: u32 = |dsa_poly|::get_coeff(poly, b + 2u64) % 8192u32;
+            let c3: u32 = |dsa_poly|::get_coeff(poly, b + 3u64) % 8192u32;
+            let c4: u32 = |dsa_poly|::get_coeff(poly, b + 4u64) % 8192u32;
+            let c5: u32 = |dsa_poly|::get_coeff(poly, b + 5u64) % 8192u32;
+            let c6: u32 = |dsa_poly|::get_coeff(poly, b + 6u64) % 8192u32;
+            let c7: u32 = |dsa_poly|::get_coeff(poly, b + 7u64) % 8192u32;
+            let pos: u64 = out_offset + group * 13u64;
+            out[pos] = (c0 % 256u32) as u8;
+            out[pos + 1u64] = ((c0 / 256u32) + (c1 % 8u32) * 32u32) as u8;
+            out[pos + 2u64] = ((c1 / 8u32) % 256u32) as u8;
+            out[pos + 3u64] = ((c1 / 2048u32) + (c2 % 64u32) * 4u32) as u8;
+            out[pos + 4u64] = ((c2 / 64u32) + (c3 % 2u32) * 128u32) as u8;
+            out[pos + 5u64] = ((c3 / 2u32) % 256u32) as u8;
+            out[pos + 6u64] = ((c3 / 512u32) + (c4 % 16u32) * 16u32) as u8;
+            out[pos + 7u64] = ((c4 / 16u32) % 256u32) as u8;
+            out[pos + 8u64] = ((c4 / 4096u32) + (c5 % 128u32) * 2u32) as u8;
+            out[pos + 9u64] = ((c5 / 128u32) + (c6 % 4u32) * 64u32) as u8;
+            out[pos + 10u64] = ((c6 / 4u32) % 256u32) as u8;
+            out[pos + 11u64] = ((c6 / 1024u32) + (c7 % 32u32) * 8u32) as u8;
+            out[pos + 12u64] = (c7 / 32u32) as u8;
+            pack_loop(poly, out, out_offset, group + 1u64);
+        }
+    }
+}
+
+public machine unpack_t0_poly(
+    input: @[u8],
+    in_offset: u64,
+    out: @mutable Poly
+)
+    requires embed(in_offset) + 416 <= embed(input.length)
+    reaches none
+{
+    unpack_loop(input, in_offset, out, 0u64);
+
+    machine unpack_loop(
+        input: @[u8],
+        in_offset: u64,
+        out: @mutable Poly,
+        group: u64
+    )
+        requires embed(in_offset) + 416 <= embed(input.length) && group <= 32u64
+        terminates by 32u64 - group
+    {
+        transition {
+            group < 32u64 -> unpack_step(input, in_offset, out, group),
+            _ -> {}
+        }
+
+        machine unpack_step(
+            input: @[u8],
+            in_offset: u64,
+            out: @mutable Poly,
+            group: u64
+        )
+            requires embed(in_offset) + 416 <= embed(input.length) && group < 32u64
+            terminates by 32u64 - group
+        {
+            let pos: u64 = in_offset + group * 13u64;
+            let x0: u32 = input[pos] as u32;
+            let x1: u32 = input[pos + 1u64] as u32;
+            let x2: u32 = input[pos + 2u64] as u32;
+            let x3: u32 = input[pos + 3u64] as u32;
+            let x4: u32 = input[pos + 4u64] as u32;
+            let x5: u32 = input[pos + 5u64] as u32;
+            let x6: u32 = input[pos + 6u64] as u32;
+            let x7: u32 = input[pos + 7u64] as u32;
+            let x8: u32 = input[pos + 8u64] as u32;
+            let x9: u32 = input[pos + 9u64] as u32;
+            let x10: u32 = input[pos + 10u64] as u32;
+            let x11: u32 = input[pos + 11u64] as u32;
+            let x12: u32 = input[pos + 12u64] as u32;
+            let c0: u32 = x0 + (x1 % 32u32) * 256u32;
+            let c1: u32 = (x1 / 32u32) + x2 * 8u32 + (x3 % 4u32) * 2048u32;
+            let c2: u32 = (x3 / 4u32) + (x4 % 128u32) * 64u32;
+            let c3: u32 = (x4 / 128u32) + x5 * 2u32 + (x6 % 16u32) * 512u32;
+            let c4: u32 = (x6 / 16u32) + x7 * 16u32 + (x8 % 2u32) * 4096u32;
+            let c5: u32 = (x8 / 2u32) + (x9 % 64u32) * 128u32;
+            let c6: u32 = (x9 / 64u32) + x10 * 4u32 + (x11 % 8u32) * 1024u32;
+            let c7: u32 = (x11 / 8u32) + x12 * 32u32;
+            let b: u64 = group * 8u64;
+            out.coeffs[b] = CoeffQ { value: |dsa_poly|::sub_mod_q(4096u32, c0) };
+            out.coeffs[b + 1u64] = CoeffQ { value: |dsa_poly|::sub_mod_q(4096u32, c1) };
+            out.coeffs[b + 2u64] = CoeffQ { value: |dsa_poly|::sub_mod_q(4096u32, c2) };
+            out.coeffs[b + 3u64] = CoeffQ { value: |dsa_poly|::sub_mod_q(4096u32, c3) };
+            out.coeffs[b + 4u64] = CoeffQ { value: |dsa_poly|::sub_mod_q(4096u32, c4) };
+            out.coeffs[b + 5u64] = CoeffQ { value: |dsa_poly|::sub_mod_q(4096u32, c5) };
+            out.coeffs[b + 6u64] = CoeffQ { value: |dsa_poly|::sub_mod_q(4096u32, c6) };
+            out.coeffs[b + 7u64] = CoeffQ { value: |dsa_poly|::sub_mod_q(4096u32, c7) };
+            unpack_loop(input, in_offset, out, group + 1u64);
+        }
+    }
+}
+
+// BitPack(z, gamma1 - 1, gamma1) for gamma1 = 2^19: 20 bits/coeff -> 640 bytes.
+public machine pack_gamma1_poly(
+    poly: @Poly,
+    out: @mutable [u8],
+    out_offset: u64
+)
+    requires embed(out_offset) + 640 <= embed(out.length)
+    reaches none
+{
+    pack_loop(poly, out, out_offset, 0u64);
+
+    machine pack_loop(
+        poly: @Poly,
+        out: @mutable [u8],
+        out_offset: u64,
+        pair: u64
+    )
+        requires embed(out_offset) + 640 <= embed(out.length) && pair <= 128u64
+        terminates by 128u64 - pair
+    {
+        transition {
+            pair < 128u64 -> pack_step(poly, out, out_offset, pair),
+            _ -> {}
+        }
+
+        machine pack_step(
+            poly: @Poly,
+            out: @mutable [u8],
+            out_offset: u64,
+            pair: u64
+        )
+            requires embed(out_offset) + 640 <= embed(out.length) && pair < 128u64
+            terminates by 128u64 - pair
+        {
+            let v0: u32 = |dsa_poly|::sub_mod_q(GAMMA1, |dsa_poly|::get_coeff(poly, pair * 2u64)) % 1048576u32;
+            let v1: u32 = |dsa_poly|::sub_mod_q(GAMMA1, |dsa_poly|::get_coeff(poly, pair * 2u64 + 1u64)) % 1048576u32;
+            let pos: u64 = out_offset + pair * 5u64;
+            out[pos] = (v0 % 256u32) as u8;
+            out[pos + 1u64] = ((v0 / 256u32) % 256u32) as u8;
+            out[pos + 2u64] = ((v0 / 65536u32) + (v1 % 16u32) * 16u32) as u8;
+            out[pos + 3u64] = ((v1 / 16u32) % 256u32) as u8;
+            out[pos + 4u64] = (v1 / 4096u32) as u8;
+            pack_loop(poly, out, out_offset, pair + 1u64);
+        }
+    }
+}
+
+public machine unpack_gamma1_poly(
+    input: @[u8],
+    in_offset: u64,
+    out: @mutable Poly
+)
+    requires embed(in_offset) + 640 <= embed(input.length)
+    reaches none
+{
+    unpack_loop(input, in_offset, out, 0u64);
+
+    machine unpack_loop(
+        input: @[u8],
+        in_offset: u64,
+        out: @mutable Poly,
+        pair: u64
+    )
+        requires embed(in_offset) + 640 <= embed(input.length) && pair <= 128u64
+        terminates by 128u64 - pair
+    {
+        transition {
+            pair < 128u64 -> unpack_step(input, in_offset, out, pair),
+            _ -> {}
+        }
+
+        machine unpack_step(
+            input: @[u8],
+            in_offset: u64,
+            out: @mutable Poly,
+            pair: u64
+        )
+            requires embed(in_offset) + 640 <= embed(input.length) && pair < 128u64
+            terminates by 128u64 - pair
+        {
+            let pos: u64 = in_offset + pair * 5u64;
+            let b0: u32 = input[pos] as u32;
+            let b1: u32 = input[pos + 1u64] as u32;
+            let b2: u32 = input[pos + 2u64] as u32;
+            let b3: u32 = input[pos + 3u64] as u32;
+            let b4: u32 = input[pos + 4u64] as u32;
+            let v0: u32 = b0 + b1 * 256u32 + (b2 % 16u32) * 65536u32;
+            let v1: u32 = (b2 / 16u32) + b3 * 16u32 + b4 * 4096u32;
+            out.coeffs[pair * 2u64] = CoeffQ { value: |dsa_poly|::sub_mod_q(GAMMA1, v0) };
+            out.coeffs[pair * 2u64 + 1u64] = CoeffQ { value: |dsa_poly|::sub_mod_q(GAMMA1, v1) };
+            unpack_loop(input, in_offset, out, pair + 1u64);
+        }
+    }
+}
+
+// SimpleBitPack(w1, 4 bits/coeff) -> 128 bytes per poly (768 bytes for k = 6).
+public machine pack_w1_poly(
+    poly: @Poly,
+    out: @mutable [u8],
+    out_offset: u64
+)
+    requires embed(out_offset) + 128 <= embed(out.length)
+    reaches none
+{
+    pack_loop(poly, out, out_offset, 0u64);
+
+    machine pack_loop(
+        poly: @Poly,
+        out: @mutable [u8],
+        out_offset: u64,
+        pair: u64
+    )
+        requires embed(out_offset) + 128 <= embed(out.length) && pair <= 128u64
+        terminates by 128u64 - pair
+    {
+        transition {
+            pair < 128u64 -> pack_step(poly, out, out_offset, pair),
+            _ -> {}
+        }
+
+        machine pack_step(
+            poly: @Poly,
+            out: @mutable [u8],
+            out_offset: u64,
+            pair: u64
+        )
+            requires embed(out_offset) + 128 <= embed(out.length) && pair < 128u64
+            terminates by 128u64 - pair
+        {
+            let h0: u32 = |dsa_poly|::get_coeff(poly, pair * 2u64) % 16u32;
+            let h1: u32 = |dsa_poly|::get_coeff(poly, pair * 2u64 + 1u64) % 16u32;
+            out[out_offset + pair] = (h0 + h1 * 16u32) as u8;
+            pack_loop(poly, out, out_offset, pair + 1u64);
+        }
+    }
+}
+
+// Strict FIPS 204 Algorithm 21: HintBitUnpack (61 bytes -> 6 * 256 hint bits).
+// Rejects non-monotonic indices, out-of-range endpoints, or non-zero padding bytes.
+public machine unpack_hints_strict(
+    sig: @[u8; 3309],
+    hints_out: @mutable [[u8; 256]; 6]
+) -> bool8
+    reaches none
+{
+    clear_polys(hints_out, 0u64);
+    let result: u64 = decode_rows(sig, hints_out, 0u64, 0u64);
+    transition result <= OMEGA_MAX {
+        true -> check_zero_padding(sig, result),
+        false -> false
+    }
+
+    machine clear_polys(
+        hints: @mutable [[u8; 256]; 6],
+        row: u64
+    )
+        requires row <= 6u64
+        terminates by 6u64 - row
+    {
+        transition {
+            row < 6u64 -> clear_row_step(hints, row),
+            _ -> {}
+        }
+
+        machine clear_row_step(
+            hints: @mutable [[u8; 256]; 6],
+            row: u64
+        )
+            requires row < 6u64
+            terminates by 6u64 - row
+        {
+            clear_bytes(@mutable hints[row], 0u64);
+            clear_polys(hints, row + 1u64);
+        }
+
+        machine clear_bytes(
+            row_buf: @mutable [u8; 256],
+            idx: u64
+        )
+            requires idx <= 256u64
+            terminates by 256u64 - idx
+        {
+            transition {
+                idx < 256u64 -> clear_byte_step(row_buf, idx),
+                _ -> {}
+            }
+
+            machine clear_byte_step(
+                row_buf: @mutable [u8; 256],
+                idx: u64
+            )
+                requires idx < 256u64
+                terminates by 256u64 - idx
+            {
+                row_buf[idx] = 0u8;
+                clear_bytes(row_buf, idx + 1u64);
+            }
+        }
+    }
+
+    // Returns final cursor <= 55 on success, or 99 on any malformed hint encoding.
+    machine decode_rows(
+        sig: @[u8; 3309],
+        hints: @mutable [[u8; 256]; 6],
+        row: u64,
+        cursor: u64
+    ) -> u64
+        requires row <= 6u64 && cursor <= 55u64
+        terminates by 6u64 - row
+    {
+        transition {
+            row < 6u64 -> decode_row_step(sig, hints, row, cursor),
+            _ -> cursor
+        }
+
+        machine decode_row_step(
+            sig: @[u8; 3309],
+            hints: @mutable [[u8; 256]; 6],
+            row: u64,
+            cursor: u64
+        ) -> u64
+            requires row < 6u64 && cursor <= 55u64
+            terminates by 6u64 - row
+        {
+            // Hint section starts at offset 48 + 5 * 640 = 3248. Endpoints at 3248 + 55 + row.
+            let end_val: u64 = sig[3303u64 + row] as u64;
+            transition end_val < cursor || end_val > OMEGA_MAX {
+                true -> 99u64,
+                false -> run_row_indices(sig, hints, row, cursor, end_val)
+            }
+        }
+
+        machine run_row_indices(
+            sig: @[u8; 3309],
+            hints: @mutable [[u8; 256]; 6],
+            row: u64,
+            cursor: u64,
+            end_val: u64
+        ) -> u64
+            requires row < 6u64 && cursor <= end_val && end_val <= 55u64
+            terminates by 6u64 - row
+        {
+            let row_ok: bool8 = read_indices(sig, @mutable hints[row], cursor, end_val, 0u64, false);
+            transition row_ok {
+                true -> decode_rows(sig, hints, row + 1u64, end_val),
+                false -> 99u64
+            }
+        }
+
+        machine read_indices(
+            sig: @[u8; 3309],
+            row_buf: @mutable [u8; 256],
+            pos: u64,
+            end_val: u64,
+            prev: u64,
+            has_prev: bool8
+        ) -> bool8
+            requires pos <= end_val && end_val <= 55u64
+            terminates by end_val - pos
+        {
+            transition {
+                pos < end_val -> read_step(sig, row_buf, pos, end_val, prev, has_prev),
+                _ -> true
+            }
+
+            machine read_step(
+                sig: @[u8; 3309],
+                row_buf: @mutable [u8; 256],
+                pos: u64,
+                end_val: u64,
+                prev: u64,
+                has_prev: bool8
+            ) -> bool8
+                requires pos < end_val && end_val <= 55u64
+                terminates by end_val - pos
+            {
+                let idx: u64 = sig[3248u64 + pos] as u64;
+                let monotonic: bool8 = !has_prev || idx > prev;
+                transition monotonic {
+                    false -> false,
+                    true -> record_index(sig, row_buf, pos, end_val, idx)
+                }
+
+                machine record_index(
+                    sig: @[u8; 3309],
+                    row_buf: @mutable [u8; 256],
+                    pos: u64,
+                    end_val: u64,
+                    idx: u64
+                ) -> bool8
+                    requires pos < end_val && end_val <= 55u64 && idx < 256u64
+                    terminates by end_val - pos
+                {
+                    row_buf[idx] = 1u8;
+                    read_indices(sig, row_buf, pos + 1u64, end_val, idx, true)
+                }
+            }
+        }
+    }
+
+    machine check_zero_padding(
+        sig: @[u8; 3309],
+        pos: u64
+    ) -> bool8
+        requires pos <= 55u64
+        terminates by 55u64 - pos
+    {
+        transition {
+            pos < 55u64 -> pad_step(sig, pos),
+            _ -> true
+        }
+
+        machine pad_step(
+            sig: @[u8; 3309],
+            pos: u64
+        ) -> bool8
+            requires pos < 55u64
+            terminates by 55u64 - pos
+        {
+            transition sig[3248u64 + pos] == 0u8 {
+                true -> check_zero_padding(sig, pos + 1u64),
+                false -> false
+            }
+        }
+    }
+}
+
+// Constant-time 48-byte comparison for c_tilde verification.
+public machine equal48(
+    first: @[u8; 48],
+    second: @[u8; 48]
+) -> bool8
+    reaches none
+{
+    diff_loop(first, second, 0u64, 0u8) == 0u8
+
+    machine diff_loop(
+        first: @[u8; 48],
+        second: @[u8; 48],
+        index: u64,
+        acc: u8
+    ) -> u8
+        requires index <= 48u64
+        terminates by 48u64 - index
+    {
+        transition {
+            index < 48u64 -> diff_step(first, second, index, acc),
+            _ -> acc
+        }
+
+        machine diff_step(
+            first: @[u8; 48],
+            second: @[u8; 48],
+            index: u64,
+            acc: u8
+        ) -> u8
+            requires index < 48u64
+            terminates by 48u64 - index
+        {
+            diff_loop(first, second, index + 1u64, acc | (first[index] ^ second[index]))
+        }
+    }
+}

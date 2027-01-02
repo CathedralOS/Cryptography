@@ -36,120 +36,142 @@ machine load_le32(
     (first as u32) + (second as u32) * 256 + (third as u32) * 65536 + (fourth as u32) * 16777216
 }
 
-machine store_le32(
-    word: u32
-) -> [u8; 4]
-    ensures result[0] == ((word & 255) as u8)
-    ensures result[1] == (((word >> 8) & 255) as u8)
-    ensures result[2] == (((word >> 16) & 255) as u8)
-    ensures result[3] == (((word >> 24) & 255) as u8)
+// Secrecy-polymorphic ChaCha20 / HChaCha20 core parameterized over
+// `const S: |secret|::Secrecy`. Instantiating at `PUBLIC` preserves every
+// arithmetic and serialization proof; instantiating at `SECRET` keeps every
+// quarter-round register typed as `Secret<u32>`, engaging Omega's x86-64 DOIT
+// and AArch64 DIT data-oblivious lowering and peephole guards.
+
+data QuarterWords<const S: |secret|::Secrecy> [copy] {
+    first: |secret|::Classified<u32, S>;
+    second: |secret|::Classified<u32, S>;
+    third: |secret|::Classified<u32, S>;
+    fourth: |secret|::Classified<u32, S>;
+}
+
+data BlockState<const S: |secret|::Secrecy> [copy] {
+    w0: |secret|::Classified<u32, S>;
+    w1: |secret|::Classified<u32, S>;
+    w2: |secret|::Classified<u32, S>;
+    w3: |secret|::Classified<u32, S>;
+    w4: |secret|::Classified<u32, S>;
+    w5: |secret|::Classified<u32, S>;
+    w6: |secret|::Classified<u32, S>;
+    w7: |secret|::Classified<u32, S>;
+    w8: |secret|::Classified<u32, S>;
+    w9: |secret|::Classified<u32, S>;
+    w10: |secret|::Classified<u32, S>;
+    w11: |secret|::Classified<u32, S>;
+    w12: |secret|::Classified<u32, S>;
+    w13: |secret|::Classified<u32, S>;
+    w14: |secret|::Classified<u32, S>;
+    w15: |secret|::Classified<u32, S>;
+}
+
+machine load_le32_core<const S: |secret|::Secrecy>(
+    b0: |secret|::Classified<u8, S>,
+    b1: |secret|::Classified<u8, S>,
+    b2: |secret|::Classified<u8, S>,
+    b3: |secret|::Classified<u8, S>
+) -> |secret|::Classified<u32, S>
     reaches none
 {
+    let w0: |secret|::Classified<u32, S> = b0 as |secret|::Classified<u32, S>;
+    let w1: |secret|::Classified<u32, S> = (b1 as |secret|::Classified<u32, S>) <<% 8u32;
+    let w2: |secret|::Classified<u32, S> = (b2 as |secret|::Classified<u32, S>) <<% 16u32;
+    let w3: |secret|::Classified<u32, S> = (b3 as |secret|::Classified<u32, S>) <<% 24u32;
+    w0 | w1 | w2 | w3
+}
+
+machine store_le32_core<const S: |secret|::Secrecy>(
+    word: |secret|::Classified<u32, S>
+) -> [|secret|::Classified<u8, S>; 4]
+    ensures result[0] == ((word & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>)
+    ensures result[1] == (((word >> 8u32) & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>)
+    ensures result[2] == (((word >> 16u32) & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>)
+    ensures result[3] == (((word >> 24u32) & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>)
+    reaches none
+{
+    let mask: |secret|::Classified<u32, S> = 255u32 as |secret|::Classified<u32, S>;
     [
-        (word & 255) as u8,
-        ((word >> 8) & 255) as u8,
-        ((word >> 16) & 255) as u8,
-        ((word >> 24) & 255) as u8
+        (word & mask) as |secret|::Classified<u8, S>,
+        ((word >> 8u32) & mask) as |secret|::Classified<u8, S>,
+        ((word >> 16u32) & mask) as |secret|::Classified<u8, S>,
+        ((word >> 24u32) & mask) as |secret|::Classified<u8, S>
     ]
 }
 
-data QuarterWords [copy] {
-    first: u32;
-    second: u32;
-    third: u32;
-    fourth: u32;
-}
-
 // RFC 8439 section 2.1 quarter round split into its two proved half-rounds.
-machine quarter_half_16_12(
-    first: u32,
-    second: u32,
-    third: u32,
-    fourth: u32
-) -> QuarterWords
+machine quarter_half_16_12_core<const S: |secret|::Secrecy>(
+    first: |secret|::Classified<u32, S>,
+    second: |secret|::Classified<u32, S>,
+    third: |secret|::Classified<u32, S>,
+    fourth: |secret|::Classified<u32, S>
+) -> QuarterWords<S>
     ensures result.first == first +% second
-    ensures result.fourth == (((fourth ^ result.first) <<% 16) | ((fourth ^ result.first) >> 16))
+    ensures result.fourth == (((fourth ^ result.first) <<% 16u32) | ((fourth ^ result.first) >> 16u32))
     ensures result.third == third +% result.fourth
-    ensures result.second == (((second ^ result.third) <<% 12) | ((second ^ result.third) >> 20))
+    ensures result.second == (((second ^ result.third) <<% 12u32) | ((second ^ result.third) >> 20u32))
     reaches none
 {
-    let a1: u32 = first +% second;
-    let x1: u32 = fourth ^ a1;
-    let d1: u32 = (x1 <<% 16) | (x1 >> 16);
-    let c1: u32 = third +% d1;
-    let x2: u32 = second ^ c1;
-    let b1: u32 = (x2 <<% 12) | (x2 >> 20);
+    let a1: |secret|::Classified<u32, S> = first +% second;
+    let x1: |secret|::Classified<u32, S> = fourth ^ a1;
+    let d1: |secret|::Classified<u32, S> = (x1 <<% 16u32) | (x1 >> 16u32);
+    let c1: |secret|::Classified<u32, S> = third +% d1;
+    let x2: |secret|::Classified<u32, S> = second ^ c1;
+    let b1: |secret|::Classified<u32, S> = (x2 <<% 12u32) | (x2 >> 20u32);
     QuarterWords { first: a1, second: b1, third: c1, fourth: d1 }
 }
 
-machine quarter_half_8_7(
-    first: u32,
-    second: u32,
-    third: u32,
-    fourth: u32
-) -> QuarterWords
+machine quarter_half_8_7_core<const S: |secret|::Secrecy>(
+    first: |secret|::Classified<u32, S>,
+    second: |secret|::Classified<u32, S>,
+    third: |secret|::Classified<u32, S>,
+    fourth: |secret|::Classified<u32, S>
+) -> QuarterWords<S>
     ensures result.first == first +% second
-    ensures result.fourth == (((fourth ^ result.first) <<% 8) | ((fourth ^ result.first) >> 24))
+    ensures result.fourth == (((fourth ^ result.first) <<% 8u32) | ((fourth ^ result.first) >> 24u32))
     ensures result.third == third +% result.fourth
-    ensures result.second == (((second ^ result.third) <<% 7) | ((second ^ result.third) >> 25))
+    ensures result.second == (((second ^ result.third) <<% 7u32) | ((second ^ result.third) >> 25u32))
     reaches none
 {
-    let a2: u32 = first +% second;
-    let x3: u32 = fourth ^ a2;
-    let d2: u32 = (x3 <<% 8) | (x3 >> 24);
-    let c2: u32 = third +% d2;
-    let x4: u32 = second ^ c2;
-    let b2: u32 = (x4 <<% 7) | (x4 >> 25);
+    let a2: |secret|::Classified<u32, S> = first +% second;
+    let x3: |secret|::Classified<u32, S> = fourth ^ a2;
+    let d2: |secret|::Classified<u32, S> = (x3 <<% 8u32) | (x3 >> 24u32);
+    let c2: |secret|::Classified<u32, S> = third +% d2;
+    let x4: |secret|::Classified<u32, S> = second ^ c2;
+    let b2: |secret|::Classified<u32, S> = (x4 <<% 7u32) | (x4 >> 25u32);
     QuarterWords { first: a2, second: b2, third: c2, fourth: d2 }
 }
 
-machine quarter_round(
-    first: u32,
-    second: u32,
-    third: u32,
-    fourth: u32
-) -> QuarterWords
+machine quarter_round_core<const S: |secret|::Secrecy>(
+    first: |secret|::Classified<u32, S>,
+    second: |secret|::Classified<u32, S>,
+    third: |secret|::Classified<u32, S>,
+    fourth: |secret|::Classified<u32, S>
+) -> QuarterWords<S>
     reaches none
 {
-    let mid: QuarterWords = quarter_half_16_12(first, second, third, fourth);
-    quarter_half_8_7(mid.first, mid.second, mid.third, mid.fourth)
+    let mid: QuarterWords<S> = quarter_half_16_12_core::<S>(first, second, third, fourth);
+    quarter_half_8_7_core::<S>(mid.first, mid.second, mid.third, mid.fourth)
 }
 
-data BlockState [copy] {
-    w0: u32;
-    w1: u32;
-    w2: u32;
-    w3: u32;
-    w4: u32;
-    w5: u32;
-    w6: u32;
-    w7: u32;
-    w8: u32;
-    w9: u32;
-    w10: u32;
-    w11: u32;
-    w12: u32;
-    w13: u32;
-    w14: u32;
-    w15: u32;
-}
-
-machine double_round(
-    state: BlockState
-) -> BlockState
+machine double_round_core<const S: |secret|::Secrecy>(
+    state: BlockState<S>
+) -> BlockState<S>
     reaches none
 {
     // Column rounds: (0,4,8,12), (1,5,9,13), (2,6,10,14), (3,7,11,15)
-    let col0: QuarterWords = quarter_round(state.w0, state.w4, state.w8, state.w12);
-    let col1: QuarterWords = quarter_round(state.w1, state.w5, state.w9, state.w13);
-    let col2: QuarterWords = quarter_round(state.w2, state.w6, state.w10, state.w14);
-    let col3: QuarterWords = quarter_round(state.w3, state.w7, state.w11, state.w15);
+    let col0: QuarterWords<S> = quarter_round_core::<S>(state.w0, state.w4, state.w8, state.w12);
+    let col1: QuarterWords<S> = quarter_round_core::<S>(state.w1, state.w5, state.w9, state.w13);
+    let col2: QuarterWords<S> = quarter_round_core::<S>(state.w2, state.w6, state.w10, state.w14);
+    let col3: QuarterWords<S> = quarter_round_core::<S>(state.w3, state.w7, state.w11, state.w15);
 
     // Diagonal rounds: (0,5,10,15), (1,6,11,12), (2,7,8,13), (3,4,9,14)
-    let diag0: QuarterWords = quarter_round(col0.first, col1.second, col2.third, col3.fourth);
-    let diag1: QuarterWords = quarter_round(col1.first, col2.second, col3.third, col0.fourth);
-    let diag2: QuarterWords = quarter_round(col2.first, col3.second, col0.third, col1.fourth);
-    let diag3: QuarterWords = quarter_round(col3.first, col0.second, col1.third, col2.fourth);
+    let diag0: QuarterWords<S> = quarter_round_core::<S>(col0.first, col1.second, col2.third, col3.fourth);
+    let diag1: QuarterWords<S> = quarter_round_core::<S>(col1.first, col2.second, col3.third, col0.fourth);
+    let diag2: QuarterWords<S> = quarter_round_core::<S>(col2.first, col3.second, col0.third, col1.fourth);
+    let diag3: QuarterWords<S> = quarter_round_core::<S>(col3.first, col0.second, col1.third, col2.fourth);
 
     BlockState {
         w0: diag0.first,
@@ -171,10 +193,10 @@ machine double_round(
     }
 }
 
-machine run_double_rounds(
-    state: BlockState,
+machine run_double_rounds_core<const S: |secret|::Secrecy>(
+    state: BlockState<S>,
     remaining: u64
-) -> BlockState
+) -> BlockState<S>
     requires remaining <= 10
     terminates by remaining
     reaches none
@@ -185,24 +207,24 @@ machine run_double_rounds(
     }
 
     machine step(
-        state: BlockState,
+        state: BlockState<S>,
         remaining: u64
-    ) -> BlockState
+    ) -> BlockState<S>
         requires remaining > 0 && remaining <= 10
         terminates by remaining
     {
-        let next_state: BlockState = double_round(state);
-        run_double_rounds(next_state, remaining - 1)
+        let next_state: BlockState<S> = double_round_core::<S>(state);
+        run_double_rounds_core::<S>(next_state, remaining - 1)
     }
 }
 
 // RFC 8439 section 2.3 initial state matrix: "expand 32-byte k", 256-bit key,
 // 32-bit counter, 96-bit nonce.
-machine init_state(
+machine init_state_public(
     key: @[u8; 32],
     counter: u32,
     nonce: @[u8; 12]
-) -> BlockState
+) -> BlockState<|secret|::Secrecy::Public>
     ensures embed(result.w0) == 0x65 + 0x78 * 256 + 0x70 * 65536 + 0x61 * 16777216
     ensures embed(result.w1) == 0x6e + 0x64 * 256 + 0x20 * 65536 + 0x33 * 16777216
     ensures embed(result.w2) == 0x32 + 0x2d * 256 + 0x62 * 65536 + 0x79 * 16777216
@@ -230,10 +252,63 @@ machine init_state(
     }
 }
 
-machine add_initial(
-    working: BlockState,
-    initial: BlockState
-) -> BlockState
+machine init_state_core<const S: |secret|::Secrecy>(
+    key: @[|secret|::Classified<u8, S>; 32],
+    counter: u32,
+    nonce: @[u8; 12]
+) -> BlockState<S>
+    reaches none
+{
+    BlockState {
+        w0: CONST_0 as |secret|::Classified<u32, S>,
+        w1: CONST_1 as |secret|::Classified<u32, S>,
+        w2: CONST_2 as |secret|::Classified<u32, S>,
+        w3: CONST_3 as |secret|::Classified<u32, S>,
+        w4: load_le32_core::<S>(key[0], key[1], key[2], key[3]),
+        w5: load_le32_core::<S>(key[4], key[5], key[6], key[7]),
+        w6: load_le32_core::<S>(key[8], key[9], key[10], key[11]),
+        w7: load_le32_core::<S>(key[12], key[13], key[14], key[15]),
+        w8: load_le32_core::<S>(key[16], key[17], key[18], key[19]),
+        w9: load_le32_core::<S>(key[20], key[21], key[22], key[23]),
+        w10: load_le32_core::<S>(key[24], key[25], key[26], key[27]),
+        w11: load_le32_core::<S>(key[28], key[29], key[30], key[31]),
+        w12: counter as |secret|::Classified<u32, S>,
+        w13: load_le32(nonce[0], nonce[1], nonce[2], nonce[3]) as |secret|::Classified<u32, S>,
+        w14: load_le32(nonce[4], nonce[5], nonce[6], nonce[7]) as |secret|::Classified<u32, S>,
+        w15: load_le32(nonce[8], nonce[9], nonce[10], nonce[11]) as |secret|::Classified<u32, S>
+    }
+}
+
+machine init_hchacha_core<const S: |secret|::Secrecy>(
+    key: @[|secret|::Classified<u8, S>; 32],
+    nonce16: @[u8; 16]
+) -> BlockState<S>
+    reaches none
+{
+    BlockState {
+        w0: CONST_0 as |secret|::Classified<u32, S>,
+        w1: CONST_1 as |secret|::Classified<u32, S>,
+        w2: CONST_2 as |secret|::Classified<u32, S>,
+        w3: CONST_3 as |secret|::Classified<u32, S>,
+        w4: load_le32_core::<S>(key[0], key[1], key[2], key[3]),
+        w5: load_le32_core::<S>(key[4], key[5], key[6], key[7]),
+        w6: load_le32_core::<S>(key[8], key[9], key[10], key[11]),
+        w7: load_le32_core::<S>(key[12], key[13], key[14], key[15]),
+        w8: load_le32_core::<S>(key[16], key[17], key[18], key[19]),
+        w9: load_le32_core::<S>(key[20], key[21], key[22], key[23]),
+        w10: load_le32_core::<S>(key[24], key[25], key[26], key[27]),
+        w11: load_le32_core::<S>(key[28], key[29], key[30], key[31]),
+        w12: load_le32(nonce16[0], nonce16[1], nonce16[2], nonce16[3]) as |secret|::Classified<u32, S>,
+        w13: load_le32(nonce16[4], nonce16[5], nonce16[6], nonce16[7]) as |secret|::Classified<u32, S>,
+        w14: load_le32(nonce16[8], nonce16[9], nonce16[10], nonce16[11]) as |secret|::Classified<u32, S>,
+        w15: load_le32(nonce16[12], nonce16[13], nonce16[14], nonce16[15]) as |secret|::Classified<u32, S>
+    }
+}
+
+machine add_initial_core<const S: |secret|::Secrecy>(
+    working: BlockState<S>,
+    initial: BlockState<S>
+) -> BlockState<S>
     ensures result.w0 == working.w0 +% initial.w0
     ensures result.w1 == working.w1 +% initial.w1
     ensures result.w2 == working.w2 +% initial.w2
@@ -272,38 +347,39 @@ machine add_initial(
     }
 }
 
-let word_le_bytes(output: [u8; 64], offset: u64, word: u32): |proof|::Strict<0> = output[offset] == ((word & 255) as u8) && output[offset + 1] == (((word >> 8) & 255) as u8)
-    && output[offset + 2] == (((word >> 16) & 255) as u8) && output[offset + 3] == (((word >> 24) & 255) as u8);
+let word_le_bytes < const S: |secret|::Secrecy >(output: [|secret|::Classified<u8, S>; 64], offset: u64, word: |secret|::Classified<u32, S>): |proof|::Strict<0> = output[offset] == ((word & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>)
+    && output[offset + 1] == (((word >> 8u32) & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>) && output[offset + 2] == (((word >> 16u32) & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>)
+    && output[offset + 3] == (((word >> 24u32) & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>);
 
-machine serialize(
-    state: BlockState
-) -> [u8; 64]
-    ensures word_le_bytes(result, 0, state.w0) && word_le_bytes(result, 4, state.w1)
-    ensures word_le_bytes(result, 8, state.w2) && word_le_bytes(result, 12, state.w3)
-    ensures word_le_bytes(result, 16, state.w4) && word_le_bytes(result, 20, state.w5)
-    ensures word_le_bytes(result, 24, state.w6) && word_le_bytes(result, 28, state.w7)
-    ensures word_le_bytes(result, 32, state.w8) && word_le_bytes(result, 36, state.w9)
-    ensures word_le_bytes(result, 40, state.w10) && word_le_bytes(result, 44, state.w11)
-    ensures word_le_bytes(result, 48, state.w12) && word_le_bytes(result, 52, state.w13)
-    ensures word_le_bytes(result, 56, state.w14) && word_le_bytes(result, 60, state.w15)
+machine serialize_core<const S: |secret|::Secrecy>(
+    state: BlockState<S>
+) -> [|secret|::Classified<u8, S>; 64]
+    ensures word_le_bytes::<S>(result, 0, state.w0) && word_le_bytes::<S>(result, 4, state.w1)
+    ensures word_le_bytes::<S>(result, 8, state.w2) && word_le_bytes::<S>(result, 12, state.w3)
+    ensures word_le_bytes::<S>(result, 16, state.w4) && word_le_bytes::<S>(result, 20, state.w5)
+    ensures word_le_bytes::<S>(result, 24, state.w6) && word_le_bytes::<S>(result, 28, state.w7)
+    ensures word_le_bytes::<S>(result, 32, state.w8) && word_le_bytes::<S>(result, 36, state.w9)
+    ensures word_le_bytes::<S>(result, 40, state.w10) && word_le_bytes::<S>(result, 44, state.w11)
+    ensures word_le_bytes::<S>(result, 48, state.w12) && word_le_bytes::<S>(result, 52, state.w13)
+    ensures word_le_bytes::<S>(result, 56, state.w14) && word_le_bytes::<S>(result, 60, state.w15)
     reaches none
 {
-    let b0: [u8; 4] = store_le32(state.w0);
-    let b1: [u8; 4] = store_le32(state.w1);
-    let b2: [u8; 4] = store_le32(state.w2);
-    let b3: [u8; 4] = store_le32(state.w3);
-    let b4: [u8; 4] = store_le32(state.w4);
-    let b5: [u8; 4] = store_le32(state.w5);
-    let b6: [u8; 4] = store_le32(state.w6);
-    let b7: [u8; 4] = store_le32(state.w7);
-    let b8: [u8; 4] = store_le32(state.w8);
-    let b9: [u8; 4] = store_le32(state.w9);
-    let b10: [u8; 4] = store_le32(state.w10);
-    let b11: [u8; 4] = store_le32(state.w11);
-    let b12: [u8; 4] = store_le32(state.w12);
-    let b13: [u8; 4] = store_le32(state.w13);
-    let b14: [u8; 4] = store_le32(state.w14);
-    let b15: [u8; 4] = store_le32(state.w15);
+    let b0: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w0);
+    let b1: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w1);
+    let b2: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w2);
+    let b3: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w3);
+    let b4: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w4);
+    let b5: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w5);
+    let b6: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w6);
+    let b7: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w7);
+    let b8: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w8);
+    let b9: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w9);
+    let b10: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w10);
+    let b11: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w11);
+    let b12: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w12);
+    let b13: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w13);
+    let b14: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w14);
+    let b15: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(state.w15);
     [
         b0[0],
         b0[1],
@@ -372,56 +448,19 @@ machine serialize(
     ]
 }
 
-public machine block(
-    key: @[u8; 32],
-    counter: u32,
-    nonce: @[u8; 12]
-) -> [u8; 64]
+machine serialize_hchacha_core<const S: |secret|::Secrecy>(
+    mixed: BlockState<S>
+) -> [|secret|::Classified<u8, S>; 32]
     reaches none
 {
-    let initial: BlockState = init_state(key, counter, nonce);
-    let mixed: BlockState = run_double_rounds(initial, 10);
-    let finished: BlockState = add_initial(mixed, initial);
-    serialize(finished)
-}
-
-// draft-irtf-cfrg-xchacha §2.2: HChaCha20 subkey derivation.
-// Initializes the ChaCha20 matrix with the 32-byte key and 16-byte input
-// nonce, runs 20 rounds WITHOUT adding the initial state back, and returns
-// words 0..3 and 12..15 serialized in little-endian (32 bytes).
-public machine hchacha20(
-    key: @[u8; 32],
-    nonce16: @[u8; 16]
-) -> [u8; 32]
-    reaches none
-{
-    let initial: BlockState = BlockState {
-        w0: CONST_0,
-        w1: CONST_1,
-        w2: CONST_2,
-        w3: CONST_3,
-        w4: load_le32(key[0], key[1], key[2], key[3]),
-        w5: load_le32(key[4], key[5], key[6], key[7]),
-        w6: load_le32(key[8], key[9], key[10], key[11]),
-        w7: load_le32(key[12], key[13], key[14], key[15]),
-        w8: load_le32(key[16], key[17], key[18], key[19]),
-        w9: load_le32(key[20], key[21], key[22], key[23]),
-        w10: load_le32(key[24], key[25], key[26], key[27]),
-        w11: load_le32(key[28], key[29], key[30], key[31]),
-        w12: load_le32(nonce16[0], nonce16[1], nonce16[2], nonce16[3]),
-        w13: load_le32(nonce16[4], nonce16[5], nonce16[6], nonce16[7]),
-        w14: load_le32(nonce16[8], nonce16[9], nonce16[10], nonce16[11]),
-        w15: load_le32(nonce16[12], nonce16[13], nonce16[14], nonce16[15])
-    };
-    let mixed: BlockState = run_double_rounds(initial, 10);
-    let b0: [u8; 4] = store_le32(mixed.w0);
-    let b1: [u8; 4] = store_le32(mixed.w1);
-    let b2: [u8; 4] = store_le32(mixed.w2);
-    let b3: [u8; 4] = store_le32(mixed.w3);
-    let b12: [u8; 4] = store_le32(mixed.w12);
-    let b13: [u8; 4] = store_le32(mixed.w13);
-    let b14: [u8; 4] = store_le32(mixed.w14);
-    let b15: [u8; 4] = store_le32(mixed.w15);
+    let b0: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(mixed.w0);
+    let b1: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(mixed.w1);
+    let b2: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(mixed.w2);
+    let b3: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(mixed.w3);
+    let b12: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(mixed.w12);
+    let b13: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(mixed.w13);
+    let b14: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(mixed.w14);
+    let b15: [|secret|::Classified<u8, S>; 4] = store_le32_core::<S>(mixed.w15);
     [
         b0[0],
         b0[1],
@@ -456,6 +495,60 @@ public machine hchacha20(
         b15[2],
         b15[3]
     ]
+}
+
+public machine block(
+    key: @[u8; 32],
+    counter: u32,
+    nonce: @[u8; 12]
+) -> [u8; 64]
+    reaches none
+{
+    let initial: BlockState<|secret|::Secrecy::Public> = init_state_public(key, counter, nonce);
+    let mixed: BlockState<|secret|::Secrecy::Public> = run_double_rounds_core::<|secret|::Secrecy::Public>(initial, 10);
+    let finished: BlockState<|secret|::Secrecy::Public> = add_initial_core::<|secret|::Secrecy::Public>(mixed, initial);
+    serialize_core::<|secret|::Secrecy::Public>(finished)
+}
+
+// End-to-end `Secret<u32>` ChaCha20 block function (`reaches none`).
+public machine block_secret(
+    key: @[|secret|::Secret<u8>; 32],
+    counter: u32,
+    nonce: @[u8; 12]
+) -> [|secret|::Secret<u8>; 64]
+    reaches none
+{
+    let initial: BlockState<|secret|::Secrecy::Secret> = init_state_core::<|secret|::Secrecy::Secret>(key, counter, nonce);
+    let mixed: BlockState<|secret|::Secrecy::Secret> = run_double_rounds_core::<|secret|::Secrecy::Secret>(initial, 10);
+    let finished: BlockState<|secret|::Secrecy::Secret> = add_initial_core::<|secret|::Secrecy::Secret>(mixed, initial);
+    serialize_core::<|secret|::Secrecy::Secret>(finished)
+}
+
+// draft-irtf-cfrg-xchacha §2.2: HChaCha20 subkey derivation.
+// Initializes the ChaCha20 matrix with the 32-byte key and 16-byte input
+// nonce, runs 20 rounds WITHOUT adding the initial state back, and returns
+// words 0..3 and 12..15 serialized in little-endian (32 bytes).
+public machine hchacha20(
+    key: @[u8; 32],
+    nonce16: @[u8; 16]
+) -> [u8; 32]
+    reaches none
+{
+    let initial: BlockState<|secret|::Secrecy::Public> = init_hchacha_core::<|secret|::Secrecy::Public>(key, nonce16);
+    let mixed: BlockState<|secret|::Secrecy::Public> = run_double_rounds_core::<|secret|::Secrecy::Public>(initial, 10);
+    serialize_hchacha_core::<|secret|::Secrecy::Public>(mixed)
+}
+
+// End-to-end `Secret<u32>` HChaCha20 subkey derivation (`reaches none`).
+public machine hchacha20_secret(
+    key: @[|secret|::Secret<u8>; 32],
+    nonce16: @[u8; 16]
+) -> [|secret|::Secret<u8>; 32]
+    reaches none
+{
+    let initial: BlockState<|secret|::Secrecy::Secret> = init_hchacha_core::<|secret|::Secrecy::Secret>(key, nonce16);
+    let mixed: BlockState<|secret|::Secrecy::Secret> = run_double_rounds_core::<|secret|::Secrecy::Secret>(initial, 10);
+    serialize_hchacha_core::<|secret|::Secrecy::Secret>(mixed)
 }
 
 // XOR input with the ChaCha20 keystream starting at initial_counter.
@@ -647,329 +740,4 @@ machine xor_bytes_in_place(
         buffer[index] = xor_byte(buffer[index], keystream[index]);
         xor_bytes_in_place(keystream, buffer, index + 1)
     }
-}
-
-// ---------------------------------------------------------------------------
-// End-to-end `Secret<u32>` ChaCha20 & HChaCha20 cores (`reaches none`).
-// Every quarter-round register stays typed as `Secret<u32>`, engaging Omega's
-// x86-64 DOIT and AArch64 DIT data-oblivious lowering and peephole guards.
-// ---------------------------------------------------------------------------
-
-data SecretQuarterWords [copy] {
-    first: |secret|::Secret<u32>;
-    second: |secret|::Secret<u32>;
-    third: |secret|::Secret<u32>;
-    fourth: |secret|::Secret<u32>;
-}
-
-data SecretBlockState [copy] {
-    w0: |secret|::Secret<u32>;
-    w1: |secret|::Secret<u32>;
-    w2: |secret|::Secret<u32>;
-    w3: |secret|::Secret<u32>;
-    w4: |secret|::Secret<u32>;
-    w5: |secret|::Secret<u32>;
-    w6: |secret|::Secret<u32>;
-    w7: |secret|::Secret<u32>;
-    w8: |secret|::Secret<u32>;
-    w9: |secret|::Secret<u32>;
-    w10: |secret|::Secret<u32>;
-    w11: |secret|::Secret<u32>;
-    w12: |secret|::Secret<u32>;
-    w13: |secret|::Secret<u32>;
-    w14: |secret|::Secret<u32>;
-    w15: |secret|::Secret<u32>;
-}
-
-machine load_le32_secret(
-    b0: |secret|::Secret<u8>,
-    b1: |secret|::Secret<u8>,
-    b2: |secret|::Secret<u8>,
-    b3: |secret|::Secret<u8>
-) -> |secret|::Secret<u32>
-    reaches none
-{
-    let w0: |secret|::Secret<u32> = b0 as |secret|::Secret<u32>;
-    let w1: |secret|::Secret<u32> = (b1 as |secret|::Secret<u32>) <<% 8u32;
-    let w2: |secret|::Secret<u32> = (b2 as |secret|::Secret<u32>) <<% 16u32;
-    let w3: |secret|::Secret<u32> = (b3 as |secret|::Secret<u32>) <<% 24u32;
-    w0 | w1 | w2 | w3
-}
-
-machine store_le32_secret(
-    word: |secret|::Secret<u32>
-) -> [|secret|::Secret<u8>; 4]
-    reaches none
-{
-    let mask: |secret|::Secret<u32> = 0xFFu32 as |secret|::Secret<u32>;
-    [
-        (word & mask) as |secret|::Secret<u8>,
-        ((word >> 8u32) & mask) as |secret|::Secret<u8>,
-        ((word >> 16u32) & mask) as |secret|::Secret<u8>,
-        ((word >> 24u32) & mask) as |secret|::Secret<u8>
-    ]
-}
-
-machine secret_quarter_round(
-    a0: |secret|::Secret<u32>,
-    b0: |secret|::Secret<u32>,
-    c0: |secret|::Secret<u32>,
-    d0: |secret|::Secret<u32>
-) -> SecretQuarterWords
-    reaches none
-{
-    let a1: |secret|::Secret<u32> = a0 +% b0;
-    let x1: |secret|::Secret<u32> = d0 ^ a1;
-    let d1: |secret|::Secret<u32> = (x1 <<% 16u32) | (x1 >> 16u32);
-    let c1: |secret|::Secret<u32> = c0 +% d1;
-    let x2: |secret|::Secret<u32> = b0 ^ c1;
-    let b1: |secret|::Secret<u32> = (x2 <<% 12u32) | (x2 >> 20u32);
-    let a2: |secret|::Secret<u32> = a1 +% b1;
-    let x3: |secret|::Secret<u32> = d1 ^ a2;
-    let d2: |secret|::Secret<u32> = (x3 <<% 8u32) | (x3 >> 24u32);
-    let c2: |secret|::Secret<u32> = c1 +% d2;
-    let x4: |secret|::Secret<u32> = b1 ^ c2;
-    let b2: |secret|::Secret<u32> = (x4 <<% 7u32) | (x4 >> 25u32);
-    SecretQuarterWords { first: a2, second: b2, third: c2, fourth: d2 }
-}
-
-machine secret_double_round(
-    state: SecretBlockState
-) -> SecretBlockState
-    reaches none
-{
-    let col0: SecretQuarterWords = secret_quarter_round(state.w0, state.w4, state.w8, state.w12);
-    let col1: SecretQuarterWords = secret_quarter_round(state.w1, state.w5, state.w9, state.w13);
-    let col2: SecretQuarterWords = secret_quarter_round(state.w2, state.w6, state.w10, state.w14);
-    let col3: SecretQuarterWords = secret_quarter_round(state.w3, state.w7, state.w11, state.w15);
-
-    let diag0: SecretQuarterWords = secret_quarter_round(col0.first, col1.second, col2.third, col3.fourth);
-    let diag1: SecretQuarterWords = secret_quarter_round(col1.first, col2.second, col3.third, col0.fourth);
-    let diag2: SecretQuarterWords = secret_quarter_round(col2.first, col3.second, col0.third, col1.fourth);
-    let diag3: SecretQuarterWords = secret_quarter_round(col3.first, col0.second, col1.third, col2.fourth);
-
-    SecretBlockState {
-        w0: diag0.first,
-        w1: diag1.first,
-        w2: diag2.first,
-        w3: diag3.first,
-        w4: diag3.second,
-        w5: diag0.second,
-        w6: diag1.second,
-        w7: diag2.second,
-        w8: diag2.third,
-        w9: diag3.third,
-        w10: diag0.third,
-        w11: diag1.third,
-        w12: diag1.fourth,
-        w13: diag2.fourth,
-        w14: diag3.fourth,
-        w15: diag0.fourth
-    }
-}
-
-machine run_secret_double_rounds(
-    state: SecretBlockState,
-    remaining: u64
-) -> SecretBlockState
-    requires remaining <= 10
-    terminates by remaining
-    reaches none
-{
-    transition {
-        remaining > 0 -> step(state, remaining),
-        _ -> state
-    }
-
-    machine step(
-        state: SecretBlockState,
-        remaining: u64
-    ) -> SecretBlockState
-        requires remaining > 0 && remaining <= 10
-        terminates by remaining
-    {
-        let next_state: SecretBlockState = secret_double_round(state);
-        run_secret_double_rounds(next_state, remaining - 1)
-    }
-}
-
-// End-to-end `Secret<u32>` ChaCha20 block function (`reaches none`).
-public machine block_secret(
-    key: @[|secret|::Secret<u8>; 32],
-    counter: u32,
-    nonce: @[u8; 12]
-) -> [|secret|::Secret<u8>; 64]
-    reaches none
-{
-    let initial: SecretBlockState = SecretBlockState {
-        w0: CONST_0 as |secret|::Secret<u32>,
-        w1: CONST_1 as |secret|::Secret<u32>,
-        w2: CONST_2 as |secret|::Secret<u32>,
-        w3: CONST_3 as |secret|::Secret<u32>,
-        w4: load_le32_secret(key[0], key[1], key[2], key[3]),
-        w5: load_le32_secret(key[4], key[5], key[6], key[7]),
-        w6: load_le32_secret(key[8], key[9], key[10], key[11]),
-        w7: load_le32_secret(key[12], key[13], key[14], key[15]),
-        w8: load_le32_secret(key[16], key[17], key[18], key[19]),
-        w9: load_le32_secret(key[20], key[21], key[22], key[23]),
-        w10: load_le32_secret(key[24], key[25], key[26], key[27]),
-        w11: load_le32_secret(key[28], key[29], key[30], key[31]),
-        w12: counter as |secret|::Secret<u32>,
-        w13: load_le32(nonce[0], nonce[1], nonce[2], nonce[3]) as |secret|::Secret<u32>,
-        w14: load_le32(nonce[4], nonce[5], nonce[6], nonce[7]) as |secret|::Secret<u32>,
-        w15: load_le32(nonce[8], nonce[9], nonce[10], nonce[11]) as |secret|::Secret<u32>
-    };
-    let mixed: SecretBlockState = run_secret_double_rounds(initial, 10);
-    let b0: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w0 +% initial.w0);
-    let b1: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w1 +% initial.w1);
-    let b2: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w2 +% initial.w2);
-    let b3: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w3 +% initial.w3);
-    let b4: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w4 +% initial.w4);
-    let b5: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w5 +% initial.w5);
-    let b6: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w6 +% initial.w6);
-    let b7: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w7 +% initial.w7);
-    let b8: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w8 +% initial.w8);
-    let b9: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w9 +% initial.w9);
-    let b10: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w10 +% initial.w10);
-    let b11: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w11 +% initial.w11);
-    let b12: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w12 +% initial.w12);
-    let b13: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w13 +% initial.w13);
-    let b14: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w14 +% initial.w14);
-    let b15: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w15 +% initial.w15);
-    [
-        b0[0],
-        b0[1],
-        b0[2],
-        b0[3],
-        b1[0],
-        b1[1],
-        b1[2],
-        b1[3],
-        b2[0],
-        b2[1],
-        b2[2],
-        b2[3],
-        b3[0],
-        b3[1],
-        b3[2],
-        b3[3],
-        b4[0],
-        b4[1],
-        b4[2],
-        b4[3],
-        b5[0],
-        b5[1],
-        b5[2],
-        b5[3],
-        b6[0],
-        b6[1],
-        b6[2],
-        b6[3],
-        b7[0],
-        b7[1],
-        b7[2],
-        b7[3],
-        b8[0],
-        b8[1],
-        b8[2],
-        b8[3],
-        b9[0],
-        b9[1],
-        b9[2],
-        b9[3],
-        b10[0],
-        b10[1],
-        b10[2],
-        b10[3],
-        b11[0],
-        b11[1],
-        b11[2],
-        b11[3],
-        b12[0],
-        b12[1],
-        b12[2],
-        b12[3],
-        b13[0],
-        b13[1],
-        b13[2],
-        b13[3],
-        b14[0],
-        b14[1],
-        b14[2],
-        b14[3],
-        b15[0],
-        b15[1],
-        b15[2],
-        b15[3]
-    ]
-}
-
-// End-to-end `Secret<u32>` HChaCha20 subkey derivation (`reaches none`).
-public machine hchacha20_secret(
-    key: @[|secret|::Secret<u8>; 32],
-    nonce16: @[u8; 16]
-) -> [|secret|::Secret<u8>; 32]
-    reaches none
-{
-    let initial: SecretBlockState = SecretBlockState {
-        w0: CONST_0 as |secret|::Secret<u32>,
-        w1: CONST_1 as |secret|::Secret<u32>,
-        w2: CONST_2 as |secret|::Secret<u32>,
-        w3: CONST_3 as |secret|::Secret<u32>,
-        w4: load_le32_secret(key[0], key[1], key[2], key[3]),
-        w5: load_le32_secret(key[4], key[5], key[6], key[7]),
-        w6: load_le32_secret(key[8], key[9], key[10], key[11]),
-        w7: load_le32_secret(key[12], key[13], key[14], key[15]),
-        w8: load_le32_secret(key[16], key[17], key[18], key[19]),
-        w9: load_le32_secret(key[20], key[21], key[22], key[23]),
-        w10: load_le32_secret(key[24], key[25], key[26], key[27]),
-        w11: load_le32_secret(key[28], key[29], key[30], key[31]),
-        w12: load_le32(nonce16[0], nonce16[1], nonce16[2], nonce16[3]) as |secret|::Secret<u32>,
-        w13: load_le32(nonce16[4], nonce16[5], nonce16[6], nonce16[7]) as |secret|::Secret<u32>,
-        w14: load_le32(nonce16[8], nonce16[9], nonce16[10], nonce16[11]) as |secret|::Secret<u32>,
-        w15: load_le32(nonce16[12], nonce16[13], nonce16[14], nonce16[15]) as |secret|::Secret<u32>
-    };
-    let mixed: SecretBlockState = run_secret_double_rounds(initial, 10);
-    let b0: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w0);
-    let b1: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w1);
-    let b2: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w2);
-    let b3: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w3);
-    let b12: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w12);
-    let b13: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w13);
-    let b14: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w14);
-    let b15: [|secret|::Secret<u8>; 4] = store_le32_secret(mixed.w15);
-    [
-        b0[0],
-        b0[1],
-        b0[2],
-        b0[3],
-        b1[0],
-        b1[1],
-        b1[2],
-        b1[3],
-        b2[0],
-        b2[1],
-        b2[2],
-        b2[3],
-        b3[0],
-        b3[1],
-        b3[2],
-        b3[3],
-        b12[0],
-        b12[1],
-        b12[2],
-        b12[3],
-        b13[0],
-        b13[1],
-        b13[2],
-        b13[3],
-        b14[0],
-        b14[1],
-        b14[2],
-        b14[3],
-        b15[0],
-        b15[1],
-        b15[2],
-        b15[3]
-    ]
 }

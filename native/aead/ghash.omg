@@ -1,28 +1,156 @@
 // NIST SP 800-38D §6.3-6.4: pure-Omega (`reaches none`) branchless constant-time
-// GHASH over GF(2^128) modulo x^128 + x^7 + x^2 + x + 1 using BearSSL-style
-// carryless multiplication (`bmul64`) with 2-level Karatsuba and direct
-// reflected reduction. Zero lookup tables, zero secret-dependent branches,
-// zero divisions.
-// Maximum byte length whose bit count (len * 8) fits in a u64 without overflow.
+// GHASH over GF(2^128) modulo x^128 + x^7 + x^2 + x + 1.
+//
+// Uses a single secrecy-polymorphic GF(2^128) core (`<const S: Secrecy>`) with
+// runtime CPU feature dispatch (`Pclmulqdq` on x86-64, `Pmull` on AArch64) to
+// cross-target checked `vclmul_step` hardware carryless multiplication on both
+// public and `Secret<u8>` lanes, falling back to BearSSL-style branchless
+// `bmul64` when hardware CLMUL is unavailable. Zero lookup tables, zero
+// secret-dependent branches, zero divisions.
+use {omega}/language/core/hardware/aarch64.omg as arm;
+use {omega}/language/core/hardware/x86_64.omg as x86;
 use {omega}/language/core/secret.omg;
 
 public const MAX_GHASH_BYTES: u64 = 2305843009213693951;
 
 public domain u64::GhashLength requires self <= MAX_GHASH_BYTES;
 
-public data Block128 [copy] {
-    hi: u64;
-    lo: u64;
+public data GhashBlock<const S: |secret|::Secrecy> [copy] {
+    hi: |secret|::Classified<u64, S>;
+    lo: |secret|::Classified<u64, S>;
 }
 
-machine load_be64(
-    bytes: @[u8],
+public data Block128 = GhashBlock<|secret|::Secrecy::Public>;
+
+public data SecretBlock128 = GhashBlock<|secret|::Secrecy::Secret>;
+
+// Checked cross-target hardware carryless multiply-XOR step:
+//   dst_128 = clmul64(left[0..8], right[0..8]) ^ clmul64(left[8..16], right[8..16])
+// Lowers to PCLMULQDQ on x86-64 and PMULL/PMULL2+EOR on AArch64.
+asm machine vclmul_step_hw(
+    destination: @write [u8; 16],
+    left: @[u8; 16],
+    right: @[u8; 16]
+)
+    requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+        && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+    reaches none
+{
+    vclmul_step $destination, left, right;
+    ret;
+}
+
+asm machine vclmul_step_secret_hw(
+    destination: @write [|secret|::Secret<u8>; 16],
+    left: @[|secret|::Secret<u8>; 16],
+    right: @[|secret|::Secret<u8>; 16]
+)
+    requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+        && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+    reaches none
+{
+    vclmul_step $destination, left, right;
+    ret;
+}
+
+machine load_be64_slice<const S: |secret|::Secrecy>(
+    bytes: @[|secret|::Classified<u8, S>],
     offset: u64
-) -> u64
+) -> |secret|::Classified<u64, S>
     requires offset <= bytes.length && bytes.length - offset >= 8u64
     reaches none
 {
-    ((bytes[offset] as u64) << 56u64) | ((bytes[offset + 1u64] as u64) << 48u64) | ((bytes[offset + 2u64] as u64) << 40u64) | ((bytes[offset + 3u64] as u64) << 32u64) | ((bytes[offset + 4u64] as u64) << 24u64) | ((bytes[offset + 5u64] as u64) << 16u64) | ((bytes[offset + 6u64] as u64) << 8u64) | (bytes[offset + 7u64] as u64)
+    let b0: |secret|::Classified<u64, S> = (bytes[offset] as |secret|::Classified<u64, S>) <<% 56u64;
+    let b1: |secret|::Classified<u64, S> = (bytes[offset + 1u64] as |secret|::Classified<u64, S>) <<% 48u64;
+    let b2: |secret|::Classified<u64, S> = (bytes[offset + 2u64] as |secret|::Classified<u64, S>) <<% 40u64;
+    let b3: |secret|::Classified<u64, S> = (bytes[offset + 3u64] as |secret|::Classified<u64, S>) <<% 32u64;
+    let b4: |secret|::Classified<u64, S> = (bytes[offset + 4u64] as |secret|::Classified<u64, S>) <<% 24u64;
+    let b5: |secret|::Classified<u64, S> = (bytes[offset + 5u64] as |secret|::Classified<u64, S>) <<% 16u64;
+    let b6: |secret|::Classified<u64, S> = (bytes[offset + 6u64] as |secret|::Classified<u64, S>) <<% 8u64;
+    let b7: |secret|::Classified<u64, S> = bytes[offset + 7u64] as |secret|::Classified<u64, S>;
+    ((b0 | b1) | (b2 | b3)) | ((b4 | b5) | (b6 | b7))
+}
+
+machine load_le64_arr<const S: |secret|::Secrecy>(
+    bytes: @[|secret|::Classified<u8, S>; 16],
+    offset: u64
+) -> |secret|::Classified<u64, S>
+    requires offset <= 8u64
+    reaches none
+{
+    let b0: |secret|::Classified<u64, S> = bytes[offset] as |secret|::Classified<u64, S>;
+    let b1: |secret|::Classified<u64, S> = (bytes[offset + 1u64] as |secret|::Classified<u64, S>) <<% 8u64;
+    let b2: |secret|::Classified<u64, S> = (bytes[offset + 2u64] as |secret|::Classified<u64, S>) <<% 16u64;
+    let b3: |secret|::Classified<u64, S> = (bytes[offset + 3u64] as |secret|::Classified<u64, S>) <<% 24u64;
+    let b4: |secret|::Classified<u64, S> = (bytes[offset + 4u64] as |secret|::Classified<u64, S>) <<% 32u64;
+    let b5: |secret|::Classified<u64, S> = (bytes[offset + 5u64] as |secret|::Classified<u64, S>) <<% 40u64;
+    let b6: |secret|::Classified<u64, S> = (bytes[offset + 6u64] as |secret|::Classified<u64, S>) <<% 48u64;
+    let b7: |secret|::Classified<u64, S> = (bytes[offset + 7u64] as |secret|::Classified<u64, S>) <<% 56u64;
+    ((b0 | b1) | (b2 | b3)) | ((b4 | b5) | (b6 | b7))
+}
+
+machine pack_le128<const S: |secret|::Secrecy>(
+    lo: |secret|::Classified<u64, S>,
+    hi: |secret|::Classified<u64, S>
+) -> [|secret|::Classified<u8, S>; 16]
+    reaches none
+{
+    let m: |secret|::Classified<u64, S> = 0xFFu64 as |secret|::Classified<u64, S>;
+    [
+        (lo & m) as |secret|::Classified<u8, S>,
+        ((lo >> 8u64) & m) as |secret|::Classified<u8, S>,
+        ((lo >> 16u64) & m) as |secret|::Classified<u8, S>,
+        ((lo >> 24u64) & m) as |secret|::Classified<u8, S>,
+        ((lo >> 32u64) & m) as |secret|::Classified<u8, S>,
+        ((lo >> 40u64) & m) as |secret|::Classified<u8, S>,
+        ((lo >> 48u64) & m) as |secret|::Classified<u8, S>,
+        ((lo >> 56u64) & m) as |secret|::Classified<u8, S>,
+        (hi & m) as |secret|::Classified<u8, S>,
+        ((hi >> 8u64) & m) as |secret|::Classified<u8, S>,
+        ((hi >> 16u64) & m) as |secret|::Classified<u8, S>,
+        ((hi >> 24u64) & m) as |secret|::Classified<u8, S>,
+        ((hi >> 32u64) & m) as |secret|::Classified<u8, S>,
+        ((hi >> 40u64) & m) as |secret|::Classified<u8, S>,
+        ((hi >> 48u64) & m) as |secret|::Classified<u8, S>,
+        ((hi >> 56u64) & m) as |secret|::Classified<u8, S>
+    ]
+}
+
+machine block_from_bytes_core<const S: |secret|::Secrecy>(
+    bytes: @[|secret|::Classified<u8, S>; 16]
+) -> GhashBlock<S>
+    reaches none
+{
+    GhashBlock::<S> {
+        hi: load_be64_slice::<S>(@bytes[..], 0u64),
+        lo: load_be64_slice::<S>(@bytes[..], 8u64)
+    }
+}
+
+machine block_to_bytes_core<const S: |secret|::Secrecy>(
+    b: GhashBlock<S>
+) -> [|secret|::Classified<u8, S>; 16]
+    reaches none
+{
+    let m: |secret|::Classified<u64, S> = 0xFFu64 as |secret|::Classified<u64, S>;
+    [
+        ((b.hi >> 56u64) & m) as |secret|::Classified<u8, S>,
+        ((b.hi >> 48u64) & m) as |secret|::Classified<u8, S>,
+        ((b.hi >> 40u64) & m) as |secret|::Classified<u8, S>,
+        ((b.hi >> 32u64) & m) as |secret|::Classified<u8, S>,
+        ((b.hi >> 24u64) & m) as |secret|::Classified<u8, S>,
+        ((b.hi >> 16u64) & m) as |secret|::Classified<u8, S>,
+        ((b.hi >> 8u64) & m) as |secret|::Classified<u8, S>,
+        (b.hi & m) as |secret|::Classified<u8, S>,
+        ((b.lo >> 56u64) & m) as |secret|::Classified<u8, S>,
+        ((b.lo >> 48u64) & m) as |secret|::Classified<u8, S>,
+        ((b.lo >> 40u64) & m) as |secret|::Classified<u8, S>,
+        ((b.lo >> 32u64) & m) as |secret|::Classified<u8, S>,
+        ((b.lo >> 24u64) & m) as |secret|::Classified<u8, S>,
+        ((b.lo >> 16u64) & m) as |secret|::Classified<u8, S>,
+        ((b.lo >> 8u64) & m) as |secret|::Classified<u8, S>,
+        (b.lo & m) as |secret|::Classified<u8, S>
+    ]
 }
 
 public machine block_from_bytes(
@@ -30,10 +158,7 @@ public machine block_from_bytes(
 ) -> Block128
     reaches none
 {
-    Block128 {
-        hi: load_be64(@bytes[..], 0u64),
-        lo: load_be64(@bytes[..], 8u64)
-    }
+    block_from_bytes_core::<|secret|::Secrecy::Public>(bytes)
 }
 
 public machine block_to_bytes(
@@ -41,76 +166,120 @@ public machine block_to_bytes(
 ) -> [u8; 16]
     reaches none
 {
-    [
-        ((b.hi >> 56u64) & 0xFFu64) as u8,
-        ((b.hi >> 48u64) & 0xFFu64) as u8,
-        ((b.hi >> 40u64) & 0xFFu64) as u8,
-        ((b.hi >> 32u64) & 0xFFu64) as u8,
-        ((b.hi >> 24u64) & 0xFFu64) as u8,
-        ((b.hi >> 16u64) & 0xFFu64) as u8,
-        ((b.hi >> 8u64) & 0xFFu64) as u8,
-        (b.hi & 0xFFu64) as u8,
-        ((b.lo >> 56u64) & 0xFFu64) as u8,
-        ((b.lo >> 48u64) & 0xFFu64) as u8,
-        ((b.lo >> 40u64) & 0xFFu64) as u8,
-        ((b.lo >> 32u64) & 0xFFu64) as u8,
-        ((b.lo >> 24u64) & 0xFFu64) as u8,
-        ((b.lo >> 16u64) & 0xFFu64) as u8,
-        ((b.lo >> 8u64) & 0xFFu64) as u8,
-        (b.lo & 0xFFu64) as u8
-    ]
+    block_to_bytes_core::<|secret|::Secrecy::Public>(b)
+}
+
+public machine secret_block_from_bytes(
+    bytes: @[|secret|::Secret<u8>; 16]
+) -> SecretBlock128
+    reaches none
+{
+    block_from_bytes_core::<|secret|::Secrecy::Secret>(bytes)
+}
+
+public machine secret_block_to_bytes(
+    b: SecretBlock128
+) -> [|secret|::Secret<u8>; 16]
+    reaches none
+{
+    block_to_bytes_core::<|secret|::Secrecy::Secret>(b)
 }
 
 // Constant-time exact 32x32 -> 64-bit carryless polynomial product in GF(2)[x]
 // using BearSSL's 4-bit-spaced nibble masking. Because x, y < 2^32 contain at
 // most 8 nibbles each, at most 8 bit products sum at any bit position (< 16),
 // so integer carries never cross the 4-bit guard spacing.
-machine bmul64(
-    x: u32,
-    y: u32
-) -> u64
+machine bmul64_core<const S: |secret|::Secrecy>(
+    x: |secret|::Classified<u32, S>,
+    y: |secret|::Classified<u32, S>
+) -> |secret|::Classified<u64, S>
     reaches none
 {
-    let xw: u64 = x as u64;
-    let yw: u64 = y as u64;
-    let x0: u64 = xw & 0x1111111111111111u64;
-    let x1: u64 = xw & 0x2222222222222222u64;
-    let x2: u64 = xw & 0x4444444444444444u64;
-    let x3: u64 = xw & 0x8888888888888888u64;
-    let y0: u64 = yw & 0x1111111111111111u64;
-    let y1: u64 = yw & 0x2222222222222222u64;
-    let y2: u64 = yw & 0x4444444444444444u64;
-    let y3: u64 = yw & 0x8888888888888888u64;
+    let m0: |secret|::Classified<u64, S> = 0x1111111111111111u64 as |secret|::Classified<u64, S>;
+    let m1: |secret|::Classified<u64, S> = 0x2222222222222222u64 as |secret|::Classified<u64, S>;
+    let m2: |secret|::Classified<u64, S> = 0x4444444444444444u64 as |secret|::Classified<u64, S>;
+    let m3: |secret|::Classified<u64, S> = 0x8888888888888888u64 as |secret|::Classified<u64, S>;
+    let xw: |secret|::Classified<u64, S> = x as |secret|::Classified<u64, S>;
+    let yw: |secret|::Classified<u64, S> = y as |secret|::Classified<u64, S>;
+    let x0: |secret|::Classified<u64, S> = xw & m0;
+    let x1: |secret|::Classified<u64, S> = xw & m1;
+    let x2: |secret|::Classified<u64, S> = xw & m2;
+    let x3: |secret|::Classified<u64, S> = xw & m3;
+    let y0: |secret|::Classified<u64, S> = yw & m0;
+    let y1: |secret|::Classified<u64, S> = yw & m1;
+    let y2: |secret|::Classified<u64, S> = yw & m2;
+    let y3: |secret|::Classified<u64, S> = yw & m3;
 
-    let z0: u64 = ((x0 *% y0) ^ (x1 *% y3) ^ (x2 *% y2) ^ (x3 *% y1)) & 0x1111111111111111u64;
-    let z1: u64 = ((x0 *% y1) ^ (x1 *% y0) ^ (x2 *% y3) ^ (x3 *% y2)) & 0x2222222222222222u64;
-    let z2: u64 = ((x0 *% y2) ^ (x1 *% y1) ^ (x2 *% y0) ^ (x3 *% y3)) & 0x4444444444444444u64;
-    let z3: u64 = ((x0 *% y3) ^ (x1 *% y2) ^ (x2 *% y1) ^ (x3 *% y0)) & 0x8888888888888888u64;
+    let z0: |secret|::Classified<u64, S> = ((x0 *% y0) ^ (x1 *% y3) ^ (x2 *% y2) ^ (x3 *% y1)) & m0;
+    let z1: |secret|::Classified<u64, S> = ((x0 *% y1) ^ (x1 *% y0) ^ (x2 *% y3) ^ (x3 *% y2)) & m1;
+    let z2: |secret|::Classified<u64, S> = ((x0 *% y2) ^ (x1 *% y1) ^ (x2 *% y0) ^ (x3 *% y3)) & m2;
+    let z3: |secret|::Classified<u64, S> = ((x0 *% y3) ^ (x1 *% y2) ^ (x2 *% y1) ^ (x3 *% y0)) & m3;
 
     z0 | z1 | z2 | z3
 }
 
 // Constant-time exact 64x64 -> 128-bit carryless product via 1-level Karatsuba.
+machine clmul64_core<const S: |secret|::Secrecy>(
+    a: |secret|::Classified<u64, S>,
+    b: |secret|::Classified<u64, S>
+) -> GhashBlock<S>
+    reaches none
+{
+    let low32: |secret|::Classified<u64, S> = 0xFFFFFFFFu64 as |secret|::Classified<u64, S>;
+    let a_lo: |secret|::Classified<u32, S> = (a & low32) as |secret|::Classified<u32, S>;
+    let a_hi: |secret|::Classified<u32, S> = (a >> 32u64) as |secret|::Classified<u32, S>;
+    let b_lo: |secret|::Classified<u32, S> = (b & low32) as |secret|::Classified<u32, S>;
+    let b_hi: |secret|::Classified<u32, S> = (b >> 32u64) as |secret|::Classified<u32, S>;
+    let p0: |secret|::Classified<u64, S> = bmul64_core::<S>(a_lo, b_lo);
+    let p2: |secret|::Classified<u64, S> = bmul64_core::<S>(a_hi, b_hi);
+    let p1: |secret|::Classified<u64, S> = bmul64_core::<S>(a_lo ^ a_hi, b_lo ^ b_hi) ^ p0 ^ p2;
+    GhashBlock::<S> { hi: p2 ^ (p1 >> 32u64), lo: p0 ^ (p1 <<% 32u64) }
+}
+
 machine clmul64(
     a: u64,
     b: u64
 ) -> Block128
     reaches none
 {
-    let a_lo: u32 = (a & 0xFFFFFFFFu64) as u32;
-    let a_hi: u32 = (a >> 32u64) as u32;
-    let b_lo: u32 = (b & 0xFFFFFFFFu64) as u32;
-    let b_hi: u32 = (b >> 32u64) as u32;
-    let p0: u64 = bmul64(a_lo, b_lo);
-    let p2: u64 = bmul64(a_hi, b_hi);
-    let p1: u64 = bmul64(a_lo ^ a_hi, b_lo ^ b_hi) ^ p0 ^ p2;
-    Block128 { hi: p2 ^ (p1 >> 32u64), lo: p0 ^ (p1 <<% 32u64) }
+    clmul64_core::<|secret|::Secrecy::Public>(a, b)
 }
 
-// Branchless, table-free GF(2^128) multiplication (NIST SP 800-38D §6.3) using
-// 2-level Karatsuba over `bmul64` and direct reflected reduction modulo
-// z^128 + z^7 + z^2 + z + 1 (zero bit-reversals, zero branches, zero tables).
-public machine gf128_mul(
+machine clmul64_secret(
+    a: |secret|::Secret<u64>,
+    b: |secret|::Secret<u64>
+) -> SecretBlock128
+    reaches none
+{
+    clmul64_core::<|secret|::Secrecy::Secret>(a, b)
+}
+
+// Reflected reduction modulo z^128 + z^7 + z^2 + z + 1 (NIST SP 800-38D §6.3).
+machine gf128_reduce<const S: |secret|::Secrecy>(
+    raw0: |secret|::Classified<u64, S>,
+    raw1: |secret|::Classified<u64, S>,
+    raw2: |secret|::Classified<u64, S>,
+    raw3: |secret|::Classified<u64, S>
+) -> GhashBlock<S>
+    reaches none
+{
+    // Reflected product has degree <= 254; shift left by 1 so bit 255 - k is coeff k.
+    let s3: |secret|::Classified<u64, S> = (raw3 <<% 1u64) | (raw2 >> 63u64);
+    let s2: |secret|::Classified<u64, S> = (raw2 <<% 1u64) | (raw1 >> 63u64);
+    let s1: |secret|::Classified<u64, S> = (raw1 <<% 1u64) | (raw0 >> 63u64);
+    let s0: |secret|::Classified<u64, S> = raw0 <<% 1u64;
+
+    // Reduce low 64 bits (coeffs 192..255) modulo z^128 + z^7 + z^2 + z + 1.
+    let r2: |secret|::Classified<u64, S> = s2 ^ s0 ^ (s0 >> 1u64) ^ (s0 >> 2u64) ^ (s0 >> 7u64);
+    let r1: |secret|::Classified<u64, S> = s1 ^ (s0 <<% 63u64) ^ (s0 <<% 62u64) ^ (s0 <<% 57u64);
+
+    // Reduce middle 64 bits (coeffs 128..191) into final (hi, lo).
+    let out_hi: |secret|::Classified<u64, S> = s3 ^ r1 ^ (r1 >> 1u64) ^ (r1 >> 2u64) ^ (r1 >> 7u64);
+    let out_lo: |secret|::Classified<u64, S> = r2 ^ (r1 <<% 63u64) ^ (r1 <<% 62u64) ^ (r1 <<% 57u64);
+    GhashBlock::<S> { hi: out_hi, lo: out_lo }
+}
+
+machine gf128_mul_portable(
     x: Block128,
     y: Block128
 ) -> Block128
@@ -121,43 +290,124 @@ public machine gf128_mul(
     let m: Block128 = clmul64(x.hi ^ x.lo, y.hi ^ y.lo);
     let mid_lo: u64 = m.lo ^ l.lo ^ h.lo;
     let mid_hi: u64 = m.hi ^ l.hi ^ h.hi;
-
-    let raw0: u64 = l.lo;
-    let raw1: u64 = l.hi ^ mid_lo;
-    let raw2: u64 = h.lo ^ mid_hi;
-    let raw3: u64 = h.hi;
-
-    // Reflected product has degree <= 254; shift left by 1 so bit 255 - k is coeff k.
-    let s3: u64 = (raw3 <<% 1u64) | (raw2 >> 63u64);
-    let s2: u64 = (raw2 <<% 1u64) | (raw1 >> 63u64);
-    let s1: u64 = (raw1 <<% 1u64) | (raw0 >> 63u64);
-    let s0: u64 = raw0 <<% 1u64;
-
-    // Reduce low 64 bits (coeffs 192..255) modulo z^128 + z^7 + z^2 + z + 1.
-    let r2: u64 = s2 ^ s0 ^ (s0 >> 1u64) ^ (s0 >> 2u64) ^ (s0 >> 7u64);
-    let r1: u64 = s1 ^ (s0 <<% 63u64) ^ (s0 <<% 62u64) ^ (s0 <<% 57u64);
-
-    // Reduce middle 64 bits (coeffs 128..191) into final (hi, lo).
-    let out_hi: u64 = s3 ^ r1 ^ (r1 >> 1u64) ^ (r1 >> 2u64) ^ (r1 >> 7u64);
-    let out_lo: u64 = r2 ^ (r1 <<% 63u64) ^ (r1 <<% 62u64) ^ (r1 <<% 57u64);
-    Block128 { hi: out_hi, lo: out_lo }
+    gf128_reduce::<|secret|::Secrecy::Public>(l.lo, l.hi ^ mid_lo, h.lo ^ mid_hi, h.hi)
 }
 
-machine absorb_block(
-    acc: Block128,
-    h: Block128,
-    block: Block128
+machine gf128_mul_secret_portable(
+    x: SecretBlock128,
+    y: SecretBlock128
+) -> SecretBlock128
+    reaches none
+{
+    let l: SecretBlock128 = clmul64_secret(x.lo, y.lo);
+    let h: SecretBlock128 = clmul64_secret(x.hi, y.hi);
+    let m: SecretBlock128 = clmul64_secret(x.hi ^ x.lo, y.hi ^ y.lo);
+    let mid_lo: |secret|::Secret<u64> = m.lo ^ l.lo ^ h.lo;
+    let mid_hi: |secret|::Secret<u64> = m.hi ^ l.hi ^ h.hi;
+    gf128_reduce::<|secret|::Secrecy::Secret>(l.lo, l.hi ^ mid_lo, h.lo ^ mid_hi, h.hi)
+}
+
+// Hardware-accelerated GF(2^128) multiply using 3 `vclmul_step` instructions:
+//   L = clmul64(x.lo, y.lo)
+//   H = clmul64(x.hi, y.hi)
+//   M = clmul64(x.lo, y.hi) ^ clmul64(x.hi, y.lo)
+machine gf128_mul_hw(
+    x: Block128,
+    y: Block128
+) -> Block128
+    requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+        && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+    reaches none
+{
+    let x_lo_v: [u8; 16] = pack_le128::<|secret|::Secrecy::Public>(x.lo, 0u64);
+    let y_lo_v: [u8; 16] = pack_le128::<|secret|::Secrecy::Public>(y.lo, 0u64);
+    let x_hi_v: [u8; 16] = pack_le128::<|secret|::Secrecy::Public>(x.hi, 0u64);
+    let y_hi_v: [u8; 16] = pack_le128::<|secret|::Secrecy::Public>(y.hi, 0u64);
+    let x_both: [u8; 16] = pack_le128::<|secret|::Secrecy::Public>(x.lo, x.hi);
+    let y_swap: [u8; 16] = pack_le128::<|secret|::Secrecy::Public>(y.hi, y.lo);
+
+    let l_out: [u8; 16];
+    let h_out: [u8; 16];
+    let m_out: [u8; 16];
+    vclmul_step_hw(@write l_out, @x_lo_v, @y_lo_v);
+    vclmul_step_hw(@write h_out, @x_hi_v, @y_hi_v);
+    vclmul_step_hw(@write m_out, @x_both, @y_swap);
+
+    let l_lo: u64 = load_le64_arr::<|secret|::Secrecy::Public>(@l_out, 0u64);
+    let l_hi: u64 = load_le64_arr::<|secret|::Secrecy::Public>(@l_out, 8u64);
+    let h_lo: u64 = load_le64_arr::<|secret|::Secrecy::Public>(@h_out, 0u64);
+    let h_hi: u64 = load_le64_arr::<|secret|::Secrecy::Public>(@h_out, 8u64);
+    let m_lo: u64 = load_le64_arr::<|secret|::Secrecy::Public>(@m_out, 0u64);
+    let m_hi: u64 = load_le64_arr::<|secret|::Secrecy::Public>(@m_out, 8u64);
+    gf128_reduce::<|secret|::Secrecy::Public>(l_lo, l_hi ^ m_lo, h_lo ^ m_hi, h_hi)
+}
+
+machine gf128_mul_secret_hw(
+    x: SecretBlock128,
+    y: SecretBlock128
+) -> SecretBlock128
+    requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+        && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+    reaches none
+{
+    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
+    let x_lo_v: [|secret|::Secret<u8>; 16] = pack_le128::<|secret|::Secrecy::Secret>(x.lo, zero_s);
+    let y_lo_v: [|secret|::Secret<u8>; 16] = pack_le128::<|secret|::Secrecy::Secret>(y.lo, zero_s);
+    let x_hi_v: [|secret|::Secret<u8>; 16] = pack_le128::<|secret|::Secrecy::Secret>(x.hi, zero_s);
+    let y_hi_v: [|secret|::Secret<u8>; 16] = pack_le128::<|secret|::Secrecy::Secret>(y.hi, zero_s);
+    let x_both: [|secret|::Secret<u8>; 16] = pack_le128::<|secret|::Secrecy::Secret>(x.lo, x.hi);
+    let y_swap: [|secret|::Secret<u8>; 16] = pack_le128::<|secret|::Secrecy::Secret>(y.hi, y.lo);
+
+    let l_out: [|secret|::Secret<u8>; 16];
+    let h_out: [|secret|::Secret<u8>; 16];
+    let m_out: [|secret|::Secret<u8>; 16];
+    vclmul_step_secret_hw(@write l_out, @x_lo_v, @y_lo_v);
+    vclmul_step_secret_hw(@write h_out, @x_hi_v, @y_hi_v);
+    vclmul_step_secret_hw(@write m_out, @x_both, @y_swap);
+
+    let l_lo: |secret|::Secret<u64> = load_le64_arr::<|secret|::Secrecy::Secret>(@l_out, 0u64);
+    let l_hi: |secret|::Secret<u64> = load_le64_arr::<|secret|::Secrecy::Secret>(@l_out, 8u64);
+    let h_lo: |secret|::Secret<u64> = load_le64_arr::<|secret|::Secrecy::Secret>(@h_out, 0u64);
+    let h_hi: |secret|::Secret<u64> = load_le64_arr::<|secret|::Secrecy::Secret>(@h_out, 8u64);
+    let m_lo: |secret|::Secret<u64> = load_le64_arr::<|secret|::Secrecy::Secret>(@m_out, 0u64);
+    let m_hi: |secret|::Secret<u64> = load_le64_arr::<|secret|::Secrecy::Secret>(@m_out, 8u64);
+    gf128_reduce::<|secret|::Secrecy::Secret>(l_lo, l_hi ^ m_lo, h_lo ^ m_hi, h_hi)
+}
+
+// Branchless, table-free GF(2^128) multiplication (NIST SP 800-38D §6.3) with
+// runtime dispatch to hardware `vclmul_step` (PCLMULQDQ / PMULL) and proved
+// BearSSL `bmul64` fallback.
+public machine gf128_mul(
+    x: Block128,
+    y: Block128
 ) -> Block128
     reaches none
 {
-    gf128_mul(Block128 { hi: acc.hi ^ block.hi, lo: acc.lo ^ block.lo }, h)
+    let hw_ok: bool8 = |x86|::cpu_supports(|x86|::Feature::Pclmulqdq);
+    transition hw_ok {
+        true -> gf128_mul_hw(x, y),
+        false -> gf128_mul_portable(x, y)
+    }
 }
 
-machine copy_tail(
-    input: @[u8],
+public machine gf128_mul_secret(
+    x: SecretBlock128,
+    y: SecretBlock128
+) -> SecretBlock128
+    reaches none
+{
+    let hw_ok: bool8 = |x86|::cpu_supports(|x86|::Feature::Pclmulqdq);
+    transition hw_ok {
+        true -> gf128_mul_secret_hw(x, y),
+        false -> gf128_mul_secret_portable(x, y)
+    }
+}
+
+machine copy_tail_core<const S: |secret|::Secrecy>(
+    input: @[|secret|::Classified<u8, S>],
     offset: u64,
     count: u64,
-    dst: @mutable [u8; 16],
+    dst: @mutable [|secret|::Classified<u8, S>; 16],
     index: u64
 )
     requires offset <= input.length && count < 16u64 && count <= input.length - offset && index <= count
@@ -166,14 +416,14 @@ machine copy_tail(
 {
     transition index == count {
         true -> {},
-        false -> copy_tail_step(input, offset, count, dst, index)
+        false -> step(input, offset, count, dst, index)
     }
 
-    machine copy_tail_step(
-        input: @[u8],
+    machine step(
+        input: @[|secret|::Classified<u8, S>],
         offset: u64,
         count: u64,
-        dst: @mutable [u8; 16],
+        dst: @mutable [|secret|::Classified<u8, S>; 16],
         index: u64
     )
         requires offset <= input.length && count < 16u64 && count <= input.length - offset && index < count
@@ -181,7 +431,7 @@ machine copy_tail(
         reaches none
     {
         dst[index] = input[offset + index];
-        copy_tail(input, offset, count, dst, index + 1u64)
+        copy_tail_core::<S>(input, offset, count, dst, index + 1u64)
     }
 }
 
@@ -197,10 +447,10 @@ machine absorb_padded(
 {
     transition offset == input.length {
         true -> acc,
-        false -> absorb_padded_step(acc, h, input, offset)
+        false -> step(acc, h, input, offset)
     }
 
-    machine absorb_padded_step(
+    machine step(
         acc: Block128,
         h: Block128,
         input: @[u8],
@@ -227,11 +477,9 @@ machine absorb_padded(
         terminates by input.length - offset
         reaches none
     {
-        let blk: Block128 = Block128 {
-            hi: load_be64(input, offset),
-            lo: load_be64(input, offset + 8u64)
-        };
-        let next: Block128 = absorb_block(acc, h, blk);
+        let hi: u64 = load_be64_slice::<|secret|::Secrecy::Public>(input, offset);
+        let lo: u64 = load_be64_slice::<|secret|::Secrecy::Public>(input, offset + 8u64);
+        let next: Block128 = gf128_mul_portable(Block128 { hi: acc.hi ^ hi, lo: acc.lo ^ lo }, h);
         absorb_padded(next, h, input, offset + 16u64)
     }
 
@@ -245,9 +493,81 @@ machine absorb_padded(
         reaches none
     {
         mutable buf: [u8; 16];
-        copy_tail(input, offset, input.length - offset, @mutable buf, 0u64);
+        copy_tail_core::<|secret|::Secrecy::Public>(input, offset, input.length - offset, @mutable buf, 0u64);
         let blk: Block128 = block_from_bytes(@buf);
-        absorb_block(acc, h, blk)
+        gf128_mul_portable(Block128 { hi: acc.hi ^ blk.hi, lo: acc.lo ^ blk.lo }, h)
+    }
+}
+
+machine absorb_padded_hw(
+    acc: Block128,
+    h: Block128,
+    input: @[u8],
+    offset: u64
+) -> Block128
+    requires offset <= input.length
+    requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+        && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+    terminates by input.length - offset
+    reaches none
+{
+    transition offset == input.length {
+        true -> acc,
+        false -> step(acc, h, input, offset)
+    }
+
+    machine step(
+        acc: Block128,
+        h: Block128,
+        input: @[u8],
+        offset: u64
+    ) -> Block128
+        requires offset < input.length
+        requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+            && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+        terminates by input.length - offset
+        reaches none
+    {
+        let remaining: u64 = input.length - offset;
+        transition remaining >= 16u64 {
+            true -> full(acc, h, input, offset),
+            false -> partial(acc, h, input, offset)
+        }
+    }
+
+    machine full(
+        acc: Block128,
+        h: Block128,
+        input: @[u8],
+        offset: u64
+    ) -> Block128
+        requires offset <= input.length && input.length - offset >= 16u64
+        requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+            && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+        terminates by input.length - offset
+        reaches none
+    {
+        let hi: u64 = load_be64_slice::<|secret|::Secrecy::Public>(input, offset);
+        let lo: u64 = load_be64_slice::<|secret|::Secrecy::Public>(input, offset + 8u64);
+        let next: Block128 = gf128_mul_hw(Block128 { hi: acc.hi ^ hi, lo: acc.lo ^ lo }, h);
+        absorb_padded_hw(next, h, input, offset + 16u64)
+    }
+
+    machine partial(
+        acc: Block128,
+        h: Block128,
+        input: @[u8],
+        offset: u64
+    ) -> Block128
+        requires offset < input.length && input.length - offset < 16u64
+        requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+            && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+        reaches none
+    {
+        mutable buf: [u8; 16];
+        copy_tail_core::<|secret|::Secrecy::Public>(input, offset, input.length - offset, @mutable buf, 0u64);
+        let blk: Block128 = block_from_bytes(@buf);
+        gf128_mul_hw(Block128 { hi: acc.hi ^ blk.hi, lo: acc.lo ^ blk.lo }, h)
     }
 }
 
@@ -262,158 +582,47 @@ public machine ghash_aead(
 {
     let h: Block128 = block_from_bytes(h_bytes);
     let zero: Block128 = Block128 { hi: 0u64, lo: 0u64 };
-    let after_aad: Block128 = absorb_padded(zero, h, aad, 0u64);
-    let after_ct: Block128 = absorb_padded(after_aad, h, ciphertext, 0u64);
     let lengths: Block128 = Block128 { hi: aad.length * 8u64, lo: ciphertext.length * 8u64 };
-    let final_acc: Block128 = absorb_block(after_ct, h, lengths);
-    block_to_bytes(final_acc)
-}
+    let hw_ok: bool8 = |x86|::cpu_supports(|x86|::Feature::Pclmulqdq);
+    transition hw_ok {
+        true -> run_hw(zero, h, aad, ciphertext, lengths),
+        false -> run_portable(zero, h, aad, ciphertext, lengths)
+    }
 
-// ---------------------------------------------------------------------------
-// End-to-end `Secret<u64>` GHASH core (`reaches none`) using BearSSL `bmul64`.
-// Keeps the GHASH subkey `H` and accumulator strictly `Secret<u64>` through
-// every carryless multiply and GF(2^128) reduction step.
-// ---------------------------------------------------------------------------
+    machine run_hw(
+        zero: Block128,
+        h: Block128,
+        aad: @[u8],
+        ciphertext: @[u8],
+        lengths: Block128
+    ) -> [u8; 16]
+        requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+            && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+        reaches none
+    {
+        let after_aad: Block128 = absorb_padded_hw(zero, h, aad, 0u64);
+        let after_ct: Block128 = absorb_padded_hw(after_aad, h, ciphertext, 0u64);
+        let final_acc: Block128 = gf128_mul_hw(Block128 { hi: after_ct.hi ^ lengths.hi, lo: after_ct.lo ^ lengths.lo }, h);
+        block_to_bytes(final_acc)
+    }
 
-public data SecretBlock128 [copy] {
-    hi: |secret|::Secret<u64>;
-    lo: |secret|::Secret<u64>;
-}
-
-machine load_be64_secret(
-    bytes: @[|secret|::Secret<u8>; 16],
-    offset: u64
-) -> |secret|::Secret<u64>
-    requires offset <= 8u64
-    reaches none
-{
-    ((bytes[offset] as |secret|::Secret<u64>) <<% 56u64) | ((bytes[offset + 1u64] as |secret|::Secret<u64>) <<% 48u64) | ((bytes[offset + 2u64] as |secret|::Secret<u64>) <<% 40u64) | ((bytes[offset + 3u64] as |secret|::Secret<u64>) <<% 32u64) | ((bytes[offset + 4u64] as |secret|::Secret<u64>) <<% 24u64) | ((bytes[offset + 5u64] as |secret|::Secret<u64>) <<% 16u64) | ((bytes[offset + 6u64] as |secret|::Secret<u64>) <<% 8u64) | (bytes[offset + 7u64] as |secret|::Secret<u64>)
-}
-
-public machine secret_block_from_bytes(
-    bytes: @[|secret|::Secret<u8>; 16]
-) -> SecretBlock128
-    reaches none
-{
-    SecretBlock128 {
-        hi: load_be64_secret(bytes, 0u64),
-        lo: load_be64_secret(bytes, 8u64)
+    machine run_portable(
+        zero: Block128,
+        h: Block128,
+        aad: @[u8],
+        ciphertext: @[u8],
+        lengths: Block128
+    ) -> [u8; 16]
+        reaches none
+    {
+        let after_aad: Block128 = absorb_padded(zero, h, aad, 0u64);
+        let after_ct: Block128 = absorb_padded(after_aad, h, ciphertext, 0u64);
+        let final_acc: Block128 = gf128_mul_portable(Block128 { hi: after_ct.hi ^ lengths.hi, lo: after_ct.lo ^ lengths.lo }, h);
+        block_to_bytes(final_acc)
     }
 }
 
-public machine secret_block_to_bytes(
-    b: SecretBlock128
-) -> [|secret|::Secret<u8>; 16]
-    reaches none
-{
-    let m: |secret|::Secret<u64> = 0xFFu64 as |secret|::Secret<u64>;
-    [
-        ((b.hi >> 56u64) & m) as |secret|::Secret<u8>,
-        ((b.hi >> 48u64) & m) as |secret|::Secret<u8>,
-        ((b.hi >> 40u64) & m) as |secret|::Secret<u8>,
-        ((b.hi >> 32u64) & m) as |secret|::Secret<u8>,
-        ((b.hi >> 24u64) & m) as |secret|::Secret<u8>,
-        ((b.hi >> 16u64) & m) as |secret|::Secret<u8>,
-        ((b.hi >> 8u64) & m) as |secret|::Secret<u8>,
-        (b.hi & m) as |secret|::Secret<u8>,
-        ((b.lo >> 56u64) & m) as |secret|::Secret<u8>,
-        ((b.lo >> 48u64) & m) as |secret|::Secret<u8>,
-        ((b.lo >> 40u64) & m) as |secret|::Secret<u8>,
-        ((b.lo >> 32u64) & m) as |secret|::Secret<u8>,
-        ((b.lo >> 24u64) & m) as |secret|::Secret<u8>,
-        ((b.lo >> 16u64) & m) as |secret|::Secret<u8>,
-        ((b.lo >> 8u64) & m) as |secret|::Secret<u8>,
-        (b.lo & m) as |secret|::Secret<u8>
-    ]
-}
-
-machine bmul64_secret(
-    x: |secret|::Secret<u32>,
-    y: |secret|::Secret<u32>
-) -> |secret|::Secret<u64>
-    reaches none
-{
-    let m0: |secret|::Secret<u64> = 0x1111111111111111u64 as |secret|::Secret<u64>;
-    let m1: |secret|::Secret<u64> = 0x2222222222222222u64 as |secret|::Secret<u64>;
-    let m2: |secret|::Secret<u64> = 0x4444444444444444u64 as |secret|::Secret<u64>;
-    let m3: |secret|::Secret<u64> = 0x8888888888888888u64 as |secret|::Secret<u64>;
-    let xw: |secret|::Secret<u64> = x as |secret|::Secret<u64>;
-    let yw: |secret|::Secret<u64> = y as |secret|::Secret<u64>;
-    let x0: |secret|::Secret<u64> = xw & m0;
-    let x1: |secret|::Secret<u64> = xw & m1;
-    let x2: |secret|::Secret<u64> = xw & m2;
-    let x3: |secret|::Secret<u64> = xw & m3;
-    let y0: |secret|::Secret<u64> = yw & m0;
-    let y1: |secret|::Secret<u64> = yw & m1;
-    let y2: |secret|::Secret<u64> = yw & m2;
-    let y3: |secret|::Secret<u64> = yw & m3;
-
-    let z0: |secret|::Secret<u64> = ((x0 *% y0) ^ (x1 *% y3) ^ (x2 *% y2) ^ (x3 *% y1)) & m0;
-    let z1: |secret|::Secret<u64> = ((x0 *% y1) ^ (x1 *% y0) ^ (x2 *% y3) ^ (x3 *% y2)) & m1;
-    let z2: |secret|::Secret<u64> = ((x0 *% y2) ^ (x1 *% y1) ^ (x2 *% y0) ^ (x3 *% y3)) & m2;
-    let z3: |secret|::Secret<u64> = ((x0 *% y3) ^ (x1 *% y2) ^ (x2 *% y1) ^ (x3 *% y0)) & m3;
-
-    z0 | z1 | z2 | z3
-}
-
-machine clmul64_secret(
-    a: |secret|::Secret<u64>,
-    b: |secret|::Secret<u64>
-) -> SecretBlock128
-    reaches none
-{
-    let low32: |secret|::Secret<u64> = 0xFFFFFFFFu64 as |secret|::Secret<u64>;
-    let a_lo: |secret|::Secret<u32> = (a & low32) as |secret|::Secret<u32>;
-    let a_hi: |secret|::Secret<u32> = (a >> 32u64) as |secret|::Secret<u32>;
-    let b_lo: |secret|::Secret<u32> = (b & low32) as |secret|::Secret<u32>;
-    let b_hi: |secret|::Secret<u32> = (b >> 32u64) as |secret|::Secret<u32>;
-    let p0: |secret|::Secret<u64> = bmul64_secret(a_lo, b_lo);
-    let p2: |secret|::Secret<u64> = bmul64_secret(a_hi, b_hi);
-    let p1: |secret|::Secret<u64> = bmul64_secret(a_lo ^ a_hi, b_lo ^ b_hi) ^ p0 ^ p2;
-    SecretBlock128 { hi: p2 ^ (p1 >> 32u64), lo: p0 ^ (p1 <<% 32u64) }
-}
-
-public machine gf128_mul_secret(
-    x: SecretBlock128,
-    y: SecretBlock128
-) -> SecretBlock128
-    reaches none
-{
-    let l: SecretBlock128 = clmul64_secret(x.lo, y.lo);
-    let h: SecretBlock128 = clmul64_secret(x.hi, y.hi);
-    let m: SecretBlock128 = clmul64_secret(x.hi ^ x.lo, y.hi ^ y.lo);
-    let mid_lo: |secret|::Secret<u64> = m.lo ^ l.lo ^ h.lo;
-    let mid_hi: |secret|::Secret<u64> = m.hi ^ l.hi ^ h.hi;
-
-    let raw0: |secret|::Secret<u64> = l.lo;
-    let raw1: |secret|::Secret<u64> = l.hi ^ mid_lo;
-    let raw2: |secret|::Secret<u64> = h.lo ^ mid_hi;
-    let raw3: |secret|::Secret<u64> = h.hi;
-
-    let s3: |secret|::Secret<u64> = (raw3 <<% 1u64) | (raw2 >> 63u64);
-    let s2: |secret|::Secret<u64> = (raw2 <<% 1u64) | (raw1 >> 63u64);
-    let s1: |secret|::Secret<u64> = (raw1 <<% 1u64) | (raw0 >> 63u64);
-    let s0: |secret|::Secret<u64> = raw0 <<% 1u64;
-
-    let r2: |secret|::Secret<u64> = s2 ^ s0 ^ (s0 >> 1u64) ^ (s0 >> 2u64) ^ (s0 >> 7u64);
-    let r1: |secret|::Secret<u64> = s1 ^ (s0 <<% 63u64) ^ (s0 <<% 62u64) ^ (s0 <<% 57u64);
-
-    let out_hi: |secret|::Secret<u64> = s3 ^ r1 ^ (r1 >> 1u64) ^ (r1 >> 2u64) ^ (r1 >> 7u64);
-    let out_lo: |secret|::Secret<u64> = r2 ^ (r1 <<% 63u64) ^ (r1 <<% 62u64) ^ (r1 <<% 57u64);
-    SecretBlock128 { hi: out_hi, lo: out_lo }
-}
-
-machine absorb_block_secret(
-    acc: SecretBlock128,
-    h: SecretBlock128,
-    block: Block128
-) -> SecretBlock128
-    reaches none
-{
-    gf128_mul_secret(SecretBlock128 { hi: acc.hi ^ (block.hi as |secret|::Secret<u64>), lo: acc.lo ^ (block.lo as |secret|::Secret<u64>) }, h)
-}
-
-machine absorb_padded_secret(
+machine absorb_padded_secret_pub(
     acc: SecretBlock128,
     h: SecretBlock128,
     input: @[u8],
@@ -455,12 +664,16 @@ machine absorb_padded_secret(
         terminates by input.length - offset
         reaches none
     {
-        let blk: Block128 = Block128 {
-            hi: load_be64(input, offset),
-            lo: load_be64(input, offset + 8u64)
-        };
-        let next: SecretBlock128 = absorb_block_secret(acc, h, blk);
-        absorb_padded_secret(next, h, input, offset + 16u64)
+        let hi: u64 = load_be64_slice::<|secret|::Secrecy::Public>(input, offset);
+        let lo: u64 = load_be64_slice::<|secret|::Secrecy::Public>(input, offset + 8u64);
+        let next: SecretBlock128 = gf128_mul_secret_portable(
+            SecretBlock128 {
+                hi: acc.hi ^ (hi as |secret|::Secret<u64>),
+                lo: acc.lo ^ (lo as |secret|::Secret<u64>)
+            },
+            h
+        );
+        absorb_padded_secret_pub(next, h, input, offset + 16u64)
     }
 
     machine partial(
@@ -473,9 +686,87 @@ machine absorb_padded_secret(
         reaches none
     {
         mutable buf: [u8; 16];
-        copy_tail(input, offset, input.length - offset, @mutable buf, 0u64);
+        copy_tail_core::<|secret|::Secrecy::Public>(input, offset, input.length - offset, @mutable buf, 0u64);
         let blk: Block128 = block_from_bytes(@buf);
-        absorb_block_secret(acc, h, blk)
+        gf128_mul_secret_portable(SecretBlock128 { hi: acc.hi ^ (blk.hi as |secret|::Secret<u64>), lo: acc.lo ^ (blk.lo as |secret|::Secret<u64>) }, h)
+    }
+}
+
+machine absorb_padded_secret_pub_hw(
+    acc: SecretBlock128,
+    h: SecretBlock128,
+    input: @[u8],
+    offset: u64
+) -> SecretBlock128
+    requires offset <= input.length
+    requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+        && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+    terminates by input.length - offset
+    reaches none
+{
+    transition offset == input.length {
+        true -> acc,
+        false -> step(acc, h, input, offset)
+    }
+
+    machine step(
+        acc: SecretBlock128,
+        h: SecretBlock128,
+        input: @[u8],
+        offset: u64
+    ) -> SecretBlock128
+        requires offset < input.length
+        requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+            && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+        terminates by input.length - offset
+        reaches none
+    {
+        let remaining: u64 = input.length - offset;
+        transition remaining >= 16u64 {
+            true -> full(acc, h, input, offset),
+            false -> partial(acc, h, input, offset)
+        }
+    }
+
+    machine full(
+        acc: SecretBlock128,
+        h: SecretBlock128,
+        input: @[u8],
+        offset: u64
+    ) -> SecretBlock128
+        requires offset <= input.length && input.length - offset >= 16u64
+        requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+            && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+        terminates by input.length - offset
+        reaches none
+    {
+        let hi: u64 = load_be64_slice::<|secret|::Secrecy::Public>(input, offset);
+        let lo: u64 = load_be64_slice::<|secret|::Secrecy::Public>(input, offset + 8u64);
+        let next: SecretBlock128 = gf128_mul_secret_hw(
+            SecretBlock128 {
+                hi: acc.hi ^ (hi as |secret|::Secret<u64>),
+                lo: acc.lo ^ (lo as |secret|::Secret<u64>)
+            },
+            h
+        );
+        absorb_padded_secret_pub_hw(next, h, input, offset + 16u64)
+    }
+
+    machine partial(
+        acc: SecretBlock128,
+        h: SecretBlock128,
+        input: @[u8],
+        offset: u64
+    ) -> SecretBlock128
+        requires offset < input.length && input.length - offset < 16u64
+        requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+            && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+        reaches none
+    {
+        mutable buf: [u8; 16];
+        copy_tail_core::<|secret|::Secrecy::Public>(input, offset, input.length - offset, @mutable buf, 0u64);
+        let blk: Block128 = block_from_bytes(@buf);
+        gf128_mul_secret_hw(SecretBlock128 { hi: acc.hi ^ (blk.hi as |secret|::Secret<u64>), lo: acc.lo ^ (blk.lo as |secret|::Secret<u64>) }, h)
     }
 }
 
@@ -492,70 +783,56 @@ public machine ghash_aead_secret(
         hi: 0u64 as |secret|::Secret<u64>,
         lo: 0u64 as |secret|::Secret<u64>
     };
-    let after_aad: SecretBlock128 = absorb_padded_secret(zero, h, aad, 0u64);
-    let after_ct: SecretBlock128 = absorb_padded_secret(after_aad, h, ciphertext, 0u64);
     let lengths: Block128 = Block128 { hi: aad.length * 8u64, lo: ciphertext.length * 8u64 };
-    let final_acc: SecretBlock128 = absorb_block_secret(after_ct, h, lengths);
-    secret_block_to_bytes(final_acc)
-}
-
-machine load_be64_secret(
-    input: @[|secret|::Secret<u8>],
-    offset: u64
-) -> |secret|::Secret<u64>
-    requires offset <= input.length && input.length - offset >= 8u64
-    reaches none
-{
-    let b0: |secret|::Secret<u64> = (input[offset] as |secret|::Secret<u64>) <<% 56u64;
-    let b1: |secret|::Secret<u64> = (input[offset + 1u64] as |secret|::Secret<u64>) <<% 48u64;
-    let b2: |secret|::Secret<u64> = (input[offset + 2u64] as |secret|::Secret<u64>) <<% 40u64;
-    let b3: |secret|::Secret<u64> = (input[offset + 3u64] as |secret|::Secret<u64>) <<% 32u64;
-    let b4: |secret|::Secret<u64> = (input[offset + 4u64] as |secret|::Secret<u64>) <<% 24u64;
-    let b5: |secret|::Secret<u64> = (input[offset + 5u64] as |secret|::Secret<u64>) <<% 16u64;
-    let b6: |secret|::Secret<u64> = (input[offset + 6u64] as |secret|::Secret<u64>) <<% 8u64;
-    let b7: |secret|::Secret<u64> = input[offset + 7u64] as |secret|::Secret<u64>;
-    ((b0 | b1) | (b2 | b3)) | ((b4 | b5) | (b6 | b7))
-}
-
-machine copy_secret_tail(
-    input: @[|secret|::Secret<u8>],
-    offset: u64,
-    remaining: u64,
-    buf: @mutable [|secret|::Secret<u8>; 16],
-    idx: u64
-)
-    requires offset <= input.length && remaining <= input.length - offset && remaining <= 16u64 && idx <= remaining
-    terminates by remaining - idx
-    reaches none
-{
-    transition idx == remaining {
-        true -> {},
-        false -> step(input, offset, remaining, buf, idx)
+    let hw_ok: bool8 = |x86|::cpu_supports(|x86|::Feature::Pclmulqdq);
+    transition hw_ok {
+        true -> run_hw(zero, h, aad, ciphertext, lengths),
+        false -> run_portable(zero, h, aad, ciphertext, lengths)
     }
 
-    machine step(
-        input: @[|secret|::Secret<u8>],
-        offset: u64,
-        remaining: u64,
-        buf: @mutable [|secret|::Secret<u8>; 16],
-        idx: u64
-    )
-        requires offset <= input.length && remaining <= input.length - offset && remaining <= 16u64 && idx < remaining
-        terminates by remaining - idx
+    machine run_hw(
+        zero: SecretBlock128,
+        h: SecretBlock128,
+        aad: @[u8],
+        ciphertext: @[u8],
+        lengths: Block128
+    ) -> [|secret|::Secret<u8>; 16]
+        requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+            && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+        reaches none
     {
-        buf[idx] = input[offset + idx];
-        copy_secret_tail(input, offset, remaining, buf, idx + 1u64)
+        let after_aad: SecretBlock128 = absorb_padded_secret_pub_hw(zero, h, aad, 0u64);
+        let after_ct: SecretBlock128 = absorb_padded_secret_pub_hw(after_aad, h, ciphertext, 0u64);
+        let final_acc: SecretBlock128 = gf128_mul_secret_hw(
+            SecretBlock128 {
+                hi: after_ct.hi ^ (lengths.hi as |secret|::Secret<u64>),
+                lo: after_ct.lo ^ (lengths.lo as |secret|::Secret<u64>)
+            },
+            h
+        );
+        secret_block_to_bytes(final_acc)
     }
-}
 
-machine absorb_secret_block_secret(
-    acc: SecretBlock128,
-    h: SecretBlock128,
-    block: SecretBlock128
-) -> SecretBlock128
-    reaches none
-{
-    gf128_mul_secret(SecretBlock128 { hi: acc.hi ^ block.hi, lo: acc.lo ^ block.lo }, h)
+    machine run_portable(
+        zero: SecretBlock128,
+        h: SecretBlock128,
+        aad: @[u8],
+        ciphertext: @[u8],
+        lengths: Block128
+    ) -> [|secret|::Secret<u8>; 16]
+        reaches none
+    {
+        let after_aad: SecretBlock128 = absorb_padded_secret_pub(zero, h, aad, 0u64);
+        let after_ct: SecretBlock128 = absorb_padded_secret_pub(after_aad, h, ciphertext, 0u64);
+        let final_acc: SecretBlock128 = gf128_mul_secret_portable(
+            SecretBlock128 {
+                hi: after_ct.hi ^ (lengths.hi as |secret|::Secret<u64>),
+                lo: after_ct.lo ^ (lengths.lo as |secret|::Secret<u64>)
+            },
+            h
+        );
+        secret_block_to_bytes(final_acc)
+    }
 }
 
 machine absorb_padded_secret_ct(
@@ -600,11 +877,9 @@ machine absorb_padded_secret_ct(
         terminates by input.length - offset
         reaches none
     {
-        let blk: SecretBlock128 = SecretBlock128 {
-            hi: load_be64_secret(input, offset),
-            lo: load_be64_secret(input, offset + 8u64)
-        };
-        let next: SecretBlock128 = absorb_secret_block_secret(acc, h, blk);
+        let hi: |secret|::Secret<u64> = load_be64_slice::<|secret|::Secrecy::Secret>(input, offset);
+        let lo: |secret|::Secret<u64> = load_be64_slice::<|secret|::Secrecy::Secret>(input, offset + 8u64);
+        let next: SecretBlock128 = gf128_mul_secret_portable(SecretBlock128 { hi: acc.hi ^ hi, lo: acc.lo ^ lo }, h);
         absorb_padded_secret_ct(next, h, input, offset + 16u64)
     }
 
@@ -618,9 +893,81 @@ machine absorb_padded_secret_ct(
         reaches none
     {
         mutable buf: [|secret|::Secret<u8>; 16];
-        copy_secret_tail(input, offset, input.length - offset, @mutable buf, 0u64);
+        copy_tail_core::<|secret|::Secrecy::Secret>(input, offset, input.length - offset, @mutable buf, 0u64);
         let blk: SecretBlock128 = secret_block_from_bytes(@buf);
-        absorb_secret_block_secret(acc, h, blk)
+        gf128_mul_secret_portable(SecretBlock128 { hi: acc.hi ^ blk.hi, lo: acc.lo ^ blk.lo }, h)
+    }
+}
+
+machine absorb_padded_secret_ct_hw(
+    acc: SecretBlock128,
+    h: SecretBlock128,
+    input: @[|secret|::Secret<u8>],
+    offset: u64
+) -> SecretBlock128
+    requires offset <= input.length
+    requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+        && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+    terminates by input.length - offset
+    reaches none
+{
+    transition offset == input.length {
+        true -> acc,
+        false -> step(acc, h, input, offset)
+    }
+
+    machine step(
+        acc: SecretBlock128,
+        h: SecretBlock128,
+        input: @[|secret|::Secret<u8>],
+        offset: u64
+    ) -> SecretBlock128
+        requires offset < input.length
+        requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+            && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+        terminates by input.length - offset
+        reaches none
+    {
+        let remaining: u64 = input.length - offset;
+        transition remaining >= 16u64 {
+            true -> full(acc, h, input, offset),
+            false -> partial(acc, h, input, offset)
+        }
+    }
+
+    machine full(
+        acc: SecretBlock128,
+        h: SecretBlock128,
+        input: @[|secret|::Secret<u8>],
+        offset: u64
+    ) -> SecretBlock128
+        requires offset <= input.length && input.length - offset >= 16u64
+        requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+            && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+        terminates by input.length - offset
+        reaches none
+    {
+        let hi: |secret|::Secret<u64> = load_be64_slice::<|secret|::Secrecy::Secret>(input, offset);
+        let lo: |secret|::Secret<u64> = load_be64_slice::<|secret|::Secrecy::Secret>(input, offset + 8u64);
+        let next: SecretBlock128 = gf128_mul_secret_hw(SecretBlock128 { hi: acc.hi ^ hi, lo: acc.lo ^ lo }, h);
+        absorb_padded_secret_ct_hw(next, h, input, offset + 16u64)
+    }
+
+    machine partial(
+        acc: SecretBlock128,
+        h: SecretBlock128,
+        input: @[|secret|::Secret<u8>],
+        offset: u64
+    ) -> SecretBlock128
+        requires offset < input.length && input.length - offset < 16u64
+        requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+            && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+        reaches none
+    {
+        mutable buf: [|secret|::Secret<u8>; 16];
+        copy_tail_core::<|secret|::Secrecy::Secret>(input, offset, input.length - offset, @mutable buf, 0u64);
+        let blk: SecretBlock128 = secret_block_from_bytes(@buf);
+        gf128_mul_secret_hw(SecretBlock128 { hi: acc.hi ^ blk.hi, lo: acc.lo ^ blk.lo }, h)
     }
 }
 
@@ -638,9 +985,54 @@ public machine ghash_aead_secret_ct(
         hi: 0u64 as |secret|::Secret<u64>,
         lo: 0u64 as |secret|::Secret<u64>
     };
-    let after_aad: SecretBlock128 = absorb_padded_secret(zero, h, aad, 0u64);
-    let after_ct: SecretBlock128 = absorb_padded_secret_ct(after_aad, h, ciphertext, 0u64);
     let lengths: Block128 = Block128 { hi: aad.length * 8u64, lo: ciphertext.length * 8u64 };
-    let final_acc: SecretBlock128 = absorb_block_secret(after_ct, h, lengths);
-    secret_block_to_bytes(final_acc)
+    let hw_ok: bool8 = |x86|::cpu_supports(|x86|::Feature::Pclmulqdq);
+    transition hw_ok {
+        true -> run_hw(zero, h, aad, ciphertext, lengths),
+        false -> run_portable(zero, h, aad, ciphertext, lengths)
+    }
+
+    machine run_hw(
+        zero: SecretBlock128,
+        h: SecretBlock128,
+        aad: @[u8],
+        ciphertext: @[|secret|::Secret<u8>],
+        lengths: Block128
+    ) -> [|secret|::Secret<u8>; 16]
+        requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::Pclmulqdq))
+            && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Pmull))
+        reaches none
+    {
+        let after_aad: SecretBlock128 = absorb_padded_secret_pub_hw(zero, h, aad, 0u64);
+        let after_ct: SecretBlock128 = absorb_padded_secret_ct_hw(after_aad, h, ciphertext, 0u64);
+        let final_acc: SecretBlock128 = gf128_mul_secret_hw(
+            SecretBlock128 {
+                hi: after_ct.hi ^ (lengths.hi as |secret|::Secret<u64>),
+                lo: after_ct.lo ^ (lengths.lo as |secret|::Secret<u64>)
+            },
+            h
+        );
+        secret_block_to_bytes(final_acc)
+    }
+
+    machine run_portable(
+        zero: SecretBlock128,
+        h: SecretBlock128,
+        aad: @[u8],
+        ciphertext: @[|secret|::Secret<u8>],
+        lengths: Block128
+    ) -> [|secret|::Secret<u8>; 16]
+        reaches none
+    {
+        let after_aad: SecretBlock128 = absorb_padded_secret_pub(zero, h, aad, 0u64);
+        let after_ct: SecretBlock128 = absorb_padded_secret_ct(after_aad, h, ciphertext, 0u64);
+        let final_acc: SecretBlock128 = gf128_mul_secret_portable(
+            SecretBlock128 {
+                hi: after_ct.hi ^ (lengths.hi as |secret|::Secret<u64>),
+                lo: after_ct.lo ^ (lengths.lo as |secret|::Secret<u64>)
+            },
+            h
+        );
+        secret_block_to_bytes(final_acc)
+    }
 }

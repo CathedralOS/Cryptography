@@ -26,13 +26,13 @@ proof search.
 | [MAC comparison](../native/mac/comparison.omg) | For arbitrary fixed arrays, `equal32` and `equal64` return true exactly when every corresponding byte is equal. |
 | [KMAC256](../native/mac/kmac256.omg) | The encoded customization bit count fits in 64 bits and uses the minimal positive byte width. Padding ends on the sponge rate boundary, adding less than one block. |
 | [HMAC pads](../native/mac/hmac_pads.omg) | Both SHA-256 (64-byte) and SHA-512 (128-byte) split key-prefix XOR writes from zero-suffix writes without per-byte branching. `pad_bytes` proves masks 0x36 and 0x5c and XOR difference 0x6a; `store_key_byte` proves each written key byte and preservation of prior slots; `fill_zero_only` and `fill_zero_suffix` prove exact 0x36/0x5c bytes at any suffix index while preserving every key-prefix byte. |
-| [HKDF](../native/kdf/hkdf_sha256.omg) | The accepted output length is exactly 1–8160. `derive_nonempty` proves that any rejected length leaves every byte of `output` unchanged. The helper selects a zero-byte prefix for the first block and 32 bytes thereafter. The counter byte equals the zero-based index plus one. Each end offset is the smaller of the next block boundary and the requested length. The emitter returns the destination length and the final offset equals the output length. |
-| [BLAKE3](../native/hash/blake3.omg) | The wrapper limits the cumulative input to 4,398,046,510,080 bytes. An update adds exactly the supplied length to its counter. Only authorized machines can issue, change, or consume a stream. The underlying core has no consumed-length postcondition. |
+| [HKDF](../native/kdf/hkdf_sha256.omg), [HKDF-SHA-384](../native/kdf/hkdf_sha384.omg), [HKDF-SHA-512](../native/kdf/hkdf_sha512.omg), [PBKDF2](../native/kdf/pbkdf2_hmac_sha256.omg), [Argon2id](../native/kdf/argon2id.omg) | HKDF accepts 1–8160 (SHA-256), 1–12240 (SHA-384), and 1–16320 (SHA-512) output bytes and proves that any rejected length leaves every byte of `output` unchanged, with opt-in `derive_secret` paths. PBKDF2-HMAC-SHA256 proves positive iteration/length bounds and counter bounds with `derive_secret`. Argon2id (RFC 9106) enforces caller-workspace bounds, zero hardware divisions, and `Blake2bState` length invariants. |
+| [BLAKE3](../native/hash/blake3.omg) and [modes](../native/hash/blake3_modes.omg) | The wrapper limits cumulative input to 4,398,046,510,080 bytes and updates add the supplied length to the counter. `blake3_modes.omg` adds BLAKE3 1.8.2 keyed MAC (`keyed_hash`) and `derive_key` with checked `ModeHasher` block/stack invariants. |
 | [ChaCha20](../native/aead/chacha20.omg) | Proves the RFC 8439 `"expand 32-byte k"` ASCII little-endian constants, quarter-round half-step ARX equations (`quarter_half_16_12`, `quarter_half_8_7`), `add_initial` wrapping 32-bit state additions, 64-byte little-endian `serialize`, and counter-overflow impossibility across `xor_stream` / `xor_blocks` (`embed(input.length) - embed(offset) + embed(counter) * 64 <= 2^38`). |
 | [Poly1305](../native/aead/poly1305.omg) | Proves RFC 8439 `r` clamping and 5×26-bit limb unpacking, exact schoolbook convolution modulo $2^{130}-5$, overflow-free `u64` limb bounds across `carry_reduce`, `normalize`, and branchless `canonicalize` via an exact two-half (52-bit / 78-bit) integer telescope, canonical output range `0 <= eval < 2^130 - 5`, branchless `split26_bit` / `ct_select_reduced`, and 16-byte AEAD length encoding. |
 | [Native ChaCha20-Poly1305](../native/aead/chacha20_poly1305.omg) and [linear session](../native/aead/session.omg) | Pure `reaches none` RFC 8439 §2.8 AEAD with proved 16-byte XOR/OR tag comparison (`equal16`), proved arbitrary-length dynamic-slice plaintext zeroization on `open_witnessed` / `open` failure (`plaintext[target] == 0` for any `target < plaintext.length`) and fixed-record `session::open_witnessed`, `AccessPlan`-enforced linear `Sender<'storage>` (issuance, reads, writes, consumption), strictly monotonic counter reservation (`sender.next == old(sender.next) + 1`), proved 96-bit `record_nonce`, and proved 32-byte key zeroization on `close`. |
 | [ChaCha20 SIMD](../native/aead/chacha20_simd.omg) | Checked 4-lane `asm machine` ChaCha20 block (`vpaddd`, `vpxor_u32x4`, `vpor_u32x4`, `vpslld`, `vpsrld`, `vpshufd`, `vstore_le_u32x4`), `reaches none`, zero `Unsafe`, with formally proved per-lane `ensures` contracts across every vector primitive, quarter-round half-step (`simd_quarter_half_16_12`, `simd_quarter_half_8_7`), diagonal alignment (`align_diagonals`, `unalign_diagonals`), `add_initial_simd`, and 16-byte little-endian row stores. Lowered to SSE2 on x86-64, NEON on ARM64, and catalog semantics in Psi with zero conditional branches, zero divisions, and zero register-indexed memory accesses, and wired directly into `chacha20::xor_blocks` and `chacha20_poly1305`. |
-| [Native AES-256-GCM](../native/aead/aes256_gcm.omg) and [linear session](../native/aead/aes256_gcm_session.omg) | Pure `reaches none` 4-block parallel `u64` bitsliced FIPS 197 AES-256 (Boyar–Peralta 115-gate S-box, bitsliced ShiftRows/MixColumns, self-inverse 8×8 SWAR transpose, pre-packed broadcast round keys, zero lookup tables) + branchless table-free NIST SP 800-38D GHASH over $\text{GF}(2^{128})$, proved GCTR 4-block and tail counter-overflow impossibility (`MAX_GCTR_BYTES = 2^36 - 32`), proved 16-byte XOR/OR tag comparison (`equal16`), proved arbitrary-length dynamic-slice plaintext zeroization on `open_witnessed` / `open` failure (`plaintext[target] == 0` for any `target < plaintext.length`), `AccessPlan`-enforced linear `Sender<'storage>`, strictly monotonic counter reservation, and proved 32-byte key zeroization on `close`. |
+| [Native AES-128/256-GCM](../native/aead/aes256_gcm.omg), [AES-128-GCM](../native/aead/aes128_gcm.omg), and [linear sessions](../native/aead/aes256_gcm_session.omg) | Pure `reaches none` 4-block parallel `u64` bitsliced FIPS 197 AES-128 (10 rounds) & AES-256 (14 rounds) (Boyar–Peralta 115-gate S-box, bitsliced ShiftRows/MixColumns, self-inverse 8×8 SWAR transpose, pre-packed broadcast round keys, zero lookup tables) + secrecy-polymorphic NIST SP 800-38D GHASH over $\text{GF}(2^{128})$ (`vclmul_step` hardware `vpclmulqdq`/`pmull` + proved BearSSL `bmul64` fallback), proved GCTR 4-block and tail counter-overflow impossibility (`MAX_GCTR_BYTES = 2^36 - 32`), proved 16-byte XOR/OR tag comparison (`equal16`), proved arbitrary-length dynamic-slice plaintext zeroization on `open_witnessed` / `open` failure (`plaintext[target] == 0` for any `target < plaintext.length`), `AccessPlan`-enforced linear `Sender<'storage>` across both AES-128-GCM and AES-256-GCM, strictly monotonic counter reservation, and proved key zeroization on `close`. |
 | [Field25519](../native/curve25519/field.omg) | Proves 10-limb alternating 26/25-bit unsigned `u64` bounds (zero overflow, no `u128`), exact 10-limb schoolbook multiplication equations modulo $2^{255}-19$, exact 5-pair (51-bit) congruence modulo $2^{255}-19$ across `carry_reduce_witnessed`, `normalize_witnessed`, and branchless `canonicalize_witnessed`, canonical output range `0 <= eval < 2^255 - 19`, branchless `cswap` and `ct_select`, canonical 32-byte `to_bytes` (`result[31] < 128`), and strict `from_bytes_canonical_y`. |
 | [X25519](../native/curve25519/x25519.omg) | Proves RFC 7748 §5 scalar clamping (`result[0] == scalar[0] & 248`, `result[31] == (scalar[31] & 127) | 64`), reduced coordinate invariants across all 255 branchless Montgomery ladder steps, constant-time all-zero / low-order rejection with zeroed `SharedSecret` on failure, and `AccessPlan`-enforced linear `SecretKey<'storage>` with proved 32-byte key zeroization on `close`. |
 | [Ed25519](../native/curve25519/ed25519.omg) and [scalars mod L](../native/curve25519/scalar.omg) | Proves strict canonical scalar range `is_canonical` ($0 \le S < L$), constant-time branchless `reduce32`/`reduce64`/`muladd_bytes` over $L$, complete extended twisted Edwards arithmetic over proved `Field25519` and `SHA-512`, strict canonical point decoding (rejecting $y \ge p$, non-curve points, and negative zero), small-order public key rejection, and `AccessPlan`-enforced linear `SigningKey<'storage>` with proved 32-byte seed zeroization on `close`. |
@@ -274,7 +274,7 @@ Expected SHA-256 is `06ce7419405a88a66ba5c9795579cb05130c85101924d187552a0f7f57d
 * `tools/timing_check/` — pure-Omega `dudect`-style Welch *t*-test empirical
   timing harness (`make verify-timing-check`) using `{system}/time/time_host.omg`
   monotonic ticks, randomized fixed-vs-random interleaving, preemption outlier
-  cropping, a mandatory leaky negative control (`|t| >= 4.50`), and 10 audited
+  cropping, a mandatory leaky negative control (`|t| >= 4.50`), and 18 audited
   public and end-to-end `Secret<T>` primitives (`|t| < 4.50`).
 
 ## Targets and measurement
@@ -342,45 +342,43 @@ zero-linkage pure-Omega ELF64 and instruction decoder with zero Python, zero
 self-test that injects `div`, `idiv`, `udiv`, `sdiv`, `je`, `jne`, `b.eq`,
 `cbz`, `tbnz`, register-indexed loads, indirect branches/calls (`call`/`jmp`
 r/m, `br`/`blr`), unaligned ARM64 slices, and invalid x86-64 opcodes — against
-all 14 native crypto executables (`comparison`, `native_aead`, `curve25519`,
-`pq`, `native_vectors`, `hpke`, and `secret_vectors` on both `linux_x86_64`
-and `linux_arm64`), writing the audit report to `build/constant-time-audit.txt`
+all 18 native crypto executables (`comparison`, `native_aead`, `curve25519`,
+`pq`, `native_vectors`, `hpke`, `secret_vectors`, `p256`, and `p384` on both
+`linux_x86_64` and `linux_arm64`), writing the audit report to
+`build/constant-time-audit.txt`
 (uploaded in CI's `qualification-evidence` artifact):
 
-1. **Whole-binary division and indirect-branch ban:** fails on any x86-64
-   `div`/`idiv`, AArch64 `udiv`/`sdiv`, x86-64 indirect `call`/`jmp` (`0xFF /2`,
-   `0xFF /4`), or AArch64 `br`/`blr` anywhere in the emitted `.text` of all 14
-   binaries.
-2. **Branchless straight-line secret & core routines:** fails on any unexpected
-   conditional branch (`jcc` on x86-64 excluding Omega's exact 17-instruction
-   fixed-size inline struct-copy sequence; `b.cond`/`cbz`/`cbnz`/`tbz`/`tbnz`
-   on ARM64) across 130 audited policy entries (132 compiled symbols) covering MAC
-   comparison (`equal32`, `equal64`), ChaCha20/HChaCha20 portable and checked `asm machine`
-   SIMD (`block`, `hchacha20`, `block_simd`, `run_double_rounds`, `xor_bytes`,
-   `xor_bytes_in_place`, `xor_stream`), XChaCha20-Poly1305 (`open_secret`),
-   Poly1305 (`absorb_block`, `finalize`), 4-block parallel bitsliced AES-256 and
-   branchless GHASH (`pack_4blocks`, `unpack_4blocks`, `pack_rk_broadcast`,
-   `shift_rows64`, `full_round64`, `encrypt_planes64`, `sbox_byte`, `sub_word4`,
-   `expand_key`, `encrypt_block`, `gctr_quad_loop`, `gctr_tail_step`,
-   `gctr_quad_loop_in_place`, `gctr_tail_step_in_place`,
-   `wipe_planes64`, `clmul64`, `absorb_padded`, `absorb_partial`,
-   `compute_tag`), key/plaintext wipes including
-   [`native/wipe.omg`](../native/wipe.omg) (`write_cell`, `wipe`,
-   `wipe_secret_remaining`), Field25519 (`sub`, `mul`, `canonicalize_witnessed`,
-   `canonicalize`, `to_bytes`), Ed25519 scalars, point arithmetic, fixed-base
-   2x4-way Niels comb tables, key derivation, and signing (`shift_add_bit_mod_l`,
-   `add_raw_mod_l`, `reduce64_to_bytes`, `muladd_bytes`, `point_add`,
-   `point_double`, `point_add_niels`, `ct_select_niels`, `select_lo`, `select_hi`,
-   `scalar_mul_loop`, `scalar_mul_base_loop`, `public_key_from_seed`,
-   `sign_with_seed`, `sha512_two`, `sha512_three`), X25519 (`ladder_step`,
-   `scalarmult`), 100% of ML-KEM-768 and ML-DSA-65 NTT/INTT/basemul
-   (`block_loop`, `pair_loop`), polynomial, norm, encoding, implicit-rejection,
-   decryption, signing, and wipe loops (after
-   [Omega PR #30720](https://github.com/CathedralOS/Omega/pull/30720) closed
-   [#30689](https://github.com/CathedralOS/Omega/issues/30689)), `X25519MLKEM768`,
-   `HPKE`, [`native/secret.omg`](../native/secret.omg) and all opt-in `*_secret`
-   routines, plus SHA-2 32/64-bit compression, BLAKE3, SHA-3, HMAC-SHA-256/512
-   verification, KMAC256, and HKDF-SHA-256.
+1. **Whole-binary division, indirect-branch, and `msr DIT, #0` ban:** fails on
+   any x86-64 `div`/`idiv`, AArch64 `udiv`/`sdiv`, x86-64 indirect `call`/`jmp`
+   (`0xFF /2`, `0xFF /4`), AArch64 `br`/`blr`, or AArch64 `msr DIT, #0`
+   anywhere in the emitted `.text` of all 18 binaries.
+2. **Branchless straight-line secret & core routines + AArch64 DIT+SB frames:**
+   fails on any unexpected conditional branch (`jcc` on x86-64 excluding Omega's
+   exact 17-instruction fixed-size inline struct-copy sequence;
+   `b.cond`/`cbz`/`cbnz`/`tbz`/`tbnz` on ARM64) or missing AArch64 `mrs X, DIT`
+   / `msr DIT, #1` / `sb` / `msr DIT, X` frame across **260** audited policy
+   entries (including **96** enforced / **101** total AArch64 `PSTATE.DIT` +
+   `sb` secret frames) covering MAC comparison (`equal32`, `equal64`),
+   secrecy-polymorphic ChaCha20/HChaCha20 portable and checked `asm machine`
+   SIMD (`block`, `block_secret`, `hchacha20`, `hchacha20_secret`,
+   `run_double_rounds_core`, `block_simd`, `block_simd_secret`,
+   `hchacha20_simd_secret`, `xor_bytes`, `xor_bytes_in_place`, `xor_stream`),
+   XChaCha20-Poly1305 (`open_secret`), Poly1305 (`absorb_block`, `finalize`,
+   `aead_tag_secret`), 4-block parallel bitsliced AES-128 & AES-256 and
+   secrecy-polymorphic hardware/portable GHASH (`gf128_mul_portable`,
+   `gf128_mul_hw`, `gf128_mul_secret_hw`, `clmul64_secret`, `absorb_padded`,
+   `absorb_padded_hw`, `absorb_padded_secret_pub`, `absorb_padded_secret_ct`),
+   key/plaintext wipes including [`native/wipe.omg`](../native/wipe.omg),
+   Field25519, secrecy-polymorphic Ed25519 scalars (`add_raw_mod_l_core`,
+   `reduce32_loop_core`, `reduce64_loop_core`, `mul_loop_core`), Ed25519 &
+   X25519, NIST P-256 & P-384 (public and `Secret<u64>` field, scalar, point,
+   ECDH, ECDSA), 100% of ML-KEM-768 (`ml_kem768_poly`, `ml_kem768`,
+   `ml_kem768_secret`) and ML-DSA-65 (`ml_dsa65_poly`, `ml_dsa65_pack`,
+   `ml_dsa65`, `ml_dsa65_secret`) NTT/INTT/basemul/sampling/codec/signing/wipe
+   routines, `X25519MLKEM768`, `HPKE`, [`native/secret.omg`](../native/secret.omg),
+   SHA-2 32/64-bit compression (public & `Secret<u64>`), Keccak-f[1600]
+   (`keccak_secret`), BLAKE3 & `blake3_modes`, SHA-3, HMAC-SHA-256/384/512,
+   KMAC256, HKDF-SHA-256/384/512, PBKDF2-HMAC-SHA256, and Argon2id.
 3. **No secret-indexed memory accesses:** fails on any non-memcpy x86-64 SIB
    load/store or ARM64 register-offset `LDR`/`STR` in straight-line secret
    arithmetic routines (`chacha20::{block,hchacha20,xor_stream}`, `chacha20_simd::block_simd`,
