@@ -37,13 +37,27 @@ SenderAccess satisfies |layout|::AccessPolicy {
                 |reflect|::callable(seal),
                 |reflect|::callable(reject_oversized),
                 |reflect|::callable(seal_next),
+                |reflect|::callable(seal_secret),
+                |reflect|::callable(reject_oversized_secret),
+                |reflect|::callable(seal_secret_next),
                 |reflect|::callable(open),
                 |reflect|::callable(open_witnessed),
                 |reflect|::callable(open_secret),
                 |reflect|::callable(close)
             ]
         );
-        |access|::allow_writers(@mutable plan, schema, [|reflect|::callable(seal), |reflect|::callable(reject_oversized), |reflect|::callable(seal_next)]);
+        |access|::allow_writers(
+            @mutable plan,
+            schema,
+            [
+                |reflect|::callable(seal),
+                |reflect|::callable(reject_oversized),
+                |reflect|::callable(seal_next),
+                |reflect|::callable(seal_secret),
+                |reflect|::callable(reject_oversized_secret),
+                |reflect|::callable(seal_secret_next)
+            ]
+        );
         |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
         plan
     }
@@ -198,6 +212,79 @@ public machine open_secret<'s>(
 {
     let key: |gcm|::Key<'_> = |gcm|::Key { bytes: @$sender.secret };
     |gcm|::open_secret(@key, nonce, aad, ciphertext, tag, plaintext)
+}
+
+// Seal one secret-typed record of up to 4096 bytes. Reserves a strictly
+// monotonic counter before running secret AES-256-GCM so nonces never repeat.
+public machine seal_secret<'s>(
+    sender: @mutable Sender<'s>,
+    aad: @[u8],
+    plaintext: @[|secret|::Secret<u8>],
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    nonce: @mutable |gcm|::Nonce,
+    tag_out: @mutable [|secret|::Secret<u8>; 16]
+) -> |gcm|::Status
+    requires aad.length in |ghash|::GhashLength
+    reaches none
+{
+    $nonce = |gcm|::Nonce { .. };
+    transition {
+        sender.next >= sender.limit -> exhausted_secret(ciphertext, tag_out),
+        plaintext.length > MAX_RECORD_BYTES || ciphertext.length != plaintext.length -> reject_oversized_secret(sender, ciphertext, tag_out),
+        _ -> seal_secret_next(sender, aad, plaintext, ciphertext, nonce, tag_out)
+    }
+
+    machine exhausted_secret(
+        ciphertext: @mutable [|secret|::Secret<u8>],
+        tag_out: @mutable [|secret|::Secret<u8>; 16]
+    ) -> |gcm|::Status {
+        |wipe|::wipe_secret(ciphertext);
+        |wipe|::wipe_secret(@mutable tag_out[..]);
+        |gcm|::Status::Exhausted
+    }
+}
+
+machine reject_oversized_secret<'s>(
+    sender: @mutable Sender<'s>,
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    tag_out: @mutable [|secret|::Secret<u8>; 16]
+) -> |gcm|::Status
+    requires sender.next < sender.limit
+    ensures sender.next == old(sender.next) + 1 && sender.next <= sender.limit
+    ensures result in |gcm|::Status::InvalidInput
+    reaches none
+{
+    let count: u64 = sender.next;
+    sender.next = count + 1;
+    |wipe|::wipe_secret(ciphertext);
+    |wipe|::wipe_secret(@mutable tag_out[..]);
+    |gcm|::Status::InvalidInput
+}
+
+machine seal_secret_next<'s>(
+    sender: @mutable Sender<'s>,
+    aad: @[u8],
+    plaintext: @[|secret|::Secret<u8>],
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    nonce: @mutable |gcm|::Nonce,
+    tag_out: @mutable [|secret|::Secret<u8>; 16]
+) -> |gcm|::Status
+    requires aad.length in |ghash|::GhashLength && sender.next < sender.limit && plaintext.length <= MAX_RECORD_BYTES && ciphertext.length == plaintext.length
+    ensures sender.next == old(sender.next) + 1 && sender.next <= sender.limit
+    reaches none
+{
+    let count: u64 = sender.next;
+    sender.next = count + 1;
+    let candidate: |gcm|::Nonce = record_nonce(count);
+    let key: |gcm|::Key<'_> = |gcm|::Key { bytes: @$sender.secret };
+    let outcome: |gcm|::Status = |gcm|::seal_secret(@key, @candidate, aad, plaintext, ciphertext, tag_out);
+    match outcome {
+        |gcm|::Status::Success -> {
+            $nonce = candidate;
+        },
+        _ -> {}
+    };
+    outcome
 }
 
 // Deterministic 96-bit nonce layout: 9 zero bytes || 24-bit big-endian counter.

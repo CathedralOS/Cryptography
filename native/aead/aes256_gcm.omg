@@ -670,6 +670,185 @@ machine xor_select_secret_chunk(
     }
 }
 
+// End-to-end secret-typed AES-256-GCM seal (`reaches none`): encrypts secret
+// plaintext via `aes256::encrypt_block_secret` and computes the GHASH tag via
+// `ghash::ghash_aead_secret_ct` strictly in `Secret<T>`.
+public machine seal_secret<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    plaintext: @[|secret|::Secret<u8>],
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    tag_out: @mutable [|secret|::Secret<u8>; 16]
+) -> Status
+    requires aad.length in |ghash|::GhashLength && plaintext.length in |aes256|::GctrLength
+    reaches none
+{
+    transition ciphertext.length != plaintext.length {
+        true -> reject_seal_length(ciphertext, tag_out),
+        false -> seal_secret_valid(key, nonce, aad, plaintext, ciphertext, tag_out)
+    }
+
+    machine reject_seal_length(
+        ciphertext: @mutable [|secret|::Secret<u8>],
+        tag_out: @mutable [|secret|::Secret<u8>; 16]
+    ) -> Status {
+        |wipe|::wipe_secret(ciphertext);
+        |wipe|::wipe_secret(@mutable tag_out[..]);
+        Status::InvalidInput
+    }
+
+    machine compute_tag_secret_ct(
+        rk: @[u8; 240],
+        nonce: @[u8; 12],
+        aad: @[u8],
+        ciphertext: @[|secret|::Secret<u8>]
+    ) -> [|secret|::Secret<u8>; 16]
+        requires aad.length in |ghash|::GhashLength && ciphertext.length in |ghash|::GhashLength
+        reaches none
+    {
+        let zero_block: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        mutable h: [|secret|::Secret<u8>; 16] = |aes256|::encrypt_block_secret(rk, @zero_block);
+        let j0: [u8; 16] = j0_block(nonce);
+        mutable mask: [|secret|::Secret<u8>; 16] = |aes256|::encrypt_block_secret(rk, @j0);
+        let s: [|secret|::Secret<u8>; 16] = |ghash|::ghash_aead_secret_ct(@h, aad, ciphertext);
+        let tag: [|secret|::Secret<u8>; 16] = [
+            mask[0] ^ s[0],
+            mask[1] ^ s[1],
+            mask[2] ^ s[2],
+            mask[3] ^ s[3],
+            mask[4] ^ s[4],
+            mask[5] ^ s[5],
+            mask[6] ^ s[6],
+            mask[7] ^ s[7],
+            mask[8] ^ s[8],
+            mask[9] ^ s[9],
+            mask[10] ^ s[10],
+            mask[11] ^ s[11],
+            mask[12] ^ s[12],
+            mask[13] ^ s[13],
+            mask[14] ^ s[14],
+            mask[15] ^ s[15]
+        ];
+        |wipe|::wipe_secret(@mutable h[..]);
+        |wipe|::wipe_secret(@mutable mask[..]);
+        tag
+    }
+
+    machine seal_secret_valid<'k>(
+        key: @Key<'k>,
+        nonce: @Nonce,
+        aad: @[u8],
+        plaintext: @[|secret|::Secret<u8>],
+        ciphertext: @mutable [|secret|::Secret<u8>],
+        tag_out: @mutable [|secret|::Secret<u8>; 16]
+    ) -> Status
+        requires aad.length in |ghash|::GhashLength && plaintext.length in |aes256|::GctrLength && ciphertext.length == plaintext.length
+    {
+        mutable rk: [u8; 240];
+        |aes256|::expand_key(key.bytes, @mutable rk);
+        encrypt_secret_blocks(@rk, 2u32, @nonce.bytes, plaintext, ciphertext, 0u64);
+        $tag_out = compute_tag_secret_ct(@rk, @nonce.bytes, aad, @$ciphertext);
+        |wipe|::wipe(@mutable rk[..]);
+        |aes256|::clear_round_keys(@mutable rk, 0);
+        Status::Success
+    }
+}
+
+machine encrypt_secret_blocks(
+    rk: @[u8; 240],
+    counter: u32,
+    nonce: @[u8; 12],
+    plaintext: @[|secret|::Secret<u8>],
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    offset: u64
+)
+    requires plaintext.length in |aes256|::GctrLength && ciphertext.length == plaintext.length
+    requires offset <= plaintext.length
+    requires offset == plaintext.length || (embed(counter) * 16 + embed(plaintext.length - offset) <= 68719476736)
+    terminates by plaintext.length - offset
+    reaches none
+{
+    transition offset < plaintext.length {
+        false -> {},
+        true -> step_block(rk, counter, nonce, plaintext, ciphertext, offset)
+    }
+
+    machine step_block(
+        rk: @[u8; 240],
+        counter: u32,
+        nonce: @[u8; 12],
+        plaintext: @[|secret|::Secret<u8>],
+        ciphertext: @mutable [|secret|::Secret<u8>],
+        offset: u64
+    )
+        requires plaintext.length in |aes256|::GctrLength && ciphertext.length == plaintext.length
+        requires offset < plaintext.length
+        requires embed(counter) * 16 + embed(plaintext.length - offset) <= 68719476736
+        terminates by plaintext.length - offset
+    {
+        let cb: [u8; 16] = [
+            nonce[0],
+            nonce[1],
+            nonce[2],
+            nonce[3],
+            nonce[4],
+            nonce[5],
+            nonce[6],
+            nonce[7],
+            nonce[8],
+            nonce[9],
+            nonce[10],
+            nonce[11],
+            ((counter >> 24u32) & 0xFFu32) as u8,
+            ((counter >> 16u32) & 0xFFu32) as u8,
+            ((counter >> 8u32) & 0xFFu32) as u8,
+            (counter & 0xFFu32) as u8
+        ];
+        mutable keystream: [|secret|::Secret<u8>; 16] = |aes256|::encrypt_block_secret(rk, @cb);
+        let remaining: u64 = plaintext.length - offset;
+        let chunk: u64 = match remaining > 16u64 {
+            true -> 16u64,
+            false -> remaining
+        };
+        xor_secret_chunk(@keystream, @plaintext[offset..offset + chunk], @mutable ciphertext[offset..offset + chunk], 0u64);
+        |wipe|::wipe_secret(@mutable keystream[..]);
+        transition counter < 4294967295u32 && remaining > 16u64 {
+            false -> {},
+            true -> encrypt_secret_blocks(rk, counter + 1u32, nonce, plaintext, ciphertext, offset + 16u64)
+        }
+    }
+}
+
+machine xor_secret_chunk(
+    keystream: @[|secret|::Secret<u8>; 16],
+    pt_chunk: @[|secret|::Secret<u8>],
+    ct_chunk: @mutable [|secret|::Secret<u8>],
+    index: u64
+)
+    requires pt_chunk.length <= 16u64 && ct_chunk.length == pt_chunk.length && index <= pt_chunk.length
+    terminates by pt_chunk.length - index
+    reaches none
+{
+    transition index < pt_chunk.length {
+        false -> {},
+        true -> step_byte(keystream, pt_chunk, ct_chunk, index)
+    }
+
+    machine step_byte(
+        keystream: @[|secret|::Secret<u8>; 16],
+        pt_chunk: @[|secret|::Secret<u8>],
+        ct_chunk: @mutable [|secret|::Secret<u8>],
+        index: u64
+    )
+        requires pt_chunk.length <= 16u64 && ct_chunk.length == pt_chunk.length && index < pt_chunk.length
+        terminates by pt_chunk.length - index
+    {
+        ct_chunk[index] = pt_chunk[index] ^ keystream[index];
+        xor_secret_chunk(keystream, pt_chunk, ct_chunk, index + 1u64)
+    }
+}
+
 // Seal plaintext in place into ciphertext and produce the 16-byte GCM tag.
 public machine seal_in_place<'s>(
     key: @Key<'s>,

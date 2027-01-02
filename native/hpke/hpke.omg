@@ -92,12 +92,23 @@ SenderContextAccess satisfies |layout|::AccessPolicy {
             [
                 |reflect|::callable(sender_seal),
                 |reflect|::callable(sender_seal_step),
+                |reflect|::callable(sender_seal_secret),
+                |reflect|::callable(sender_seal_secret_step),
                 |reflect|::callable(sender_export),
                 |reflect|::callable(sender_export_secret),
                 |reflect|::callable(close_sender)
             ]
         );
-        |access|::allow_writers(@mutable plan, schema, [|reflect|::callable(sender_seal), |reflect|::callable(sender_seal_step)]);
+        |access|::allow_writers(
+            @mutable plan,
+            schema,
+            [
+                |reflect|::callable(sender_seal),
+                |reflect|::callable(sender_seal_step),
+                |reflect|::callable(sender_seal_secret),
+                |reflect|::callable(sender_seal_secret_step)
+            ]
+        );
         |access|::allow_consumers(@mutable plan, [|reflect|::callable(close_sender)]);
         plan
     }
@@ -136,6 +147,9 @@ RecipientContextAccess satisfies |layout|::AccessPolicy {
                 |reflect|::callable(recipient_open_empty_step),
                 |reflect|::callable(recipient_open_step),
                 |reflect|::callable(commit_open_seq),
+                |reflect|::callable(recipient_open_secret),
+                |reflect|::callable(recipient_open_secret_step),
+                |reflect|::callable(recipient_commit_seq),
                 |reflect|::callable(recipient_export),
                 |reflect|::callable(recipient_export_secret),
                 |reflect|::callable(close_recipient)
@@ -150,7 +164,8 @@ RecipientContextAccess satisfies |layout|::AccessPolicy {
                 |reflect|::callable(recipient_open_empty),
                 |reflect|::callable(recipient_open_empty_step),
                 |reflect|::callable(recipient_open_step),
-                |reflect|::callable(commit_open_seq)
+                |reflect|::callable(commit_open_seq),
+                |reflect|::callable(recipient_commit_seq)
             ]
         );
         |access|::allow_consumers(@mutable plan, [|reflect|::callable(close_recipient)]);
@@ -525,6 +540,247 @@ machine commit_open_seq<'s>(
 {
     context.seq = current_seq + 1u64;
     Status::Success
+}
+
+// End-to-end `Secret<u8>` HPKE Base Mode sender seal (`reaches none`):
+// strictly advances `seq` by 1 and runs `aes256_gcm::seal_secret` or
+// `chacha20_poly1305::seal_secret`.
+public machine sender_seal_secret<'s>(
+    context: @mutable SenderContext<'s>,
+    aad: @[u8],
+    plaintext: @[|secret|::Secret<u8>],
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    tag_out: @mutable [|secret|::Secret<u8>; 16]
+) -> Status
+    requires aad.length in AadLength && plaintext.length in MessageLength
+    reaches none
+{
+    transition {
+        context.seq >= MAX_SEQ -> seal_overflow(ciphertext, tag_out),
+        ciphertext.length != plaintext.length -> seal_invalid_length(ciphertext, tag_out),
+        _ -> sender_seal_secret_step(context, aad, plaintext, ciphertext, tag_out)
+    }
+
+    machine seal_overflow(
+        ciphertext: @mutable [|secret|::Secret<u8>],
+        tag_out: @mutable [|secret|::Secret<u8>; 16]
+    ) -> Status {
+        |wipe|::wipe_secret(ciphertext);
+        |wipe|::wipe_secret(@mutable tag_out[..]);
+        Status::SequenceOverflow
+    }
+
+    machine seal_invalid_length(
+        ciphertext: @mutable [|secret|::Secret<u8>],
+        tag_out: @mutable [|secret|::Secret<u8>; 16]
+    ) -> Status {
+        |wipe|::wipe_secret(ciphertext);
+        |wipe|::wipe_secret(@mutable tag_out[..]);
+        Status::InvalidInput
+    }
+}
+
+machine sender_seal_secret_step<'s>(
+    context: @mutable SenderContext<'s>,
+    aad: @[u8],
+    plaintext: @[|secret|::Secret<u8>],
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    tag_out: @mutable [|secret|::Secret<u8>; 16]
+) -> Status
+    requires context.seq < MAX_SEQ && aad.length in AadLength && plaintext.length in MessageLength
+    requires ciphertext.length == plaintext.length
+    ensures context.seq == old(context.seq) + 1u64 && context.seq <= MAX_SEQ
+    reaches none
+{
+    let current_seq: u64 = context.seq;
+    context.seq = current_seq + 1u64;
+    mutable key_bytes: [u8; 32];
+    mutable base_nonce_bytes: [u8; 12];
+    copy_from_76::<32>(@$context.secret, @mutable key_bytes, 0u64, 0u64);
+    copy_from_76::<12>(@$context.secret, @mutable base_nonce_bytes, 32u64, 0u64);
+    let nonce_bytes: [u8; 12] = compute_nonce(@base_nonce_bytes, current_seq);
+    let status: Status = seal_with_aead_secret(context.aead, @key_bytes, @nonce_bytes, aad, plaintext, ciphertext, tag_out);
+    |wipe|::wipe(@mutable key_bytes[..]);
+    |wipe|::wipe(@mutable base_nonce_bytes[..]);
+    clear_array::<32>(@mutable key_bytes, 0, 0);
+    clear_array::<12>(@mutable base_nonce_bytes, 0, 0);
+    status
+}
+
+machine seal_with_aead_secret(
+    aead: AeadId,
+    key_bytes: @[u8; 32],
+    nonce_bytes: @[u8; 12],
+    aad: @[u8],
+    plaintext: @[|secret|::Secret<u8>],
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    tag_out: @mutable [|secret|::Secret<u8>; 16]
+) -> Status
+    requires aad.length in AadLength && plaintext.length in MessageLength && ciphertext.length == plaintext.length
+    reaches none
+{
+    transition aead {
+        AeadId::Aes256Gcm -> seal_gcm_secret(key_bytes, nonce_bytes, aad, plaintext, ciphertext, tag_out),
+        AeadId::ChaCha20Poly1305 -> seal_chacha_secret(key_bytes, nonce_bytes, aad, plaintext, ciphertext, tag_out)
+    }
+
+    machine seal_gcm_secret(
+        key_bytes: @[u8; 32],
+        nonce_bytes: @[u8; 12],
+        aad: @[u8],
+        plaintext: @[|secret|::Secret<u8>],
+        ciphertext: @mutable [|secret|::Secret<u8>],
+        tag_out: @mutable [|secret|::Secret<u8>; 16]
+    ) -> Status
+        requires aad.length in AadLength && plaintext.length in MessageLength && ciphertext.length == plaintext.length
+    {
+        let key: |aes_gcm|::Key<'_> = |aes_gcm|::Key { bytes: key_bytes };
+        let nonce: |aes_gcm|::Nonce = |aes_gcm|::Nonce { bytes: $nonce_bytes };
+        let st: |aes_gcm|::Status = |aes_gcm|::seal_secret(@key, @nonce, aad, plaintext, ciphertext, tag_out);
+        transition st {
+            |aes_gcm|::Status::Success -> Status::Success,
+            |aes_gcm|::Status::Rejected -> Status::Rejected,
+            |aes_gcm|::Status::Exhausted -> Status::SequenceOverflow,
+            |aes_gcm|::Status::InvalidInput -> Status::InvalidInput
+        }
+    }
+
+    machine seal_chacha_secret(
+        key_bytes: @[u8; 32],
+        nonce_bytes: @[u8; 12],
+        aad: @[u8],
+        plaintext: @[|secret|::Secret<u8>],
+        ciphertext: @mutable [|secret|::Secret<u8>],
+        tag_out: @mutable [|secret|::Secret<u8>; 16]
+    ) -> Status
+        requires plaintext.length in MessageLength && ciphertext.length == plaintext.length
+    {
+        let key: |chacha_aead|::Key<'_> = |chacha_aead|::Key { bytes: key_bytes };
+        let nonce: |chacha_aead|::Nonce = |chacha_aead|::Nonce { bytes: $nonce_bytes };
+        let st: |chacha_aead|::Status = |chacha_aead|::seal_secret(@key, @nonce, aad, plaintext, ciphertext, tag_out);
+        transition st {
+            |chacha_aead|::Status::Success -> Status::Success,
+            |chacha_aead|::Status::Rejected -> Status::Rejected,
+            |chacha_aead|::Status::Exhausted -> Status::SequenceOverflow,
+            |chacha_aead|::Status::InvalidInput -> Status::InvalidInput
+        }
+    }
+}
+
+// End-to-end `Secret<u8>` HPKE Base Mode recipient open (`reaches none`):
+// verifies the tag and decrypts into `@mutable [Secret<u8>]` at `context.seq`,
+// branchlessly zeroing `plaintext` on authentication failure without branching
+// on the secret tag bit. Once the caller declassifies `ok == true`, call
+// `recipient_commit_seq` to advance `context.seq` by 1 per RFC 9180 §5.2.
+public machine recipient_open_secret<'s>(
+    context: @RecipientContext<'s>,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [|secret|::Secret<u8>]
+) -> |secret|::Secret<bool8>
+    requires aad.length in AadLength && ciphertext.length in MessageLength
+    reaches none
+{
+    transition {
+        context.seq >= MAX_SEQ || plaintext.length != ciphertext.length -> open_secret_reject(plaintext),
+        _ -> recipient_open_secret_step(context, aad, ciphertext, tag, plaintext)
+    }
+
+    machine open_secret_reject(
+        plaintext: @mutable [|secret|::Secret<u8>]
+    ) -> |secret|::Secret<bool8> {
+        |wipe|::wipe_secret(plaintext);
+        false as |secret|::Secret<bool8>
+    }
+}
+
+machine recipient_open_secret_step<'s>(
+    context: @RecipientContext<'s>,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [|secret|::Secret<u8>]
+) -> |secret|::Secret<bool8>
+    requires context.seq < MAX_SEQ && aad.length in AadLength && ciphertext.length in MessageLength && plaintext.length == ciphertext.length
+    reaches none
+{
+    mutable key_bytes: [u8; 32];
+    mutable base_nonce_bytes: [u8; 12];
+    copy_from_76::<32>(@$context.secret, @mutable key_bytes, 0u64, 0u64);
+    copy_from_76::<12>(@$context.secret, @mutable base_nonce_bytes, 32u64, 0u64);
+    let nonce_bytes: [u8; 12] = compute_nonce(@base_nonce_bytes, context.seq);
+    let ok: |secret|::Secret<bool8> = open_with_aead_secret(context.aead, @key_bytes, @nonce_bytes, aad, ciphertext, tag, plaintext);
+    |wipe|::wipe(@mutable key_bytes[..]);
+    |wipe|::wipe(@mutable base_nonce_bytes[..]);
+    clear_array::<32>(@mutable key_bytes, 0, 0);
+    clear_array::<12>(@mutable base_nonce_bytes, 0, 0);
+    ok
+}
+
+machine open_with_aead_secret(
+    aead: AeadId,
+    key_bytes: @[u8; 32],
+    nonce_bytes: @[u8; 12],
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @Tag,
+    plaintext: @mutable [|secret|::Secret<u8>]
+) -> |secret|::Secret<bool8>
+    requires aad.length in AadLength && ciphertext.length in MessageLength && plaintext.length == ciphertext.length
+    reaches none
+{
+    transition aead {
+        AeadId::Aes256Gcm -> open_gcm_secret(key_bytes, nonce_bytes, aad, ciphertext, tag, plaintext),
+        AeadId::ChaCha20Poly1305 -> open_chacha_secret(key_bytes, nonce_bytes, aad, ciphertext, tag, plaintext)
+    }
+
+    machine open_gcm_secret(
+        key_bytes: @[u8; 32],
+        nonce_bytes: @[u8; 12],
+        aad: @[u8],
+        ciphertext: @[u8],
+        tag: @Tag,
+        plaintext: @mutable [|secret|::Secret<u8>]
+    ) -> |secret|::Secret<bool8>
+        requires aad.length in AadLength && ciphertext.length in MessageLength && plaintext.length == ciphertext.length
+    {
+        let key: |aes_gcm|::Key<'_> = |aes_gcm|::Key { bytes: key_bytes };
+        let nonce: |aes_gcm|::Nonce = |aes_gcm|::Nonce { bytes: $nonce_bytes };
+        let gcm_tag: |aes_gcm|::Tag = |aes_gcm|::Tag { bytes: tag.bytes };
+        |aes_gcm|::open_secret(@key, @nonce, aad, ciphertext, @gcm_tag, plaintext)
+    }
+
+    machine open_chacha_secret(
+        key_bytes: @[u8; 32],
+        nonce_bytes: @[u8; 12],
+        aad: @[u8],
+        ciphertext: @[u8],
+        tag: @Tag,
+        plaintext: @mutable [|secret|::Secret<u8>]
+    ) -> |secret|::Secret<bool8>
+        requires ciphertext.length in MessageLength && plaintext.length == ciphertext.length
+    {
+        let key: |chacha_aead|::Key<'_> = |chacha_aead|::Key { bytes: key_bytes };
+        let nonce: |chacha_aead|::Nonce = |chacha_aead|::Nonce { bytes: $nonce_bytes };
+        let cc_tag: |chacha_aead|::Tag = |chacha_aead|::Tag { bytes: tag.bytes };
+        |chacha_aead|::open_secret(@key, @nonce, aad, ciphertext, @cc_tag, plaintext)
+    }
+}
+
+// Monotonically advance RecipientContext `seq` by 1 after caller-declassified
+// authentication success from `recipient_open_secret` (RFC 9180 §5.2).
+public machine recipient_commit_seq<'s>(
+    context: @mutable RecipientContext<'s>
+) -> Status
+    ensures ((result in Status::Success) && context.seq == old(context.seq) + 1u64) || ((result in Status::SequenceOverflow) && context.seq == old(context.seq))
+    reaches none
+{
+    let current_seq: u64 = context.seq;
+    transition current_seq < MAX_SEQ {
+        false -> Status::SequenceOverflow,
+        true -> commit_open_seq(context, current_seq)
+    }
 }
 
 // RFC 9180 §5.3 secret export on SenderContext (1..=8160 bytes; leaves `output` untouched on rejection).

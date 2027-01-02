@@ -702,6 +702,214 @@ machine xor_select_secret_chunk(
     }
 }
 
+// End-to-end `Secret<u8>` ChaCha20-Poly1305 seal (`reaches none`): encrypts
+// secret plaintext via 4-lane checked SIMD `chacha20_simd::block_simd_secret`
+// and authenticates via `poly1305::aead_tag_secret_ct`.
+public machine seal_secret<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    plaintext: @[|secret|::Secret<u8>],
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    tag_out: @mutable [|secret|::Secret<u8>; 16]
+) -> Status
+    requires plaintext.length in |chacha20|::EncryptLength
+    reaches none
+{
+    mutable key_sec: [|secret|::Secret<u8>; 32] = [
+        key.bytes[0] as |secret|::Secret<u8>,
+        key.bytes[1] as |secret|::Secret<u8>,
+        key.bytes[2] as |secret|::Secret<u8>,
+        key.bytes[3] as |secret|::Secret<u8>,
+        key.bytes[4] as |secret|::Secret<u8>,
+        key.bytes[5] as |secret|::Secret<u8>,
+        key.bytes[6] as |secret|::Secret<u8>,
+        key.bytes[7] as |secret|::Secret<u8>,
+        key.bytes[8] as |secret|::Secret<u8>,
+        key.bytes[9] as |secret|::Secret<u8>,
+        key.bytes[10] as |secret|::Secret<u8>,
+        key.bytes[11] as |secret|::Secret<u8>,
+        key.bytes[12] as |secret|::Secret<u8>,
+        key.bytes[13] as |secret|::Secret<u8>,
+        key.bytes[14] as |secret|::Secret<u8>,
+        key.bytes[15] as |secret|::Secret<u8>,
+        key.bytes[16] as |secret|::Secret<u8>,
+        key.bytes[17] as |secret|::Secret<u8>,
+        key.bytes[18] as |secret|::Secret<u8>,
+        key.bytes[19] as |secret|::Secret<u8>,
+        key.bytes[20] as |secret|::Secret<u8>,
+        key.bytes[21] as |secret|::Secret<u8>,
+        key.bytes[22] as |secret|::Secret<u8>,
+        key.bytes[23] as |secret|::Secret<u8>,
+        key.bytes[24] as |secret|::Secret<u8>,
+        key.bytes[25] as |secret|::Secret<u8>,
+        key.bytes[26] as |secret|::Secret<u8>,
+        key.bytes[27] as |secret|::Secret<u8>,
+        key.bytes[28] as |secret|::Secret<u8>,
+        key.bytes[29] as |secret|::Secret<u8>,
+        key.bytes[30] as |secret|::Secret<u8>,
+        key.bytes[31] as |secret|::Secret<u8>
+    ];
+    let status: Status = seal_secret_key(@key_sec, nonce, aad, plaintext, ciphertext, tag_out);
+    |wipe|::wipe_secret(@mutable key_sec[..]);
+    status
+}
+
+public machine seal_secret_key(
+    key: @[|secret|::Secret<u8>; 32],
+    nonce: @Nonce,
+    aad: @[u8],
+    plaintext: @[|secret|::Secret<u8>],
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    tag_out: @mutable [|secret|::Secret<u8>; 16]
+) -> Status
+    requires plaintext.length in |chacha20|::EncryptLength
+    reaches none
+{
+    transition ciphertext.length != plaintext.length {
+        true -> reject_seal_length(ciphertext, tag_out),
+        false -> seal_secret_key_valid(key, nonce, aad, plaintext, ciphertext, tag_out)
+    }
+
+    machine reject_seal_length(
+        ciphertext: @mutable [|secret|::Secret<u8>],
+        tag_out: @mutable [|secret|::Secret<u8>; 16]
+    ) -> Status {
+        |wipe|::wipe_secret(ciphertext);
+        |wipe|::wipe_secret(@mutable tag_out[..]);
+        Status::InvalidInput
+    }
+}
+
+machine seal_secret_key_valid(
+    key: @[|secret|::Secret<u8>; 32],
+    nonce: @Nonce,
+    aad: @[u8],
+    plaintext: @[|secret|::Secret<u8>],
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    tag_out: @mutable [|secret|::Secret<u8>; 16]
+) -> Status
+    requires plaintext.length in |chacha20|::EncryptLength && ciphertext.length == plaintext.length
+    reaches none
+{
+    mutable block0: [|secret|::Secret<u8>; 64] = |chacha20_simd|::block_simd_secret(key, 0u32, @nonce.bytes);
+    mutable otk: [|secret|::Secret<u8>; 32] = [
+        block0[0],
+        block0[1],
+        block0[2],
+        block0[3],
+        block0[4],
+        block0[5],
+        block0[6],
+        block0[7],
+        block0[8],
+        block0[9],
+        block0[10],
+        block0[11],
+        block0[12],
+        block0[13],
+        block0[14],
+        block0[15],
+        block0[16],
+        block0[17],
+        block0[18],
+        block0[19],
+        block0[20],
+        block0[21],
+        block0[22],
+        block0[23],
+        block0[24],
+        block0[25],
+        block0[26],
+        block0[27],
+        block0[28],
+        block0[29],
+        block0[30],
+        block0[31]
+    ];
+    |wipe|::wipe_secret(@mutable block0[..]);
+    encrypt_secret_blocks(key, 1u32, @nonce.bytes, plaintext, ciphertext, 0u64);
+    $tag_out = |poly1305|::aead_tag_secret_ct(@otk, aad, @$ciphertext);
+    |wipe|::wipe_secret(@mutable otk[..]);
+    Status::Success
+}
+
+machine encrypt_secret_blocks(
+    key: @[|secret|::Secret<u8>; 32],
+    counter: u32,
+    nonce: @[u8; 12],
+    plaintext: @[|secret|::Secret<u8>],
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    offset: u64
+)
+    requires plaintext.length in |chacha20|::EncryptLength && ciphertext.length == plaintext.length
+    requires offset <= plaintext.length
+    requires offset == plaintext.length || (embed(counter) * 64 + embed(plaintext.length - offset) <= 274877906944)
+    terminates by plaintext.length - offset
+    reaches none
+{
+    transition offset < plaintext.length {
+        false -> {},
+        true -> step_block(key, counter, nonce, plaintext, ciphertext, offset)
+    }
+
+    machine step_block(
+        key: @[|secret|::Secret<u8>; 32],
+        counter: u32,
+        nonce: @[u8; 12],
+        plaintext: @[|secret|::Secret<u8>],
+        ciphertext: @mutable [|secret|::Secret<u8>],
+        offset: u64
+    )
+        requires plaintext.length in |chacha20|::EncryptLength && ciphertext.length == plaintext.length
+        requires offset < plaintext.length
+        requires embed(counter) * 64 + embed(plaintext.length - offset) <= 274877906944
+        terminates by plaintext.length - offset
+    {
+        mutable keystream: [|secret|::Secret<u8>; 64] = |chacha20_simd|::block_simd_secret(key, counter, nonce);
+        let remaining: u64 = plaintext.length - offset;
+        let chunk: u64 = match remaining > 64u64 {
+            true -> 64u64,
+            false -> remaining
+        };
+        xor_secret_chunk(@keystream, @plaintext[offset..offset + chunk], @mutable ciphertext[offset..offset + chunk], 0u64);
+        |wipe|::wipe_secret(@mutable keystream[..]);
+        transition counter < 4294967295u32 && remaining > 64u64 {
+            false -> {},
+            true -> encrypt_secret_blocks(key, counter + 1u32, nonce, plaintext, ciphertext, offset + 64u64)
+        }
+    }
+}
+
+machine xor_secret_chunk(
+    keystream: @[|secret|::Secret<u8>; 64],
+    pt_chunk: @[|secret|::Secret<u8>],
+    ct_chunk: @mutable [|secret|::Secret<u8>],
+    index: u64
+)
+    requires pt_chunk.length <= 64u64 && ct_chunk.length == pt_chunk.length && index <= pt_chunk.length
+    terminates by pt_chunk.length - index
+    reaches none
+{
+    transition index < pt_chunk.length {
+        false -> {},
+        true -> step_byte(keystream, pt_chunk, ct_chunk, index)
+    }
+
+    machine step_byte(
+        keystream: @[|secret|::Secret<u8>; 64],
+        pt_chunk: @[|secret|::Secret<u8>],
+        ct_chunk: @mutable [|secret|::Secret<u8>],
+        index: u64
+    )
+        requires pt_chunk.length <= 64u64 && ct_chunk.length == pt_chunk.length && index < pt_chunk.length
+        terminates by pt_chunk.length - index
+    {
+        ct_chunk[index] = pt_chunk[index] ^ keystream[index];
+        xor_secret_chunk(keystream, pt_chunk, ct_chunk, index + 1u64)
+    }
+}
+
 // Seal plaintext in place into ciphertext and produce the 16-byte Poly1305 tag.
 public machine seal_in_place<'s>(
     key: @Key<'s>,

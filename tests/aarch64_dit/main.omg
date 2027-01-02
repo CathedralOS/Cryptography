@@ -15,8 +15,12 @@ use {crypto_native}/aead/chacha20_poly1305.omg as chacha_poly;
 use {crypto_native}/aead/session.omg as chacha_session;
 use {crypto_native}/curve25519/ed25519.omg;
 use {crypto_native}/curve25519/x25519.omg;
+use {crypto_native}/hpke/hpke.omg;
 use {crypto_native}/mac/hmac_sha256.omg as hmac256;
 use {crypto_native}/p256/ecdsa.omg as p256_ecdsa;
+use {crypto_native}/p384/ecdh.omg as p384_ecdh;
+use {crypto_native}/p384/ecdsa.omg as p384_ecdsa;
+use {crypto_native}/p384/point.omg as p384_pt;
 use {crypto_native}/pq/ml_dsa65.omg;
 use {crypto_native}/pq/ml_kem768.omg;
 use {crypto_native}/secret.omg as ct_secret;
@@ -235,4 +239,96 @@ public machine main()
     |ml_dsa65|::wipe_secret_signing_state(@mutable dsa_state);
     |ml_dsa65|::close(move dsa_sk);
     assert_true(read_dit() == baseline_dit);
+
+    // 11. Secret AEAD seal_secret (ChaCha20-Poly1305 & AES-256-GCM) restores caller's exact `PSTATE.DIT`.
+    mutable cc_sec_ct: [|secret|::Secret<u8>; 8];
+    mutable cc_sec_tag: [|secret|::Secret<u8>; 16];
+    let cc_s_st: |chacha_poly|::Status = |chacha_poly|::seal_secret(@cc_key, @cc_nonce, aad, pt_sec, @mutable cc_sec_ct[..], @mutable cc_sec_tag);
+    assert_true(cc_s_st in |chacha_poly|::Status::Success);
+    assert_true(read_dit() == baseline_dit);
+
+    let gcm_key: |aes_gcm|::Key<'_> = |aes_gcm|::Key { bytes: @key32 };
+    let gcm_nonce: |aes_gcm|::Nonce = |aes_gcm|::Nonce { bytes: nonce_bytes };
+    mutable gcm_sec_ct: [|secret|::Secret<u8>; 8];
+    mutable gcm_sec_tag: [|secret|::Secret<u8>; 16];
+    let gcm_s_st: |aes_gcm|::Status = |aes_gcm|::seal_secret(@gcm_key, @gcm_nonce, aad, pt_sec, @mutable gcm_sec_ct[..], @mutable gcm_sec_tag);
+    assert_true(gcm_s_st in |aes_gcm|::Status::Success);
+    assert_true(read_dit() == baseline_dit);
+
+    // 12. Secret P-384 ECDH & ECDSA restore caller's exact `PSTATE.DIT`.
+    mutable p384_sk_a: [u8; 48];
+    p384_sk_a[0] = 0x11u8;
+    p384_sk_a[47] = 0x23u8;
+    mutable p384_sk_b: [u8; 48];
+    p384_sk_b[0] = 0x22u8;
+    p384_sk_b[47] = 0x45u8;
+    let p384_pk_b: |p384_pt|::UncompressedEncode = |p384_ecdh|::public_key_from_secret(@p384_sk_b);
+    mutable p384_a_sec: [|secret|::Secret<u8>; 48];
+    p384_a_sec[0] = 0x11u8 as |secret|::Secret<u8>;
+    p384_a_sec[47] = 0x23u8 as |secret|::Secret<u8>;
+    mutable p384_ss: [|secret|::Secret<u8>; 48];
+    let p384_dh_ok: |secret|::Secret<bool8> = |p384_ecdh|::diffie_hellman_secret(@p384_a_sec, @p384_pk_b.bytes, @mutable p384_ss);
+    assert_true(|secret|::declassify(p384_dh_ok));
+    assert_true(read_dit() == baseline_dit);
+
+    mutable p384_dig: [u8; 48];
+    p384_dig[0] = 0x77u8;
+    p384_dig[47] = 0x88u8;
+    let p384_sig: |p384_ecdsa|::SecretSignOutcome = |p384_ecdsa|::sign_digest_raw_secret(@p384_sk_a, @p384_dig);
+    assert_true(|secret|::declassify(p384_sig.ok));
+    assert_true(read_dit() == baseline_dit);
+
+    // 13. Secret HPKE sender_seal_secret restores caller's exact `PSTATE.DIT`.
+    mutable hpke_sk_r_buf: [u8; 32] = key32;
+    let hpke_sk_r: |x25519|::SecretKey<'_> = |x25519|::start(@mutable hpke_sk_r_buf);
+    let hpke_pk_r: |x25519|::PublicKey = |x25519|::public_key(@hpke_sk_r);
+    |x25519|::close(move hpke_sk_r);
+    mutable hpke_s_store: [u8; 76];
+    mutable hpke_enc: |hpke|::EncapsulatedKey = |hpke|::EncapsulatedKey { .. };
+    let hpke_out: |hpke|::SenderSetupOutcome<'_> = |hpke|::setup_base_sender_deterministic(
+        |hpke|::AeadId::Aes256Gcm,
+        @hpke_pk_r,
+        "dit-hpke",
+        @seed_d,
+        @mutable hpke_enc,
+        @mutable hpke_s_store
+    );
+    check_hpke_dit(move hpke_out, aad, pt_sec, baseline_dit);
+}
+
+machine check_hpke_dit<'a>(
+    s_out: |hpke|::SenderSetupOutcome<'a>,
+    aad: @[u8],
+    pt_sec: @[|secret|::Secret<u8>],
+    baseline_dit: u64
+)
+    requires pt_sec.length == 8u64 && aad.length in |hpke|::AadLength
+    crashes? Trap
+    reaches none
+{
+    transition move s_out {
+        |hpke|::SenderSetupOutcome::LowOrderPeerKey -> {
+            crash Trap;
+        },
+        |hpke|::SenderSetupOutcome::Ready { context as sender_in } -> seal_and_check(move sender_in, aad, pt_sec, baseline_dit)
+    }
+
+    machine seal_and_check<'x>(
+        sender_in: |hpke|::SenderContext<'x>,
+        aad: @[u8],
+        pt_sec: @[|secret|::Secret<u8>],
+        baseline_dit: u64
+    )
+        requires pt_sec.length == 8u64 && aad.length in |hpke|::AadLength
+        crashes? Trap
+        reaches none
+    {
+        mutable sender: |hpke|::SenderContext<'x> = move sender_in;
+        mutable ct_s: [|secret|::Secret<u8>; 8];
+        mutable tag_s: [|secret|::Secret<u8>; 16];
+        let st: |hpke|::Status = |hpke|::sender_seal_secret(@mutable sender, aad, pt_sec, @mutable ct_s[..], @mutable tag_s);
+        let dit_after: u64 = read_dit();
+        |hpke|::close_sender(move sender);
+        assert_true((st in |hpke|::Status::Success) && dit_after == baseline_dit);
+    }
 }

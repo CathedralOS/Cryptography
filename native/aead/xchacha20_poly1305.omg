@@ -248,6 +248,62 @@ public machine open_secret<'s>(
     ok
 }
 
+// End-to-end secret-typed XChaCha20-Poly1305 seal (`reaches none`): derives
+// the 32-byte subkey via `chacha20_simd::hchacha20_simd_secret`, then runs
+// ChaCha20 encryption and Poly1305 MAC strictly in `Secret<T>`.
+public machine seal_secret<'s>(
+    key: @Key<'s>,
+    nonce: @Nonce,
+    aad: @[u8],
+    plaintext: @[|secret|::Secret<u8>],
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    tag_out: @mutable [|secret|::Secret<u8>; 16]
+) -> Status
+    requires plaintext.length in |chacha20|::EncryptLength
+    reaches none
+{
+    let prefix: [u8; 16] = nonce_prefix16(nonce);
+    let key_sec: [|secret|::Secret<u8>; 32] = [
+        key.bytes[0] as |secret|::Secret<u8>,
+        key.bytes[1] as |secret|::Secret<u8>,
+        key.bytes[2] as |secret|::Secret<u8>,
+        key.bytes[3] as |secret|::Secret<u8>,
+        key.bytes[4] as |secret|::Secret<u8>,
+        key.bytes[5] as |secret|::Secret<u8>,
+        key.bytes[6] as |secret|::Secret<u8>,
+        key.bytes[7] as |secret|::Secret<u8>,
+        key.bytes[8] as |secret|::Secret<u8>,
+        key.bytes[9] as |secret|::Secret<u8>,
+        key.bytes[10] as |secret|::Secret<u8>,
+        key.bytes[11] as |secret|::Secret<u8>,
+        key.bytes[12] as |secret|::Secret<u8>,
+        key.bytes[13] as |secret|::Secret<u8>,
+        key.bytes[14] as |secret|::Secret<u8>,
+        key.bytes[15] as |secret|::Secret<u8>,
+        key.bytes[16] as |secret|::Secret<u8>,
+        key.bytes[17] as |secret|::Secret<u8>,
+        key.bytes[18] as |secret|::Secret<u8>,
+        key.bytes[19] as |secret|::Secret<u8>,
+        key.bytes[20] as |secret|::Secret<u8>,
+        key.bytes[21] as |secret|::Secret<u8>,
+        key.bytes[22] as |secret|::Secret<u8>,
+        key.bytes[23] as |secret|::Secret<u8>,
+        key.bytes[24] as |secret|::Secret<u8>,
+        key.bytes[25] as |secret|::Secret<u8>,
+        key.bytes[26] as |secret|::Secret<u8>,
+        key.bytes[27] as |secret|::Secret<u8>,
+        key.bytes[28] as |secret|::Secret<u8>,
+        key.bytes[29] as |secret|::Secret<u8>,
+        key.bytes[30] as |secret|::Secret<u8>,
+        key.bytes[31] as |secret|::Secret<u8>
+    ];
+    mutable subkey: [|secret|::Secret<u8>; 32] = |chacha20_simd|::hchacha20_simd_secret(@key_sec, @prefix);
+    let sub_nonce: |inner|::Nonce = inner_nonce12(nonce);
+    let status: |inner|::Status = |inner|::seal_secret_key(@subkey, @sub_nonce, aad, plaintext, ciphertext, tag_out);
+    |wipe|::wipe_secret(@mutable subkey[..]);
+    map_status(status)
+}
+
 // Seal plaintext in place into ciphertext + 16-byte tag under a 24-byte nonce.
 public machine seal_in_place<'s>(
     key: @Key<'s>,
