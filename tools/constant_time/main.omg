@@ -927,7 +927,7 @@ machine audit_native_hashes(
     let s2: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hash/sha2/compress64.omg::compress_with_schedule", 3u64, 5u64, false, s1a);
     let s3: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "cryptography/blake3_portable.omg::compress_round", 0u64, 0u64, false, s2);
     let s4: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "cryptography/blake3_portable.omg::compress_block_in_place", 0u64, 0u64, false, s3);
-    let s5: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "cryptography/sha3.omg::loop_rounds", 1u64, 1u64, false, s4);
+    let s5: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hash/keccak.omg::loop_rounds", 1u64, 1u64, false, s4);
     let s6: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "mac/hmac_sha256.omg::parts", 9u64, 9u64, false, s5);
     let s6a: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "mac/hmac_sha384.omg::verify", 0u64, 0u64, false, s6);
     let s7: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "mac/hmac_sha512.omg::verify", 0u64, 0u64, false, s6a);

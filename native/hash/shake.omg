@@ -1,5 +1,5 @@
 // FIPS 202 variable-output functions. Transition to a reader once.
-use {omega}/language/core/cryptography/sha3.omg as core;
+use hash/keccak.omg as core;
 use hash/domains.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;

@@ -1,5 +1,5 @@
 use {crypto_native}/hash/shake.omg;
-use {omega}/language/core/cryptography/sha3.omg as core;
+use {crypto_native}/hash/keccak.omg as core;
 
 // Only finish can issue a reader, even with a well-formed squeezing sponge.
 machine main() {

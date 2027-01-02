@@ -1,4 +1,4 @@
-use {omega}/language/core/cryptography/sha3.omg as core;
+use hash/keccak.omg as core;
 
 // Byte widths of the fixed-output SHA-2 and SHA-3 families in this package.
 public domain u64::DigestLength requires self == 28 || self == 32 || self == 48 || self == 64;

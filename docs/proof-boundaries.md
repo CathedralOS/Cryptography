@@ -3,12 +3,12 @@
 Start with the [checked properties](verification.md#what-omega-checks).
 These examples explain why the SHA-2 implementation uses direct byte
 observations, fixed output positions and a separate executable model.
-The library and CI use [Omega 53a2b4283ca0](https://github.com/CathedralOS/Omega/tree/53a2b4283ca0aee5878193851de1dba04c87dee0).
+The library and CI use [Omega 57b0833ad6b4](https://github.com/CathedralOS/Omega/tree/57b0833ad6b4208b51224b76b03a69aa1f20d47c).
 Recheck the examples when evaluating a newer compiler.
 
 ## Observing a byte
 
-The core [little-endian load](https://github.com/CathedralOS/Omega/blob/53a2b4283ca0aee5878193851de1dba04c87dee0/source/library/core/collections/byte_observation.omg)
+The core [little-endian load](https://github.com/CathedralOS/Omega/blob/57b0833ad6b4208b51224b76b03a69aa1f20d47c/source/library/core/collections/byte_observation.omg)
 requires space for eight bytes. Its declaration supplies no postcondition
 relating the returned bits to indexed input bytes. The following goal
 produced an incomplete proof diagnostic (code 36) on the pinned compiler.
@@ -212,7 +212,7 @@ refused the view with `UnsupportedOperationInScalarFunction`. The same
 shape reproduced with a linear record containing a fixed byte array and
 a counter, without a hash. Keeping the shared view in the borrowed
 helper works on both supported targets. The
-[native view rules](https://github.com/CathedralOS/Omega/blob/53a2b4283ca0aee5878193851de1dba04c87dee0/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
+[native view rules](https://github.com/CathedralOS/Omega/blob/57b0833ad6b4208b51224b76b03a69aa1f20d47c/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
 require a compiler to reject placements it cannot realize. Recheck
 native builds as well as contracts when moving these calls.
 
@@ -370,7 +370,8 @@ encoding is statically proved canonical without runtime range branches or
   be elided on normal return. The ordinary zero loop remains alongside `wipe`
   where functional zero postconditions are proved; compiler spills, register
   copies, and abnormal exits remain outside its scope.
-- **Upstream compiler fixes landed (included in pinned `53a2b4283ca0`):**
+- **Upstream compiler fixes landed (included in pinned `57b0833ad6b4`):**
+  - [Omega PR #31319](https://github.com/CathedralOS/Omega/pull/31319) — Gated Psi bytecode VM secret deoptimization per machine instead of per module so pure-public machines stay on the fast VM path when `crypto_native` declares `Secret<T>` storage (2.3x–4x Psi speedup for downstream consumers).
   - [Omega PR #31263](https://github.com/CathedralOS/Omega/pull/31263) — Added target-aware dead-branch pruning for `BooleanConstant`, `BooleanNot`, `BooleanEqual`, and foreign-ISA `CpuSupports` conditionals across Stage 00 (`LiveBlocks`), `provider-admission`, and Psi (`capabilities.rs` + `runtime_cpu_supports`), and registered `OperationKind::PackedIntegerTernary` in `00_admit/machine.rs` secret-lane tracking so single-module cross-target hardware crypto dispatch (`aesenc`/`aese`/`sha256*`) compiles cleanly across x86-64, ARM64, and Psi.
   - [Omega PR #31251](https://github.com/CathedralOS/Omega/pull/31251) — Fixed `abstract_inlining` silently dropping `callee.secret_values` (`scalars` and `packed_types`) when inlining a secret callee into a caller (caught by our AArch64 DIT+SB binary gate on `aes256_gcm::seal_secret_valid`), and forbade inlining secret callees into callers with opaque boundary calls, suspensions, authored DIT/SB ops, or hardware entries.
   - [Omega PR #31248](https://github.com/CathedralOS/Omega/pull/31248) — Fixed Stage 05 mathematical definitions parameterized by `<const S: |secret|::Secrecy>` and admitted data-oblivious 128-bit hardware packed crypto instructions (`aesenc`/`aese`/`pclmulqdq`/`pmull`/`vclmul_step`/`sha256*`/`eor3`/`bcax`/`rax1`) on `Secret` lanes across both `source-rust/` and `source/`, closing the core hardware-crypto secret gap in [Omega #30626](https://github.com/CathedralOS/Omega/issues/30626).
