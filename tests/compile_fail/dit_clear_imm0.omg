@@ -1,0 +1,17 @@
+// Negative compile-fail control: `msr DIT, #0` is forbidden in checked AArch64 assembly.
+use {omega}/language/core/hardware/aarch64.omg as arm;
+
+asm machine bad_clear_dit(
+) -> u64
+    requires |arm|::cpu_supports(|arm|::Feature::Dit)
+{
+    mov x0, 0;
+    mrs x9, DIT;
+    msr DIT, # 1;
+    msr DIT, # 0;
+    ret;
+}
+
+public machine main() {
+    _ = bad_clear_dit();
+}

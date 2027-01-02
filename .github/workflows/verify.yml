@@ -28,7 +28,7 @@ jobs:
         id: omega
         with:
           repository: CathedralOS/Omega
-          ref: 12c26282c6c2a4cb63d72cb554b56a2dccdaf6b1
+          ref: fb7b3f0f3b1c7667af931f658fd40f0af4f49434
           path: Omega
           persist-credentials: false
       - name: Restore the compiler built on main
@@ -81,7 +81,7 @@ jobs:
           retention-days: 30
       - name: Record the ARM64 test hashes
         working-directory: Cryptography/build/arm64
-        run: sha256sum native/native_vectors native_aead/native_aead curve25519/curve25519 p256/p256 pq/pq hpke/hpke secret/secret_vectors entropy/entropy fuzz/fuzz reference/reference long/million comparison/comparison benchmarks/measure compare/compare > SHA256SUMS
+        run: sha256sum native/native_vectors native_aead/native_aead curve25519/curve25519 p256/p256 pq/pq hpke/hpke secret/secret_vectors aarch64_dit/aarch64_dit entropy/entropy fuzz/fuzz reference/reference long/million comparison/comparison benchmarks/measure compare/compare > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: arm64-tests
@@ -93,6 +93,7 @@ jobs:
             Cryptography/build/arm64/pq/pq
             Cryptography/build/arm64/hpke/hpke
             Cryptography/build/arm64/secret/secret_vectors
+            Cryptography/build/arm64/aarch64_dit/aarch64_dit
             Cryptography/build/arm64/entropy/entropy
             Cryptography/build/arm64/fuzz/fuzz
             Cryptography/build/arm64/reference/reference
@@ -127,6 +128,7 @@ jobs:
           grep -F '  build/arm64/pq/pq' evidence/consumer-sha256.txt
           grep -F '  build/arm64/hpke/hpke' evidence/consumer-sha256.txt
           grep -F '  build/arm64/secret/secret_vectors' evidence/consumer-sha256.txt
+          grep -F '  build/arm64/aarch64_dit/aarch64_dit' evidence/consumer-sha256.txt
           grep -F '  build/arm64/entropy/entropy' evidence/consumer-sha256.txt
           grep -F '  build/arm64/fuzz/fuzz' evidence/consumer-sha256.txt
           grep -F '  build/arm64/reference/reference' evidence/consumer-sha256.txt
@@ -141,7 +143,7 @@ jobs:
           grep -Fx 'algorithm,bytes_per_call,calls,ticks,ticks_per_second,checksum' evidence/benchmarks/results.csv
       - working-directory: build/arm64
         run: sha256sum --check SHA256SUMS
-      - run: chmod +x build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/p256/p256 build/arm64/pq/pq build/arm64/hpke/hpke build/arm64/secret/secret_vectors build/arm64/entropy/entropy build/arm64/fuzz/fuzz build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison build/arm64/benchmarks/measure build/arm64/compare/compare
+      - run: chmod +x build/arm64/native/native_vectors build/arm64/native_aead/native_aead build/arm64/curve25519/curve25519 build/arm64/p256/p256 build/arm64/pq/pq build/arm64/hpke/hpke build/arm64/secret/secret_vectors build/arm64/aarch64_dit/aarch64_dit build/arm64/entropy/entropy build/arm64/fuzz/fuzz build/arm64/reference/reference build/arm64/long/million build/arm64/comparison/comparison build/arm64/benchmarks/measure build/arm64/compare/compare
       - run: timeout 10 build/arm64/comparison/comparison
       - run: timeout 20 build/arm64/native/native_vectors
       - run: timeout 20 build/arm64/native_aead/native_aead
@@ -150,6 +152,7 @@ jobs:
       - run: timeout 20 build/arm64/pq/pq
       - run: timeout 20 build/arm64/hpke/hpke
       - run: timeout 20 build/arm64/secret/secret_vectors
+      - run: timeout 20 build/arm64/aarch64_dit/aarch64_dit
       - run: timeout 20 build/arm64/entropy/entropy
       - run: timeout 30 build/arm64/fuzz/fuzz
       - run: timeout 20 build/arm64/reference/reference

@@ -1,0 +1,18 @@
+// Negative compile-fail control: exiting with an unrestored DIT interval is forbidden.
+use {omega}/language/core/hardware/aarch64.omg as arm;
+
+asm machine bad_unrestored_dit(
+) -> u64
+    requires |arm|::cpu_supports(|arm|::Feature::Dit)
+    requires |arm|::cpu_supports(|arm|::Feature::Sb)
+{
+    mov x0, 0;
+    mrs x9, DIT;
+    msr DIT, # 1;
+    sb;
+    ret;
+}
+
+public machine main() {
+    _ = bad_unrestored_dit();
+}
