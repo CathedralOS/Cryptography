@@ -6,6 +6,7 @@
 use hash/sha3.omg;
 use hash/shake.omg;
 use mac/comparison.omg;
+use pq/ml_kem768_secret.omg as ml_kem_sec;
 use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
@@ -232,7 +233,16 @@ DecapsulationKeyAccess satisfies |layout|::AccessPolicy {
                 ]
             }
         );
-        |access|::allow_readers(@mutable plan, schema, [|reflect|::callable(encapsulation_key), |reflect|::callable(decapsulate), |reflect|::callable(close)]);
+        |access|::allow_readers(
+            @mutable plan,
+            schema,
+            [
+                |reflect|::callable(encapsulation_key),
+                |reflect|::callable(decapsulate),
+                |reflect|::callable(decapsulate_secret),
+                |reflect|::callable(close)
+            ]
+        );
         |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
         plan
     }
@@ -2095,9 +2105,10 @@ public machine decapsulate<'s>(
     decapsulate_raw(@$key.secret, ciphertext)
 }
 
-// Opt-in first-class secret ML-KEM-768 decapsulation (`reaches none`): seals
-// the 32-byte implicit-rejection shared secret into `[Secret<u8>; 32]` and
-// wipes temporary storage before returning.
+// Opt-in end-to-end first-class secret ML-KEM-768 decapsulation (`reaches none`):
+// delegates to `ml_kem768_secret::decapsulate_raw_secret` so `dk_pke`, `z`,
+// `m'`, `K'`, `r'`, NTT/INTT polynomials, `c'`, `K_bar`, and `shared_out` all
+// stay `Secret<T>` under AArch64 DIT+SB with zero declassification.
 public machine decapsulate_secret<'s>(
     key: @DecapsulationKey<'s>,
     ciphertext: @Ciphertext,
@@ -2105,36 +2116,7 @@ public machine decapsulate_secret<'s>(
 )
     reaches none
 {
-    mutable ss: SharedSecret = decapsulate(key, ciphertext);
-    classify32(@ss.bytes, @mutable shared_out[..], 0u64);
-    |wipe|::wipe(@mutable ss.bytes[..]);
-}
-
-machine classify32(
-    src: @[u8; 32],
-    dst: @mutable [|secret|::Secret<u8>],
-    index: u64
-)
-    requires dst.length == 32u64 && index <= 32u64
-    terminates by 32u64 - index
-    reaches none
-{
-    transition index < 32u64 {
-        false -> {},
-        true -> step(src, dst, index)
-    }
-
-    machine step(
-        src: @[u8; 32],
-        dst: @mutable [|secret|::Secret<u8>],
-        index: u64
-    )
-        requires dst.length == 32u64 && index < 32u64
-        terminates by 32u64 - index
-    {
-        dst[index] = src[index] as |secret|::Secret<u8>;
-        classify32(src, dst, index + 1u64)
-    }
+    |ml_kem_sec|::decapsulate_raw_secret(@$key.secret, @ciphertext.bytes, shared_out);
 }
 
 // Consume the linear DecapsulationKey and prove every byte of backing storage is zeroed.

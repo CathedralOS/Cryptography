@@ -5,6 +5,7 @@
 // norm and canonical hint decoding checks, and a linear AccessPlan-enforced
 // SigningKey handle.
 use hash/shake.omg;
+use pq/ml_dsa65_secret.omg as ml_dsa65_sec;
 use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
@@ -3515,45 +3516,16 @@ machine erase_sk(
 
 // ---------------------------------------------------------------------------
 // First-class Secret<u32> ML-DSA-65 polynomial arithmetic and caller-owned
-// declassification signing protocol (100% `reaches none` inside crypto_native).
+// declassification signing protocol (implemented in `pq/ml_dsa65_secret.omg`,
+// re-exported here for a single discoverable ML-DSA-65 API, 100% `reaches none`).
 // ---------------------------------------------------------------------------
 
-public data SecretPoly [copy] {
-    coeffs: [|secret|::Secret<u32>; 256];
-}
-
-public data SecretPolyVecL [copy] {
-    polys: [SecretPoly; 5];
-}
-
-public data SecretPolyVecK [copy] {
-    polys: [SecretPoly; 6];
-}
-
-public data SecretSigningState [copy] {
-    rho: [u8; 32];
-    rho_dp: [u8; 64];
-    s1_hat: SecretPolyVecL;
-    s2_hat: SecretPolyVecK;
-    t0_hat: SecretPolyVecK;
-}
-
-public data SecretCommit [copy] {
-    y_vec: SecretPolyVecL;
-    w_vec: SecretPolyVecK;
-    w1_high_bits: [|secret|::Secret<u8>; 1536];
-}
-
-public data SecretResponse [copy] {
-    accepted: |secret|::Secret<bool8>;
-    z_vec: SecretPolyVecL;
-    hint_bits: [|secret|::Secret<u8>; 1536];
-}
-
-data SecretDecomposeResult [copy] {
-    high_bits: |secret|::Secret<u32>;
-    low_biased: |secret|::Secret<u32>;
-}
+public data SecretPoly = |ml_dsa65_sec|::SecretPoly;
+public data SecretPolyVecL = |ml_dsa65_sec|::SecretPolyVecL;
+public data SecretPolyVecK = |ml_dsa65_sec|::SecretPolyVecK;
+public data SecretSigningState = |ml_dsa65_sec|::SecretSigningState;
+public data SecretCommit = |ml_dsa65_sec|::SecretCommit;
+public data SecretResponse = |ml_dsa65_sec|::SecretResponse;
 
 public machine add_mod_q_secret(
     left: |secret|::Secret<u32>,
@@ -3561,9 +3533,7 @@ public machine add_mod_q_secret(
 ) -> |secret|::Secret<u32>
     reaches none
 {
-    let q_s: |secret|::Secret<u32> = 8380417u32 as |secret|::Secret<u32>;
-    let sum: |secret|::Secret<u32> = left +% right;
-    |secret|::select((sum >= q_s) as |secret|::Secret<bool8>, sum -% q_s, sum)
+    |ml_dsa65_sec|::add_mod_q_secret(left, right)
 }
 
 public machine sub_mod_q_secret(
@@ -3572,9 +3542,7 @@ public machine sub_mod_q_secret(
 ) -> |secret|::Secret<u32>
     reaches none
 {
-    let q_s: |secret|::Secret<u32> = 8380417u32 as |secret|::Secret<u32>;
-    let under: |secret|::Secret<bool8> = (left < right) as |secret|::Secret<bool8>;
-    |secret|::select(under, (left +% q_s) -% right, left -% right)
+    |ml_dsa65_sec|::sub_mod_q_secret(left, right)
 }
 
 public machine mul_mod_q_secret(
@@ -3583,23 +3551,7 @@ public machine mul_mod_q_secret(
 ) -> |secret|::Secret<u32>
     reaches none
 {
-    let mask23: |secret|::Secret<u64> = 8388607u64 as |secret|::Secret<u64>;
-    let fold: |secret|::Secret<u64> = 8191u64 as |secret|::Secret<u64>;
-    let q64: |secret|::Secret<u64> = 8380417u64 as |secret|::Secret<u64>;
-    let prod: |secret|::Secret<u64> = (left as |secret|::Secret<u64>) *% (right as |secret|::Secret<u64>);
-    let mid1: |secret|::Secret<u64> = (prod & mask23) +% ((prod >> 23u64) *% fold);
-    let mid2: |secret|::Secret<u64> = (mid1 & mask23) +% ((mid1 >> 23u64) *% fold);
-    let mid3: |secret|::Secret<u64> = (mid2 & mask23) +% ((mid2 >> 23u64) *% fold);
-    let reduced: |secret|::Secret<u64> = |secret|::select((mid3 >= q64) as |secret|::Secret<bool8>, mid3 -% q64, mid3);
-    (reduced & mask23) as |secret|::Secret<u32>
-}
-
-machine mul_inv256_mod_q_secret(
-    value: |secret|::Secret<u32>
-) -> |secret|::Secret<u32>
-    reaches none
-{
-    mul_mod_q_secret(value, 8347681u32 as |secret|::Secret<u32>)
+    |ml_dsa65_sec|::mul_mod_q_secret(left, right)
 }
 
 public machine centered_abs_secret(
@@ -3607,124 +3559,7 @@ public machine centered_abs_secret(
 ) -> |secret|::Secret<u32>
     reaches none
 {
-    let is_neg: |secret|::Secret<bool8> = (value >(HALF_Q_FLOOR as |secret|::Secret<u32>)) as |secret|::Secret<bool8>;
-    |secret|::select(is_neg, (8380417u32 as |secret|::Secret<u32>) -% value, value)
-}
-
-machine decompose_secret(
-    value: |secret|::Secret<u32>
-) -> SecretDecomposeResult
-    reaches none
-{
-    let n: |secret|::Secret<u64> = (value as |secret|::Secret<u64>) +% (261887u64 as |secret|::Secret<u64>);
-    let sp_lo: |secret|::Secret<u64> = n & (524287u64 as |secret|::Secret<u64>);
-    let sp_hi: |secret|::Secret<u64> = n >> 19u64;
-    let mid: |secret|::Secret<u64> = sp_lo +% (sp_hi *% (512u64 as |secret|::Secret<u64>));
-    let two_g2: |secret|::Secret<u64> = 523776u64 as |secret|::Secret<u64>;
-    let over_flag: |secret|::Secret<bool8> = (mid >= two_g2) as |secret|::Secret<bool8>;
-    let over: |secret|::Secret<u64> = |secret|::select(over_flag, 1u64 as |secret|::Secret<u64>, 0u64 as |secret|::Secret<u64>);
-    let q_raw: |secret|::Secret<u64> = sp_hi +% over;
-    let rem: |secret|::Secret<u64> = |secret|::select(over_flag, mid -% two_g2, mid);
-    let wrap_flag: |secret|::Secret<bool8> = (q_raw >= (16u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>;
-    let wrap: |secret|::Secret<u64> = |secret|::select(wrap_flag, 1u64 as |secret|::Secret<u64>, 0u64 as |secret|::Secret<u64>);
-    let r1: |secret|::Secret<u64> = |secret|::select(wrap_flag, q_raw -% (16u64 as |secret|::Secret<u64>), q_raw);
-    let low_biased: |secret|::Secret<u64> = (rem +% (1u64 as |secret|::Secret<u64>)) -% wrap;
-    SecretDecomposeResult {
-        high_bits: (r1 & (15u64 as |secret|::Secret<u64>)) as |secret|::Secret<u32>,
-        low_biased: (low_biased & (1048575u64 as |secret|::Secret<u64>)) as |secret|::Secret<u32>
-    }
-}
-
-machine classify_poly(
-    src: @Poly,
-    dst: @mutable SecretPoly
-)
-    reaches none
-{
-    loop_copy(src, dst, 0u64);
-
-    machine loop_copy(
-        src: @Poly,
-        dst: @mutable SecretPoly,
-        idx: u64
-    )
-        requires idx <= 256u64
-        terminates by 256u64 - idx
-    {
-        transition idx < 256u64 {
-            false -> {},
-            true -> step(src, dst, idx)
-        }
-
-        machine step(
-            src: @Poly,
-            dst: @mutable SecretPoly,
-            idx: u64
-        )
-            requires idx < 256u64
-            terminates by 256u64 - idx
-        {
-            dst.coeffs[idx] = get_coeff(src, idx) as |secret|::Secret<u32>;
-            loop_copy(src, dst, idx + 1u64);
-        }
-    }
-}
-
-machine wipe_secret_poly(
-    poly: @mutable SecretPoly
-)
-    reaches none
-{
-    loop_wipe(poly, 0u64);
-
-    machine loop_wipe(
-        poly: @mutable SecretPoly,
-        idx: u64
-    )
-        requires idx <= 256u64
-        terminates by 256u64 - idx
-    {
-        transition idx < 256u64 {
-            false -> {},
-            true -> step(poly, idx)
-        }
-
-        machine step(
-            poly: @mutable SecretPoly,
-            idx: u64
-        )
-            requires idx < 256u64
-            terminates by 256u64 - idx
-        {
-            poly.coeffs[idx] = 0u32 as |secret|::Secret<u32>;
-            loop_wipe(poly, idx + 1u64);
-        }
-    }
-}
-
-machine wipe_secret_poly_vec_l(
-    vec: @mutable SecretPolyVecL
-)
-    reaches none
-{
-    wipe_secret_poly(@mutable vec.polys[0]);
-    wipe_secret_poly(@mutable vec.polys[1]);
-    wipe_secret_poly(@mutable vec.polys[2]);
-    wipe_secret_poly(@mutable vec.polys[3]);
-    wipe_secret_poly(@mutable vec.polys[4]);
-}
-
-machine wipe_secret_poly_vec_k(
-    vec: @mutable SecretPolyVecK
-)
-    reaches none
-{
-    wipe_secret_poly(@mutable vec.polys[0]);
-    wipe_secret_poly(@mutable vec.polys[1]);
-    wipe_secret_poly(@mutable vec.polys[2]);
-    wipe_secret_poly(@mutable vec.polys[3]);
-    wipe_secret_poly(@mutable vec.polys[4]);
-    wipe_secret_poly(@mutable vec.polys[5]);
+    |ml_dsa65_sec|::centered_abs_secret(value)
 }
 
 public machine poly_add_secret(
@@ -3734,35 +3569,7 @@ public machine poly_add_secret(
 )
     reaches none
 {
-    loop_add_sec(left, right, out, 0u64);
-
-    machine loop_add_sec(
-        left: @SecretPoly,
-        right: @SecretPoly,
-        out: @mutable SecretPoly,
-        idx: u64
-    )
-        requires idx <= 256u64
-        terminates by 256u64 - idx
-    {
-        transition idx < 256u64 {
-            false -> {},
-            true -> step(left, right, out, idx)
-        }
-
-        machine step(
-            left: @SecretPoly,
-            right: @SecretPoly,
-            out: @mutable SecretPoly,
-            idx: u64
-        )
-            requires idx < 256u64
-            terminates by 256u64 - idx
-        {
-            out.coeffs[idx] = add_mod_q_secret(left.coeffs[idx], right.coeffs[idx]);
-            loop_add_sec(left, right, out, idx + 1u64);
-        }
-    }
+    |ml_dsa65_sec|::poly_add_secret(left, right, out);
 }
 
 public machine poly_sub_secret(
@@ -3772,33 +3579,40 @@ public machine poly_sub_secret(
 )
     reaches none
 {
-    loop_sub_sec(left, right, out, 0u64);
+    |ml_dsa65_sec|::poly_sub_secret(left, right, out);
+}
 
-    machine loop_sub_sec(
-        left: @SecretPoly,
-        right: @SecretPoly,
-        out: @mutable SecretPoly,
+machine extract_poly_u32(
+    poly: @Poly,
+    out: @mutable [u32; 256]
+)
+    reaches none
+{
+    loop_copy(poly, out, 0u64);
+
+    machine loop_copy(
+        poly: @Poly,
+        out: @mutable [u32; 256],
         idx: u64
     )
         requires idx <= 256u64
         terminates by 256u64 - idx
     {
         transition idx < 256u64 {
-            false -> {},
-            true -> step(left, right, out, idx)
+            true -> step(poly, out, idx),
+            false -> {}
         }
 
         machine step(
-            left: @SecretPoly,
-            right: @SecretPoly,
-            out: @mutable SecretPoly,
+            poly: @Poly,
+            out: @mutable [u32; 256],
             idx: u64
         )
             requires idx < 256u64
             terminates by 256u64 - idx
         {
-            out.coeffs[idx] = sub_mod_q_secret(left.coeffs[idx], right.coeffs[idx]);
-            loop_sub_sec(left, right, out, idx + 1u64);
+            out[idx] = get_coeff(poly, idx);
+            loop_copy(poly, out, idx + 1u64);
         }
     }
 }
@@ -3810,76 +3624,9 @@ public machine poly_pointwise_mul_public_secret(
 )
     reaches none
 {
-    loop_mul_sec(pub_poly, sec_poly, out, 0u64);
-
-    machine loop_mul_sec(
-        pub_poly: @Poly,
-        sec_poly: @SecretPoly,
-        out: @mutable SecretPoly,
-        idx: u64
-    )
-        requires idx <= 256u64
-        terminates by 256u64 - idx
-    {
-        transition idx < 256u64 {
-            false -> {},
-            true -> step(pub_poly, sec_poly, out, idx)
-        }
-
-        machine step(
-            pub_poly: @Poly,
-            sec_poly: @SecretPoly,
-            out: @mutable SecretPoly,
-            idx: u64
-        )
-            requires idx < 256u64
-            terminates by 256u64 - idx
-        {
-            let a_s: |secret|::Secret<u32> = get_coeff(pub_poly, idx) as |secret|::Secret<u32>;
-            out.coeffs[idx] = mul_mod_q_secret(a_s, sec_poly.coeffs[idx]);
-            loop_mul_sec(pub_poly, sec_poly, out, idx + 1u64);
-        }
-    }
-}
-
-machine poly_pointwise_acc_public_secret(
-    pub_poly: @Poly,
-    sec_poly: @SecretPoly,
-    acc: @mutable SecretPoly
-)
-    reaches none
-{
-    loop_acc_sec(pub_poly, sec_poly, acc, 0u64);
-
-    machine loop_acc_sec(
-        pub_poly: @Poly,
-        sec_poly: @SecretPoly,
-        acc: @mutable SecretPoly,
-        idx: u64
-    )
-        requires idx <= 256u64
-        terminates by 256u64 - idx
-    {
-        transition idx < 256u64 {
-            false -> {},
-            true -> step(pub_poly, sec_poly, acc, idx)
-        }
-
-        machine step(
-            pub_poly: @Poly,
-            sec_poly: @SecretPoly,
-            acc: @mutable SecretPoly,
-            idx: u64
-        )
-            requires idx < 256u64
-            terminates by 256u64 - idx
-        {
-            let a_s: |secret|::Secret<u32> = get_coeff(pub_poly, idx) as |secret|::Secret<u32>;
-            let prod: |secret|::Secret<u32> = mul_mod_q_secret(a_s, sec_poly.coeffs[idx]);
-            acc.coeffs[idx] = add_mod_q_secret(acc.coeffs[idx], prod);
-            loop_acc_sec(pub_poly, sec_poly, acc, idx + 1u64);
-        }
-    }
+    mutable pub_raw: [u32; 256];
+    extract_poly_u32(pub_poly, @mutable pub_raw);
+    |ml_dsa65_sec|::poly_pointwise_mul_public_raw_secret(@pub_raw, sec_poly, out);
 }
 
 public machine ntt_secret(
@@ -3887,97 +3634,7 @@ public machine ntt_secret(
 )
     reaches none
 {
-    ntt_layer_secret(poly, 128u64, 1u64);
-    ntt_layer_secret(poly, 64u64, 2u64);
-    ntt_layer_secret(poly, 32u64, 4u64);
-    ntt_layer_secret(poly, 16u64, 8u64);
-    ntt_layer_secret(poly, 8u64, 16u64);
-    ntt_layer_secret(poly, 4u64, 32u64);
-    ntt_layer_secret(poly, 2u64, 64u64);
-    ntt_layer_secret(poly, 1u64, 128u64);
-}
-
-machine ntt_layer_secret(
-    poly: @mutable SecretPoly,
-    half_len: u64,
-    zeta_base: u64
-)
-    requires half_len >= 1u64 && half_len <= 128u64
-    requires zeta_base >= 1u64 && zeta_base <= 128u64
-    reaches none
-{
-    block_loop_sec(poly, half_len, 0u64, zeta_base);
-
-    machine block_loop_sec(
-        poly: @mutable SecretPoly,
-        half_len: u64,
-        start: u64,
-        zeta_index: u64
-    )
-        requires half_len >= 1u64 && half_len <= 128u64
-        requires start <= 256u64 && zeta_index <= 256u64
-        terminates by 256u64 - start
-    {
-        transition start + 2u64 * half_len <= 256u64 && zeta_index < 256u64 {
-            true -> block_step(poly, half_len, start, zeta_index),
-            false -> {}
-        }
-
-        machine block_step(
-            poly: @mutable SecretPoly,
-            half_len: u64,
-            start: u64,
-            zeta_index: u64
-        )
-            requires half_len >= 1u64 && half_len <= 128u64
-            requires embed(start) + 2 * embed(half_len) <= 256 && zeta_index < 256u64
-            terminates by 256u64 - start
-        {
-            let zeta: |secret|::Secret<u32> = zeta_at(zeta_index) as |secret|::Secret<u32>;
-            butterfly_loop_sec(poly, start, half_len, zeta, 0u64);
-            block_loop_sec(poly, half_len, start + 2u64 * half_len, zeta_index + 1u64);
-        }
-    }
-
-    machine butterfly_loop_sec(
-        poly: @mutable SecretPoly,
-        start: u64,
-        half_len: u64,
-        zeta: |secret|::Secret<u32>,
-        offset: u64
-    )
-        requires half_len >= 1u64 && half_len <= 128u64
-        requires embed(start) + 2 * embed(half_len) <= 256
-        requires offset <= half_len
-        terminates by half_len - offset
-    {
-        transition offset < half_len {
-            true -> butterfly_step(poly, start, half_len, zeta, offset),
-            false -> {}
-        }
-
-        machine butterfly_step(
-            poly: @mutable SecretPoly,
-            start: u64,
-            half_len: u64,
-            zeta: |secret|::Secret<u32>,
-            offset: u64
-        )
-            requires half_len >= 1u64 && half_len <= 128u64
-            requires embed(start) + 2 * embed(half_len) <= 256
-            requires offset < half_len
-            terminates by half_len - offset
-        {
-            let low_index: u64 = start + offset;
-            let high_index: u64 = low_index + half_len;
-            let low_val: |secret|::Secret<u32> = poly.coeffs[low_index];
-            let high_val: |secret|::Secret<u32> = poly.coeffs[high_index];
-            let prod: |secret|::Secret<u32> = mul_mod_q_secret(zeta, high_val);
-            poly.coeffs[low_index] = add_mod_q_secret(low_val, prod);
-            poly.coeffs[high_index] = sub_mod_q_secret(low_val, prod);
-            butterfly_loop_sec(poly, start, half_len, zeta, offset + 1u64);
-        }
-    }
+    |ml_dsa65_sec|::ntt_secret(poly);
 }
 
 public machine intt_secret(
@@ -3985,122 +3642,7 @@ public machine intt_secret(
 )
     reaches none
 {
-    intt_layer_secret(poly, 1u64, 128u64);
-    intt_layer_secret(poly, 2u64, 64u64);
-    intt_layer_secret(poly, 4u64, 32u64);
-    intt_layer_secret(poly, 8u64, 16u64);
-    intt_layer_secret(poly, 16u64, 8u64);
-    intt_layer_secret(poly, 32u64, 4u64);
-    intt_layer_secret(poly, 64u64, 2u64);
-    intt_layer_secret(poly, 128u64, 1u64);
-    scale_loop_sec(poly, 0u64);
-
-    machine scale_loop_sec(
-        poly: @mutable SecretPoly,
-        index: u64
-    )
-        requires index <= 256u64
-        terminates by 256u64 - index
-    {
-        transition index < 256u64 {
-            true -> scale_step(poly, index),
-            false -> {}
-        }
-
-        machine scale_step(
-            poly: @mutable SecretPoly,
-            index: u64
-        )
-            requires index < 256u64
-            terminates by 256u64 - index
-        {
-            poly.coeffs[index] = mul_inv256_mod_q_secret(poly.coeffs[index]);
-            scale_loop_sec(poly, index + 1u64);
-        }
-    }
-}
-
-machine intt_layer_secret(
-    poly: @mutable SecretPoly,
-    half_len: u64,
-    block_count: u64
-)
-    requires half_len >= 1u64 && half_len <= 128u64
-    requires block_count >= 1u64 && block_count <= 128u64
-    reaches none
-{
-    block_loop_sec(poly, half_len, 0u64, block_count * 2u64 - 1u64);
-
-    machine block_loop_sec(
-        poly: @mutable SecretPoly,
-        half_len: u64,
-        start: u64,
-        zeta_index: u64
-    )
-        requires half_len >= 1u64 && half_len <= 128u64
-        requires start <= 256u64 && zeta_index < 256u64
-        terminates by 256u64 - start
-    {
-        transition start + 2u64 * half_len <= 256u64 && zeta_index > 0u64 {
-            true -> block_step(poly, half_len, start, zeta_index),
-            false -> {}
-        }
-
-        machine block_step(
-            poly: @mutable SecretPoly,
-            half_len: u64,
-            start: u64,
-            zeta_index: u64
-        )
-            requires half_len >= 1u64 && half_len <= 128u64
-            requires embed(start) + 2 * embed(half_len) <= 256 && zeta_index > 0u64 && zeta_index < 256u64
-            terminates by 256u64 - start
-        {
-            let zeta: |secret|::Secret<u32> = zeta_at(zeta_index) as |secret|::Secret<u32>;
-            butterfly_loop_sec(poly, start, half_len, zeta, 0u64);
-            block_loop_sec(poly, half_len, start + 2u64 * half_len, zeta_index - 1u64);
-        }
-    }
-
-    machine butterfly_loop_sec(
-        poly: @mutable SecretPoly,
-        start: u64,
-        half_len: u64,
-        zeta: |secret|::Secret<u32>,
-        offset: u64
-    )
-        requires half_len >= 1u64 && half_len <= 128u64
-        requires embed(start) + 2 * embed(half_len) <= 256
-        requires offset <= half_len
-        terminates by half_len - offset
-    {
-        transition offset < half_len {
-            true -> butterfly_step(poly, start, half_len, zeta, offset),
-            false -> {}
-        }
-
-        machine butterfly_step(
-            poly: @mutable SecretPoly,
-            start: u64,
-            half_len: u64,
-            zeta: |secret|::Secret<u32>,
-            offset: u64
-        )
-            requires half_len >= 1u64 && half_len <= 128u64
-            requires embed(start) + 2 * embed(half_len) <= 256
-            requires offset < half_len
-            terminates by half_len - offset
-        {
-            let low_index: u64 = start + offset;
-            let high_index: u64 = low_index + half_len;
-            let low_val: |secret|::Secret<u32> = poly.coeffs[low_index];
-            let high_val: |secret|::Secret<u32> = poly.coeffs[high_index];
-            poly.coeffs[low_index] = add_mod_q_secret(low_val, high_val);
-            let diff: |secret|::Secret<u32> = sub_mod_q_secret(high_val, low_val);
-            poly.coeffs[high_index] = mul_mod_q_secret(zeta, diff);
-            butterfly_loop_sec(poly, start, half_len, zeta, offset + 1u64);
-        }
-    }
+    |ml_dsa65_sec|::intt_secret(poly);
 }
 
 public machine poly_norm_lt_secret(
@@ -4109,41 +3651,7 @@ public machine poly_norm_lt_secret(
 ) -> |secret|::Secret<bool8>
     reaches none
 {
-    let bad: |secret|::Secret<u32> = norm_loop_sec(poly, bound as |secret|::Secret<u32>, 0u64, 0u32 as |secret|::Secret<u32>);
-    (bad == (0u32 as |secret|::Secret<u32>)) as |secret|::Secret < bool8 >
-
-    machine norm_loop_sec(
-        poly: @SecretPoly,
-        bound_s: |secret|::Secret<u32>,
-        idx: u64,
-        bad_acc: |secret|::Secret<u32>
-    ) -> |secret|::Secret<u32>
-        requires idx <= 256u64
-        terminates by 256u64 - idx
-    {
-        transition idx < 256u64 {
-            true -> step(poly, bound_s, idx, bad_acc),
-            false -> bad_acc
-        }
-
-        machine step(
-            poly: @SecretPoly,
-            bound_s: |secret|::Secret<u32>,
-            idx: u64,
-            bad_acc: |secret|::Secret<u32>
-        ) -> |secret|::Secret<u32>
-            requires idx < 256u64
-            terminates by 256u64 - idx
-        {
-            let mag: |secret|::Secret<u32> = centered_abs_secret(poly.coeffs[idx]);
-            let over: |secret|::Secret<u32> = |secret|::select(
-                (mag >= bound_s) as |secret|::Secret<bool8>,
-                1u32 as |secret|::Secret<u32>,
-                0u32 as |secret|::Secret<u32>
-            );
-            norm_loop_sec(poly, bound_s, idx + 1u64, bad_acc | over)
-        }
-    }
+    |ml_dsa65_sec|::poly_norm_lt_secret(poly, bound)
 }
 
 public machine check_lowbits_norm_secret(
@@ -4151,185 +3659,7 @@ public machine check_lowbits_norm_secret(
 ) -> |secret|::Secret<bool8>
     reaches none
 {
-    let bad: |secret|::Secret<u32> = loop_lowbits(poly, 0u64, 0u32 as |secret|::Secret<u32>);
-    (bad == (0u32 as |secret|::Secret<u32>)) as |secret|::Secret < bool8 >
-
-    machine loop_lowbits(
-        poly: @SecretPoly,
-        idx: u64,
-        bad_acc: |secret|::Secret<u32>
-    ) -> |secret|::Secret<u32>
-        requires idx <= 256u64
-        terminates by 256u64 - idx
-    {
-        transition idx < 256u64 {
-            true -> step(poly, idx, bad_acc),
-            false -> bad_acc
-        }
-
-        machine step(
-            poly: @SecretPoly,
-            idx: u64,
-            bad_acc: |secret|::Secret<u32>
-        ) -> |secret|::Secret<u32>
-            requires idx < 256u64
-            terminates by 256u64 - idx
-        {
-            let d: SecretDecomposeResult = decompose_secret(poly.coeffs[idx]);
-            let too_low: |secret|::Secret<u32> = |secret|::select(
-                (d.low_biased <= (BETA as |secret|::Secret<u32>)) as |secret|::Secret<bool8>,
-                1u32 as |secret|::Secret<u32>,
-                0u32 as |secret|::Secret<u32>
-            );
-            let too_high: |secret|::Secret<u32> = |secret|::select(
-                (d.low_biased >= ((TWO_GAMMA2 - BETA) as |secret|::Secret<u32>)) as |secret|::Secret<bool8>,
-                1u32 as |secret|::Secret<u32>,
-                0u32 as |secret|::Secret<u32>
-            );
-            loop_lowbits(poly, idx + 1u64, bad_acc | too_low | too_high)
-        }
-    }
-}
-
-machine mul_matrix_a_vec_l_secret(
-    rho: @[u8; 32],
-    vec: @SecretPolyVecL,
-    out: @mutable SecretPolyVecK
-)
-    reaches none
-{
-    row_loop_sec(rho, vec, out, 0u64);
-
-    machine row_loop_sec(
-        rho: @[u8; 32],
-        vec: @SecretPolyVecL,
-        out: @mutable SecretPolyVecK,
-        row: u64
-    )
-        requires row <= 6u64
-        terminates by 6u64 - row
-    {
-        transition row < 6u64 {
-            true -> row_step(rho, vec, out, row),
-            false -> {}
-        }
-
-        machine row_step(
-            rho: @[u8; 32],
-            vec: @SecretPolyVecL,
-            out: @mutable SecretPolyVecK,
-            row: u64
-        )
-            requires row < 6u64
-            terminates by 6u64 - row
-        {
-            wipe_secret_poly(@mutable out.polys[row]);
-            col_loop_sec(rho, vec, @mutable out.polys[row], row, 0u64);
-            row_loop_sec(rho, vec, out, row + 1u64);
-        }
-    }
-
-    machine col_loop_sec(
-        rho: @[u8; 32],
-        vec: @SecretPolyVecL,
-        acc: @mutable SecretPoly,
-        row: u64,
-        col: u64
-    )
-        requires row < 6u64 && col <= 5u64
-        terminates by 5u64 - col
-    {
-        transition col < 5u64 {
-            true -> col_step(rho, vec, acc, row, col),
-            false -> {}
-        }
-
-        machine col_step(
-            rho: @[u8; 32],
-            vec: @SecretPolyVecL,
-            acc: @mutable SecretPoly,
-            row: u64,
-            col: u64
-        )
-            requires row < 6u64 && col < 5u64
-            terminates by 5u64 - col
-        {
-            mutable a_poly: Poly;
-            sample_a_poly(rho, row as u8, col as u8, @mutable a_poly);
-            poly_pointwise_acc_public_secret(@a_poly, @vec.polys[col], acc);
-            col_loop_sec(rho, vec, acc, row, col + 1u64);
-        }
-    }
-}
-
-machine mask_secret_poly(
-    keep: |secret|::Secret<bool8>,
-    poly: @mutable SecretPoly
-)
-    reaches none
-{
-    loop_mask(keep, poly, 0u64);
-
-    machine loop_mask(
-        keep: |secret|::Secret<bool8>,
-        poly: @mutable SecretPoly,
-        idx: u64
-    )
-        requires idx <= 256u64
-        terminates by 256u64 - idx
-    {
-        transition idx < 256u64 {
-            true -> step(keep, poly, idx),
-            false -> {}
-        }
-
-        machine step(
-            keep: |secret|::Secret<bool8>,
-            poly: @mutable SecretPoly,
-            idx: u64
-        )
-            requires idx < 256u64
-            terminates by 256u64 - idx
-        {
-            poly.coeffs[idx] = |secret|::select(keep, poly.coeffs[idx], 0u32 as |secret|::Secret<u32>);
-            loop_mask(keep, poly, idx + 1u64);
-        }
-    }
-}
-
-machine mask_secret_bytes1536(
-    keep: |secret|::Secret<bool8>,
-    buf: @mutable [|secret|::Secret<u8>; 1536]
-)
-    reaches none
-{
-    loop_mask(keep, buf, 0u64);
-
-    machine loop_mask(
-        keep: |secret|::Secret<bool8>,
-        buf: @mutable [|secret|::Secret<u8>; 1536],
-        idx: u64
-    )
-        requires idx <= 1536u64
-        terminates by 1536u64 - idx
-    {
-        transition idx < 1536u64 {
-            true -> step(keep, buf, idx),
-            false -> {}
-        }
-
-        machine step(
-            keep: |secret|::Secret<bool8>,
-            buf: @mutable [|secret|::Secret<u8>; 1536],
-            idx: u64
-        )
-            requires idx < 1536u64
-            terminates by 1536u64 - idx
-        {
-            buf[idx] = |secret|::select(keep, buf[idx], 0u8 as |secret|::Secret<u8>);
-            loop_mask(keep, buf, idx + 1u64);
-        }
-    }
+    |ml_dsa65_sec|::check_lowbits_norm_secret(poly)
 }
 
 public machine wipe_secret_signing_state(
@@ -4337,11 +3667,7 @@ public machine wipe_secret_signing_state(
 )
     reaches none
 {
-    |wipe|::wipe(@mutable state.rho[..]);
-    |wipe|::wipe(@mutable state.rho_dp[..]);
-    wipe_secret_poly_vec_l(@mutable state.s1_hat);
-    wipe_secret_poly_vec_k(@mutable state.s2_hat);
-    wipe_secret_poly_vec_k(@mutable state.t0_hat);
+    |ml_dsa65_sec|::wipe_secret_signing_state(state);
 }
 
 public machine wipe_secret_commit(
@@ -4349,9 +3675,7 @@ public machine wipe_secret_commit(
 )
     reaches none
 {
-    wipe_secret_poly_vec_l(@mutable commit.y_vec);
-    wipe_secret_poly_vec_k(@mutable commit.w_vec);
-    |wipe|::wipe_secret(@mutable commit.w1_high_bits[..]);
+    |ml_dsa65_sec|::wipe_secret_commit(commit);
 }
 
 public machine wipe_secret_response(
@@ -4359,9 +3683,7 @@ public machine wipe_secret_response(
 )
     reaches none
 {
-    resp.accepted = false as |secret|::Secret<bool8>;
-    wipe_secret_poly_vec_l(@mutable resp.z_vec);
-    |wipe|::wipe_secret(@mutable resp.hint_bits[..]);
+    |ml_dsa65_sec|::wipe_secret_response(resp);
 }
 
 public machine prepare_sign_mu_secret(
@@ -4372,115 +3694,9 @@ public machine prepare_sign_mu_secret(
 )
     reaches none
 {
-    copy_range(@sk[..], 0u64, @mutable state_out.rho[..], 0u64, 32u64);
-    mutable key_k: [u8; 32];
-    copy_range(@sk[..], 32u64, @mutable key_k[..], 0u64, 32u64);
-    unpack_s1_ntt_sec(sk, @mutable state_out.s1_hat, 0u64);
-    unpack_s2_ntt_sec(sk, @mutable state_out.s2_hat, 0u64);
-    unpack_t0_ntt_sec(sk, @mutable state_out.t0_hat, 0u64);
-
-    mutable rho_dp_in: [u8; 128];
-    copy_range(@key_k[..], 0u64, @mutable rho_dp_in[..], 0u64, 32u64);
-    copy_range(@rnd[..], 0u64, @mutable rho_dp_in[..], 32u64, 32u64);
-    copy_range(@mu[..], 0u64, @mutable rho_dp_in[..], 64u64, 64u64);
-    |shake|::expand(|shake|::Variant::Shake256, @rho_dp_in[..], @mutable state_out.rho_dp[..]);
-    |wipe|::wipe(@mutable key_k[..]);
-    |wipe|::wipe(@mutable rho_dp_in[..]);
-
-    machine unpack_s1_ntt_sec(
-        sk: @[u8; 4032],
-        out: @mutable SecretPolyVecL,
-        idx: u64
-    )
-        requires idx <= 5u64
-        terminates by 5u64 - idx
-    {
-        transition idx < 5u64 {
-            true -> step(sk, out, idx),
-            false -> {}
-        }
-
-        machine step(
-            sk: @[u8; 4032],
-            out: @mutable SecretPolyVecL,
-            idx: u64
-        )
-            requires idx < 5u64
-            terminates by 5u64 - idx
-        {
-            mutable tmp: Poly;
-            unpack_eta_poly(@sk[..], 128u64 + idx * 128u64, @mutable tmp);
-            classify_poly(@tmp, @mutable out.polys[idx]);
-            wipe_poly(@mutable tmp);
-            ntt_secret(@mutable out.polys[idx]);
-            unpack_s1_ntt_sec(sk, out, idx + 1u64);
-        }
-    }
-
-    machine unpack_s2_ntt_sec(
-        sk: @[u8; 4032],
-        out: @mutable SecretPolyVecK,
-        idx: u64
-    )
-        requires idx <= 6u64
-        terminates by 6u64 - idx
-    {
-        transition idx < 6u64 {
-            true -> step(sk, out, idx),
-            false -> {}
-        }
-
-        machine step(
-            sk: @[u8; 4032],
-            out: @mutable SecretPolyVecK,
-            idx: u64
-        )
-            requires idx < 6u64
-            terminates by 6u64 - idx
-        {
-            mutable tmp: Poly;
-            unpack_eta_poly(@sk[..], 768u64 + idx * 128u64, @mutable tmp);
-            classify_poly(@tmp, @mutable out.polys[idx]);
-            wipe_poly(@mutable tmp);
-            ntt_secret(@mutable out.polys[idx]);
-            unpack_s2_ntt_sec(sk, out, idx + 1u64);
-        }
-    }
-
-    machine unpack_t0_ntt_sec(
-        sk: @[u8; 4032],
-        out: @mutable SecretPolyVecK,
-        idx: u64
-    )
-        requires idx <= 6u64
-        terminates by 6u64 - idx
-    {
-        transition idx < 6u64 {
-            true -> step(sk, out, idx),
-            false -> {}
-        }
-
-        machine step(
-            sk: @[u8; 4032],
-            out: @mutable SecretPolyVecK,
-            idx: u64
-        )
-            requires idx < 6u64
-            terminates by 6u64 - idx
-        {
-            mutable tmp: Poly;
-            unpack_t0_poly(@sk[..], 1536u64 + idx * 416u64, @mutable tmp);
-            classify_poly(@tmp, @mutable out.polys[idx]);
-            wipe_poly(@mutable tmp);
-            ntt_secret(@mutable out.polys[idx]);
-            unpack_t0_ntt_sec(sk, out, idx + 1u64);
-        }
-    }
+    |ml_dsa65_sec|::prepare_sign_mu_secret(sk, mu, rnd, state_out);
 }
 
-// Pure `reaches none` FIPS 204 commitment step: samples masking vector y into
-// `SecretPolyVecL`, computes `w = INTT_secret(A_hat * NTT_secret(y))`, and
-// extracts `w1 = HighBits(w)` into `Secret<u8>`.
 public machine commit_attempt_secret(
     state: @SecretSigningState,
     attempt: u64,
@@ -4489,148 +3705,7 @@ public machine commit_attempt_secret(
     requires attempt < 2048u64
     reaches none
 {
-    let kappa: u16 = (attempt * 5u64) as u16;
-    sample_y_loop_sec(@state.rho_dp, kappa, @mutable commit_out.y_vec, 0u64);
-    mutable y_hat: SecretPolyVecL = commit_out.y_vec;
-    ntt_l_loop_sec(@mutable y_hat, 0u64);
-    mul_matrix_a_vec_l_secret(@state.rho, @y_hat, @mutable commit_out.w_vec);
-    wipe_secret_poly_vec_l(@mutable y_hat);
-    intt_k_loop_sec(@mutable commit_out.w_vec, 0u64);
-    extract_w1_secret(@commit_out.w_vec, @mutable commit_out.w1_high_bits, 0u64);
-
-    machine sample_y_loop_sec(
-        rho_dp: @[u8; 64],
-        kappa: u16,
-        out: @mutable SecretPolyVecL,
-        idx: u64
-    )
-        requires idx <= 5u64
-        terminates by 5u64 - idx
-    {
-        transition idx < 5u64 {
-            true -> step(rho_dp, kappa, out, idx),
-            false -> {}
-        }
-
-        machine step(
-            rho_dp: @[u8; 64],
-            kappa: u16,
-            out: @mutable SecretPolyVecL,
-            idx: u64
-        )
-            requires idx < 5u64
-            terminates by 5u64 - idx
-        {
-            mutable tmp: Poly;
-            expand_mask_poly(rho_dp, kappa +% (idx as u16), @mutable tmp);
-            classify_poly(@tmp, @mutable out.polys[idx]);
-            wipe_poly(@mutable tmp);
-            sample_y_loop_sec(rho_dp, kappa, out, idx + 1u64);
-        }
-    }
-
-    machine ntt_l_loop_sec(
-        vec: @mutable SecretPolyVecL,
-        idx: u64
-    )
-        requires idx <= 5u64
-        terminates by 5u64 - idx
-    {
-        transition idx < 5u64 {
-            true -> step(vec, idx),
-            false -> {}
-        }
-
-        machine step(
-            vec: @mutable SecretPolyVecL,
-            idx: u64
-        )
-            requires idx < 5u64
-            terminates by 5u64 - idx
-        {
-            ntt_secret(@mutable vec.polys[idx]);
-            ntt_l_loop_sec(vec, idx + 1u64);
-        }
-    }
-
-    machine intt_k_loop_sec(
-        vec: @mutable SecretPolyVecK,
-        idx: u64
-    )
-        requires idx <= 6u64
-        terminates by 6u64 - idx
-    {
-        transition idx < 6u64 {
-            true -> step(vec, idx),
-            false -> {}
-        }
-
-        machine step(
-            vec: @mutable SecretPolyVecK,
-            idx: u64
-        )
-            requires idx < 6u64
-            terminates by 6u64 - idx
-        {
-            intt_secret(@mutable vec.polys[idx]);
-            intt_k_loop_sec(vec, idx + 1u64);
-        }
-    }
-
-    machine extract_w1_secret(
-        w_vec: @SecretPolyVecK,
-        out: @mutable [|secret|::Secret<u8>; 1536],
-        row: u64
-    )
-        requires row <= 6u64
-        terminates by 6u64 - row
-    {
-        transition row < 6u64 {
-            true -> row_step(w_vec, out, row),
-            false -> {}
-        }
-
-        machine row_step(
-            w_vec: @SecretPolyVecK,
-            out: @mutable [|secret|::Secret<u8>; 1536],
-            row: u64
-        )
-            requires row < 6u64
-            terminates by 6u64 - row
-        {
-            extract_row(@w_vec.polys[row], out, row * 256u64, 0u64);
-            extract_w1_secret(w_vec, out, row + 1u64);
-        }
-
-        machine extract_row(
-            poly: @SecretPoly,
-            out: @mutable [|secret|::Secret<u8>; 1536],
-            base: u64,
-            idx: u64
-        )
-            requires base <= 1280u64 && idx <= 256u64
-            terminates by 256u64 - idx
-        {
-            transition idx < 256u64 {
-                true -> coeff_step(poly, out, base, idx),
-                false -> {}
-            }
-
-            machine coeff_step(
-                poly: @SecretPoly,
-                out: @mutable [|secret|::Secret<u8>; 1536],
-                base: u64,
-                idx: u64
-            )
-                requires base <= 1280u64 && idx < 256u64
-                terminates by 256u64 - idx
-            {
-                let hb: |secret|::Secret<u32> = decompose_secret(poly.coeffs[idx]).high_bits;
-                out[base + idx] = (hb & (15u32 as |secret|::Secret<u32>)) as |secret|::Secret<u8>;
-                extract_row(poly, out, base, idx + 1u64);
-            }
-        }
-    }
+    |ml_dsa65_sec|::commit_attempt_secret(state, attempt, commit_out);
 }
 
 // Compute the public FIPS 204 challenge c_tilde and NTT(c) from the caller-declassified w1.
@@ -4711,11 +3786,6 @@ public machine challenge_from_w1_high_bits(
     }
 }
 
-// Pure `reaches none` branchless FIPS 204 response + rejection check step:
-// evaluates z = y + c*s1, r0 = LowBits(w - c*s2), ct0 = c*t0, and MakeHint
-// across ALL rows/columns in `Secret<u32>` / `Secret<u8>`, computes the single
-// combined `accepted: Secret<bool8>`, and branchlessly zeroes `z_vec` and
-// `hint_bits` whenever `!accepted`.
 public machine respond_attempt_secret(
     state: @SecretSigningState,
     commit: @SecretCommit,
@@ -4724,221 +3794,9 @@ public machine respond_attempt_secret(
 )
     reaches none
 {
-    let z_ok: |secret|::Secret<bool8> = compute_and_check_z_sec(
-        @commit.y_vec,
-        c_hat,
-        @state.s1_hat,
-        @mutable resp_out.z_vec,
-        0u64,
-        true as |secret|::Secret<bool8>
-    );
-    mutable w_minus_cs2: SecretPolyVecK;
-    let r0_ok: |secret|::Secret<bool8> = compute_and_check_r0_sec(
-        @commit.w_vec,
-        c_hat,
-        @state.s2_hat,
-        @mutable w_minus_cs2,
-        0u64,
-        true as |secret|::Secret<bool8>
-    );
-    mutable ct0_vec: SecretPolyVecK;
-    let ct0_ok: |secret|::Secret<bool8> = compute_and_check_ct0_sec(c_hat, @state.t0_hat, @mutable ct0_vec, 0u64, true as |secret|::Secret<bool8>);
-    let hint_count: |secret|::Secret<u32> = compute_hint_bits_sec(@w_minus_cs2, @ct0_vec, @mutable resp_out.hint_bits, 0u64, 0u32 as |secret|::Secret<u32>);
-    wipe_secret_poly_vec_k(@mutable w_minus_cs2);
-    wipe_secret_poly_vec_k(@mutable ct0_vec);
-
-    let hints_ok: |secret|::Secret<bool8> = (hint_count <= (OMEGA_MAX as u32 as |secret|::Secret<u32>)) as |secret|::Secret<bool8>;
-    let f0: |secret|::Secret<bool8> = false as |secret|::Secret<bool8>;
-    let ok1: |secret|::Secret<bool8> = |secret|::select(z_ok, r0_ok, f0);
-    let ok2: |secret|::Secret<bool8> = |secret|::select(ok1, ct0_ok, f0);
-    let accepted: |secret|::Secret<bool8> = |secret|::select(ok2, hints_ok, f0);
-
-    mask_secret_poly(accepted, @mutable resp_out.z_vec.polys[0]);
-    mask_secret_poly(accepted, @mutable resp_out.z_vec.polys[1]);
-    mask_secret_poly(accepted, @mutable resp_out.z_vec.polys[2]);
-    mask_secret_poly(accepted, @mutable resp_out.z_vec.polys[3]);
-    mask_secret_poly(accepted, @mutable resp_out.z_vec.polys[4]);
-    mask_secret_bytes1536(accepted, @mutable resp_out.hint_bits);
-    resp_out.accepted = accepted;
-
-    machine compute_and_check_z_sec(
-        y_vec: @SecretPolyVecL,
-        c_hat: @Poly,
-        s1_hat: @SecretPolyVecL,
-        z_out: @mutable SecretPolyVecL,
-        col: u64,
-        ok_acc: |secret|::Secret<bool8>
-    ) -> |secret|::Secret<bool8>
-        requires col <= 5u64
-        terminates by 5u64 - col
-    {
-        transition col < 5u64 {
-            true -> step(y_vec, c_hat, s1_hat, z_out, col, ok_acc),
-            false -> ok_acc
-        }
-
-        machine step(
-            y_vec: @SecretPolyVecL,
-            c_hat: @Poly,
-            s1_hat: @SecretPolyVecL,
-            z_out: @mutable SecretPolyVecL,
-            col: u64,
-            ok_acc: |secret|::Secret<bool8>
-        ) -> |secret|::Secret<bool8>
-            requires col < 5u64
-            terminates by 5u64 - col
-        {
-            mutable cs1: SecretPoly;
-            poly_pointwise_mul_public_secret(c_hat, @s1_hat.polys[col], @mutable cs1);
-            intt_secret(@mutable cs1);
-            poly_add_secret(@y_vec.polys[col], @cs1, @mutable z_out.polys[col]);
-            wipe_secret_poly(@mutable cs1);
-            let col_ok: |secret|::Secret<bool8> = poly_norm_lt_secret(@z_out.polys[col], GAMMA1 - BETA);
-            let next_ok: |secret|::Secret<bool8> = |secret|::select(ok_acc, col_ok, false as |secret|::Secret<bool8>);
-            compute_and_check_z_sec(y_vec, c_hat, s1_hat, z_out, col + 1u64, next_ok)
-        }
-    }
-
-    machine compute_and_check_r0_sec(
-        w_vec: @SecretPolyVecK,
-        c_hat: @Poly,
-        s2_hat: @SecretPolyVecK,
-        out: @mutable SecretPolyVecK,
-        row: u64,
-        ok_acc: |secret|::Secret<bool8>
-    ) -> |secret|::Secret<bool8>
-        requires row <= 6u64
-        terminates by 6u64 - row
-    {
-        transition row < 6u64 {
-            true -> step(w_vec, c_hat, s2_hat, out, row, ok_acc),
-            false -> ok_acc
-        }
-
-        machine step(
-            w_vec: @SecretPolyVecK,
-            c_hat: @Poly,
-            s2_hat: @SecretPolyVecK,
-            out: @mutable SecretPolyVecK,
-            row: u64,
-            ok_acc: |secret|::Secret<bool8>
-        ) -> |secret|::Secret<bool8>
-            requires row < 6u64
-            terminates by 6u64 - row
-        {
-            mutable cs2: SecretPoly;
-            poly_pointwise_mul_public_secret(c_hat, @s2_hat.polys[row], @mutable cs2);
-            intt_secret(@mutable cs2);
-            poly_sub_secret(@w_vec.polys[row], @cs2, @mutable out.polys[row]);
-            wipe_secret_poly(@mutable cs2);
-            let row_ok: |secret|::Secret<bool8> = check_lowbits_norm_secret(@out.polys[row]);
-            let next_ok: |secret|::Secret<bool8> = |secret|::select(ok_acc, row_ok, false as |secret|::Secret<bool8>);
-            compute_and_check_r0_sec(w_vec, c_hat, s2_hat, out, row + 1u64, next_ok)
-        }
-    }
-
-    machine compute_and_check_ct0_sec(
-        c_hat: @Poly,
-        t0_hat: @SecretPolyVecK,
-        ct0_out: @mutable SecretPolyVecK,
-        row: u64,
-        ok_acc: |secret|::Secret<bool8>
-    ) -> |secret|::Secret<bool8>
-        requires row <= 6u64
-        terminates by 6u64 - row
-    {
-        transition row < 6u64 {
-            true -> step(c_hat, t0_hat, ct0_out, row, ok_acc),
-            false -> ok_acc
-        }
-
-        machine step(
-            c_hat: @Poly,
-            t0_hat: @SecretPolyVecK,
-            ct0_out: @mutable SecretPolyVecK,
-            row: u64,
-            ok_acc: |secret|::Secret<bool8>
-        ) -> |secret|::Secret<bool8>
-            requires row < 6u64
-            terminates by 6u64 - row
-        {
-            poly_pointwise_mul_public_secret(c_hat, @t0_hat.polys[row], @mutable ct0_out.polys[row]);
-            intt_secret(@mutable ct0_out.polys[row]);
-            let row_ok: |secret|::Secret<bool8> = poly_norm_lt_secret(@ct0_out.polys[row], GAMMA2);
-            let next_ok: |secret|::Secret<bool8> = |secret|::select(ok_acc, row_ok, false as |secret|::Secret<bool8>);
-            compute_and_check_ct0_sec(c_hat, t0_hat, ct0_out, row + 1u64, next_ok)
-        }
-    }
-
-    machine compute_hint_bits_sec(
-        w_minus_cs2: @SecretPolyVecK,
-        ct0_vec: @SecretPolyVecK,
-        hint_out: @mutable [|secret|::Secret<u8>; 1536],
-        row: u64,
-        total: |secret|::Secret<u32>
-    ) -> |secret|::Secret<u32>
-        requires row <= 6u64
-        terminates by 6u64 - row
-    {
-        transition row < 6u64 {
-            true -> row_step(w_minus_cs2, ct0_vec, hint_out, row, total),
-            false -> total
-        }
-
-        machine row_step(
-            w_minus_cs2: @SecretPolyVecK,
-            ct0_vec: @SecretPolyVecK,
-            hint_out: @mutable [|secret|::Secret<u8>; 1536],
-            row: u64,
-            total: |secret|::Secret<u32>
-        ) -> |secret|::Secret<u32>
-            requires row < 6u64
-            terminates by 6u64 - row
-        {
-            let next_total: |secret|::Secret<u32> = row_coeffs(@w_minus_cs2.polys[row], @ct0_vec.polys[row], hint_out, row * 256u64, 0u64, total);
-            compute_hint_bits_sec(w_minus_cs2, ct0_vec, hint_out, row + 1u64, next_total)
-        }
-
-        machine row_coeffs(
-            r_poly: @SecretPoly,
-            ct0_poly: @SecretPoly,
-            hint_out: @mutable [|secret|::Secret<u8>; 1536],
-            base: u64,
-            idx: u64,
-            total: |secret|::Secret<u32>
-        ) -> |secret|::Secret<u32>
-            requires base <= 1280u64 && idx <= 256u64
-            terminates by 256u64 - idx
-        {
-            transition idx < 256u64 {
-                true -> coeff_step(r_poly, ct0_poly, hint_out, base, idx, total),
-                false -> total
-            }
-
-            machine coeff_step(
-                r_poly: @SecretPoly,
-                ct0_poly: @SecretPoly,
-                hint_out: @mutable [|secret|::Secret<u8>; 1536],
-                base: u64,
-                idx: u64,
-                total: |secret|::Secret<u32>
-            ) -> |secret|::Secret<u32>
-                requires base <= 1280u64 && idx < 256u64
-                terminates by 256u64 - idx
-            {
-                let ct0_val: |secret|::Secret<u32> = ct0_poly.coeffs[idx];
-                let r_val: |secret|::Secret<u32> = r_poly.coeffs[idx];
-                let r_plus_ct0: |secret|::Secret<u32> = add_mod_q_secret(r_val, ct0_val);
-                let r1: |secret|::Secret<u32> = decompose_secret(r_plus_ct0).high_bits;
-                let v1: |secret|::Secret<u32> = decompose_secret(r_val).high_bits;
-                let same: |secret|::Secret<bool8> = (r1 == v1) as |secret|::Secret<bool8>;
-                let bit_u8: |secret|::Secret<u8> = |secret|::select(same, 0u8 as |secret|::Secret<u8>, 1u8 as |secret|::Secret<u8>);
-                let bit_u32: |secret|::Secret<u32> = |secret|::select(same, 0u32 as |secret|::Secret<u32>, 1u32 as |secret|::Secret<u32>);
-                hint_out[base + idx] = bit_u8;
-                row_coeffs(r_poly, ct0_poly, hint_out, base, idx + 1u64, total +% bit_u32)
-            }
-        }
-    }
+    mutable c_hat_raw: [u32; 256];
+    extract_poly_u32(c_hat, @mutable c_hat_raw);
+    |ml_dsa65_sec|::respond_attempt_secret_raw(state, commit, @c_hat_raw, resp_out);
 }
 
 // Pack caller-declassified accepted `(c_tilde, z_coeffs, hint_bits)` into the

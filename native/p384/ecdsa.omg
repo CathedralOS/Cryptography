@@ -20,6 +20,7 @@ use p384/scalar.omg as sc;
 use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/secret.omg;
 use {omega}/language/core/types/reflect.omg;
 
 public data PublicKey [copy] {
@@ -34,6 +35,11 @@ public data Signature [copy] {
 public data SignOutcome [copy] {
     ok: bool8;
     signature: Signature;
+}
+
+public data SecretSignOutcome [copy] {
+    ok: |secret|::Secret<bool8>;
+    signature: [|secret|::Secret<u8>; 96];
 }
 
 public data DerDecode [copy] {
@@ -78,6 +84,8 @@ SigningKeyAccess satisfies |layout|::AccessPolicy {
                 |reflect|::callable(public_key),
                 |reflect|::callable(sign),
                 |reflect|::callable(sign_digest),
+                |reflect|::callable(sign_secret),
+                |reflect|::callable(sign_digest_secret),
                 |reflect|::callable(close)
             ]
         );
@@ -128,6 +136,27 @@ public machine sign_digest<'s>(
     reaches none
 {
     sign_digest_raw(@$key.secret, digest)
+}
+
+// Opt-in first-class `Secret<u64>` / `Secret<u8>` ECDSA P-384 signing (`reaches none`).
+public machine sign_secret<'s>(
+    key: @SigningKey<'s>,
+    message: @[u8]
+) -> SecretSignOutcome
+    reaches none
+{
+    let digest: [u8; 48] = sha384_digest(message);
+    sign_digest_raw_secret(@$key.secret, @digest)
+}
+
+// Opt-in first-class `Secret<u64>` / `Secret<u8>` ECDSA P-384 signing over a 48-byte digest (`reaches none`).
+public machine sign_digest_secret<'s>(
+    key: @SigningKey<'s>,
+    digest: @[u8; 48]
+) -> SecretSignOutcome
+    reaches none
+{
+    sign_digest_raw_secret(@$key.secret, digest)
 }
 
 // Consume the linear SigningKey and prove every byte of backing storage is zeroed.
@@ -933,4 +962,254 @@ machine clear48_step(
 {
     buffer[index] = 0u8;
     clear48(buffer, index + 1, target)
+}
+
+// End-to-end `Secret<u8>` / `Secret<u64>` ECDSA P-384 core given secret scalar `d`
+// and secret nonce `k`. Runs `[k]G`, affine x-extraction, `r = x mod n`,
+// `k^-1 mod n`, `s = k^-1 * (z + r * d) mod n`, and validity masking strictly on
+// `Secret` values with zero secret branches (`reaches none`).
+public machine sign_k_secret(
+    d_secret: @[|secret|::Secret<u8>; 48],
+    k_secret: @[|secret|::Secret<u8>; 48],
+    digest: @[u8; 48]
+) -> SecretSignOutcome
+    reaches none
+{
+    let d_dec: |sc|::SecretDecodeResult = |sc|::from_bytes_be_nonzero_secret(d_secret);
+    let k_dec: |sc|::SecretDecodeResult = |sc|::from_bytes_be_nonzero_secret(k_secret);
+    mutable z_sec_bytes: [|secret|::Secret<u8>; 48];
+    classify48(digest, @mutable z_sec_bytes, 0);
+    let z_sc: |sc|::SecretScalar = |sc|::from_bytes_be_reduce_secret(@z_sec_bytes);
+
+    let r_pt: |pt|::SecretProjectivePoint = |pt|::scalar_mul_secret(k_secret, |pt|::generator());
+    mutable rx_bytes: [|secret|::Secret<u8>; 48];
+    let rx_ok: |secret|::Secret<bool8> = |pt|::encode_x_secret(r_pt, @mutable rx_bytes);
+    let r_sc: |sc|::SecretScalar = |sc|::from_bytes_be_reduce_secret(@rx_bytes);
+    let r_zero: |secret|::Secret<bool8> = |sc|::ct_is_zero_secret(r_sc);
+    let r_nz: |secret|::Secret<bool8> = (r_zero == (false as |secret|::Secret<bool8>)) as |secret|::Secret<bool8>;
+
+    let rd: |sc|::SecretScalar = |sc|::mul_secret(r_sc, d_dec.scalar);
+    let z_plus_rd: |sc|::SecretScalar = |sc|::add_secret(z_sc, rd);
+    let k_inv: |sc|::SecretScalar = |sc|::inv_secret(k_dec.scalar);
+    let s_sc: |sc|::SecretScalar = |sc|::mul_secret(k_inv, z_plus_rd);
+    let s_zero: |secret|::Secret<bool8> = |sc|::ct_is_zero_secret(s_sc);
+    let s_nz: |secret|::Secret<bool8> = (s_zero == (false as |secret|::Secret<bool8>)) as |secret|::Secret<bool8>;
+
+    let f0: |secret|::Secret<bool8> = false as |secret|::Secret<bool8>;
+    let ok1: |secret|::Secret<bool8> = |secret|::select(d_dec.valid, k_dec.valid, f0);
+    let ok2: |secret|::Secret<bool8> = |secret|::select(ok1, rx_ok, f0);
+    let ok3: |secret|::Secret<bool8> = |secret|::select(ok2, r_nz, f0);
+    let all_ok: |secret|::Secret<bool8> = |secret|::select(ok3, s_nz, f0);
+
+    let r_bytes: [|secret|::Secret<u8>; 48] = |sc|::to_bytes_be_secret(r_sc);
+    let s_bytes: [|secret|::Secret<u8>; 48] = |sc|::to_bytes_be_secret(s_sc);
+    mutable sig: [|secret|::Secret<u8>; 96];
+    select_into_96_secret(all_ok, @r_bytes, @mutable sig, 0, 0);
+    select_into_96_secret(all_ok, @s_bytes, @mutable sig, 48, 0);
+    |wipe|::wipe_secret(@mutable rx_bytes[..]);
+    SecretSignOutcome { ok: all_ok, signature: sig }
+}
+
+// Low-level deterministic RFC 6979 ECDSA P-384 signing using the `Secret<u64>`
+// elliptic-curve and scalar-inversion core (`reaches none`).
+public machine sign_digest_raw_secret(
+    secret: @[u8; 48],
+    digest: @[u8; 48]
+) -> SecretSignOutcome
+    reaches none
+{
+    let d_ok: bool8 = |sc|::is_valid_nonzero_bytes(secret);
+    transition d_ok {
+        false -> zero_secret_sign_outcome(),
+        true -> sign_rfc6979_secret(secret, digest)
+    }
+}
+
+machine zero_secret_sign_outcome(
+) -> SecretSignOutcome
+    reaches none
+{
+    mutable z: [|secret|::Secret<u8>; 96];
+    |wipe|::wipe_secret(@mutable z[..]);
+    SecretSignOutcome { ok: false as |secret|::Secret<bool8>, signature: z }
+}
+
+machine sign_rfc6979_secret(
+    secret: @[u8; 48],
+    digest: @[u8; 48]
+) -> SecretSignOutcome
+    reaches none
+{
+    let z_sc: |sc|::Scalar = |sc|::from_bytes_be_reduce(digest);
+    mutable h1_octets: [u8; 48] = |sc|::to_bytes_be(z_sc);
+    mutable k_mac: [u8; 48];
+    mutable v_mac: [u8; 48];
+    fill48(@mutable k_mac, 0u8, 0);
+    fill48(@mutable v_mac, 1u8, 0);
+
+    mutable msg145: [u8; 145];
+    copy_into_145(@v_mac, @mutable msg145, 0, 0);
+    msg145[48] = 0u8;
+    copy_into_145(secret, @mutable msg145, 49, 0);
+    copy_into_145(@h1_octets, @mutable msg145, 97, 0);
+    k_mac = hmac_sha384(@k_mac, @msg145[..]);
+    v_mac = hmac_sha384(@k_mac, @v_mac[..]);
+    copy_into_145(@v_mac, @mutable msg145, 0, 0);
+    msg145[48] = 1u8;
+    k_mac = hmac_sha384(@k_mac, @msg145[..]);
+    v_mac = hmac_sha384(@k_mac, @v_mac[..]);
+    |wipe|::wipe(@mutable msg145[..]);
+    |wipe|::wipe(@mutable h1_octets[..]);
+
+    mutable k_bytes: [u8; 48];
+    let found_k: bool8 = rfc6979_find_k(@mutable k_mac, @mutable v_mac, @mutable k_bytes, 64);
+    |wipe|::wipe(@mutable k_mac[..]);
+    |wipe|::wipe(@mutable v_mac[..]);
+    transition found_k {
+        false -> fail_secret_sign(@mutable k_bytes),
+        true -> finish_secret_sign(secret, @mutable k_bytes, digest)
+    }
+
+    machine fail_secret_sign(
+        k_bytes: @mutable [u8; 48]
+    ) -> SecretSignOutcome {
+        |wipe|::wipe(@mutable k_bytes[..]);
+        zero_secret_sign_outcome()
+    }
+
+    machine finish_secret_sign(
+        secret: @[u8; 48],
+        k_bytes: @mutable [u8; 48],
+        digest: @[u8; 48]
+    ) -> SecretSignOutcome {
+        mutable d_sec: [|secret|::Secret<u8>; 48];
+        mutable k_sec: [|secret|::Secret<u8>; 48];
+        classify48(secret, @mutable d_sec, 0);
+        classify48(@$k_bytes, @mutable k_sec, 0);
+        |wipe|::wipe(@mutable k_bytes[..]);
+        let outcome: SecretSignOutcome = sign_k_secret(@d_sec, @k_sec, digest);
+        |wipe|::wipe_secret(@mutable d_sec[..]);
+        |wipe|::wipe_secret(@mutable k_sec[..]);
+        outcome
+    }
+}
+
+machine rfc6979_find_k(
+    k_mac: @mutable [u8; 48],
+    v_mac: @mutable [u8; 48],
+    k_out: @mutable [u8; 48],
+    remaining: u64
+) -> bool8
+    requires remaining <= 64
+    terminates by remaining
+    reaches none
+{
+    transition remaining == 0 {
+        true -> false,
+        false -> step(k_mac, v_mac, k_out, remaining)
+    }
+
+    machine step(
+        k_mac: @mutable [u8; 48],
+        v_mac: @mutable [u8; 48],
+        k_out: @mutable [u8; 48],
+        remaining: u64
+    ) -> bool8
+        requires remaining > 0 && remaining <= 64
+        terminates by remaining
+    {
+        let next_v: [u8; 48] = hmac_sha384(k_mac, @v_mac[..]);
+        $v_mac = next_v;
+        let k_ok: bool8 = |sc|::is_valid_nonzero_bytes(@$v_mac);
+        transition k_ok {
+            true -> accept_k(v_mac, k_out),
+            false -> retry(k_mac, v_mac, k_out, remaining)
+        }
+    }
+
+    machine accept_k(
+        v_mac: @mutable [u8; 48],
+        k_out: @mutable [u8; 48]
+    ) -> bool8 {
+        $k_out = $v_mac;
+        true
+    }
+
+    machine retry(
+        k_mac: @mutable [u8; 48],
+        v_mac: @mutable [u8; 48],
+        k_out: @mutable [u8; 48],
+        remaining: u64
+    ) -> bool8
+        requires remaining > 0 && remaining <= 64
+        terminates by remaining
+    {
+        mutable msg49: [u8; 49];
+        copy_into_49(@$v_mac, @mutable msg49, 0);
+        msg49[48] = 0u8;
+        let next_k: [u8; 48] = hmac_sha384(k_mac, @msg49[..]);
+        $k_mac = next_k;
+        let next_v: [u8; 48] = hmac_sha384(k_mac, @v_mac[..]);
+        $v_mac = next_v;
+        |wipe|::wipe(@mutable msg49[..]);
+        rfc6979_find_k(k_mac, v_mac, k_out, remaining - 1)
+    }
+}
+
+machine classify48(
+    src: @[u8; 48],
+    dst: @mutable [|secret|::Secret<u8>; 48],
+    idx: u64
+)
+    requires idx <= 48
+    terminates by 48 - idx
+    reaches none
+{
+    transition idx == 48 {
+        true -> {},
+        false -> step(src, dst, idx)
+    }
+
+    machine step(
+        src: @[u8; 48],
+        dst: @mutable [|secret|::Secret<u8>; 48],
+        idx: u64
+    )
+        requires idx < 48
+        terminates by 48 - idx
+    {
+        dst[idx] = src[idx] as |secret|::Secret<u8>;
+        classify48(src, dst, idx + 1)
+    }
+}
+
+machine select_into_96_secret(
+    keep: |secret|::Secret<bool8>,
+    src: @[|secret|::Secret<u8>; 48],
+    dst: @mutable [|secret|::Secret<u8>; 96],
+    dst_off: u64,
+    idx: u64
+)
+    requires dst_off <= 48 && idx <= 48
+    terminates by 48 - idx
+    reaches none
+{
+    transition idx == 48 {
+        true -> {},
+        false -> step(keep, src, dst, dst_off, idx)
+    }
+
+    machine step(
+        keep: |secret|::Secret<bool8>,
+        src: @[|secret|::Secret<u8>; 48],
+        dst: @mutable [|secret|::Secret<u8>; 96],
+        dst_off: u64,
+        idx: u64
+    )
+        requires dst_off <= 48 && idx < 48
+        terminates by 48 - idx
+    {
+        dst[dst_off + idx] = |secret|::select(keep, src[idx], 0u8 as |secret|::Secret<u8>);
+        select_into_96_secret(keep, src, dst, dst_off, idx + 1)
+    }
 }

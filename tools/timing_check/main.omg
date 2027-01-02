@@ -15,8 +15,11 @@ use {crypto_native}/aead/ghash.omg;
 use {crypto_native}/aead/poly1305.omg;
 use {crypto_native}/curve25519/ed25519.omg;
 use {crypto_native}/curve25519/x25519.omg;
+use {crypto_native}/hash/keccak_secret.omg as keccak_sec;
 use {crypto_native}/p256/ecdsa.omg as p256_ecdsa;
 use {crypto_native}/p256/point.omg as p256_point;
+use {crypto_native}/p384/point.omg as p384_point;
+use {crypto_native}/pq/ml_kem768_secret.omg as ml_kem_sec;
 use {crypto_native}/secret.omg as ct_secret;
 use {crypto_native}/wipe.omg;
 use {omega}/language/core/authority/process_authority.omg as process;
@@ -48,6 +51,9 @@ data TargetOp [copy] {
     case P256ScalarMulSecret;
     case Ed25519SignSecret;
     case P256EcdsaSignKSecret;
+    case KeccakF1600Secret;
+    case MlKem768DecryptSecret;
+    case P384ScalarMulSecret;
 }
 
 data TStat [copy] {
@@ -275,7 +281,10 @@ machine batch_count(
         TargetOp::P256ScalarMul -> 2u64,
         TargetOp::P256ScalarMulSecret -> 2u64,
         TargetOp::Ed25519SignSecret -> 1u64,
-        TargetOp::P256EcdsaSignKSecret -> 1u64
+        TargetOp::P256EcdsaSignKSecret -> 1u64,
+        TargetOp::KeccakF1600Secret -> 64u64,
+        TargetOp::MlKem768DecryptSecret -> 1u64,
+        TargetOp::P384ScalarMulSecret -> 1u64
     }
 }
 
@@ -386,9 +395,64 @@ machine run_once(
             |wipe|::wipe_secret(@mutable out.signature[..]);
             |wipe|::wipe_secret(@mutable ks[..]);
             acc +% 1u64
+        },
+        TargetOp::KeccakF1600Secret -> {
+            mutable lanes: [|secret|::Secret<u64>; 25];
+            lanes[0] = (secret_bytes[0] as u64) as |secret|::Secret<u64>;
+            lanes[1] = (secret_bytes[15] as u64) as |secret|::Secret<u64>;
+            lanes[2] = (secret_bytes[31] as u64) as |secret|::Secret<u64>;
+            |keccak_sec|::keccak_f1600_secret(@mutable lanes);
+            acc +% 1u64
+        },
+        TargetOp::MlKem768DecryptSecret -> {
+            mutable dk_pke: [|secret|::Secret<u8>; 1152];
+            dk_pke[0] = secret_bytes[0] as |secret|::Secret<u8>;
+            dk_pke[1] = secret_bytes[1] as |secret|::Secret<u8>;
+            dk_pke[384] = secret_bytes[15] as |secret|::Secret<u8>;
+            dk_pke[768] = secret_bytes[31] as |secret|::Secret<u8>;
+            mutable ct: [u8; 1088];
+            ct[0] = peer[0];
+            mutable msg_out: [|secret|::Secret<u8>; 32];
+            |ml_kem_sec|::k_pke_decrypt_secret(@dk_pke, @ct, @mutable msg_out);
+            |wipe|::wipe_secret(@mutable msg_out[..]);
+            acc +% 1u64
+        },
+        TargetOp::P384ScalarMulSecret -> {
+            mutable ks48: [|secret|::Secret<u8>; 48];
+            classify32_into48(secret_bytes, @mutable ks48, 0u64);
+            let _pt: |p384_point|::SecretProjectivePoint = |p384_point|::scalar_mul_secret(@ks48, |p384_point|::generator());
+            |wipe|::wipe_secret(@mutable ks48[..]);
+            acc +% 1u64
         }
     };
     res
+}
+
+machine classify32_into48(
+    src: @[u8; 32],
+    dst: @mutable [|secret|::Secret<u8>; 48],
+    index: u64
+)
+    requires index <= 32u64
+    terminates by 32u64 - index
+    reaches none
+{
+    transition index < 32u64 {
+        false -> {},
+        true -> step(src, dst, index)
+    }
+
+    machine step(
+        src: @[u8; 32],
+        dst: @mutable [|secret|::Secret<u8>; 48],
+        index: u64
+    )
+        requires index < 32u64
+        terminates by 32u64 - index
+    {
+        dst[index + 16u64] = src[index] as |secret|::Secret<u8>;
+        classify32_into48(src, dst, index + 1u64)
+    }
 }
 
 machine copy16_from32(
@@ -820,8 +884,11 @@ public machine main()
     let r12: bool8 = run_check("p256::scalar_mul_secret", TargetOp::P256ScalarMulSecret, false, @mutable rng, @mutable sink);
     let r13: bool8 = run_check("ed25519::sign_with_seed_secret", TargetOp::Ed25519SignSecret, false, @mutable rng, @mutable sink);
     let r14: bool8 = run_check("p256::ecdsa_sign_k_secret", TargetOp::P256EcdsaSignKSecret, false, @mutable rng, @mutable sink);
+    let r15: bool8 = run_check("keccak::keccak_f1600_secret", TargetOp::KeccakF1600Secret, false, @mutable rng, @mutable sink);
+    let r16: bool8 = run_check("ml_kem768::k_pke_decrypt_secret", TargetOp::MlKem768DecryptSecret, false, @mutable rng, @mutable sink);
+    let r17: bool8 = run_check("p384::scalar_mul_secret", TargetOp::P384ScalarMulSecret, false, @mutable rng, @mutable sink);
 
-    let all_ok: bool8 = neg_ok && r1 && r2 && r3 && r3b && r4 && r5 && r6 && r7 && r8 && r9 && r10 && r11 && r12 && r13 && r14;
+    let all_ok: bool8 = neg_ok && r1 && r2 && r3 && r3b && r4 && r5 && r6 && r7 && r8 && r9 && r10 && r11 && r12 && r13 && r14 && r15 && r16 && r17;
     transition all_ok {
         true -> pass_audit(),
         false -> fail_audit()
@@ -830,7 +897,7 @@ public machine main()
     machine pass_audit()
         reaches |process|::StandardOutput
     {
-        |console|::Console::write_line("timing audit passed: negative control caught leak and all 15 primitives satisfied |t| < 4.50");
+        |console|::Console::write_line("timing audit passed: negative control caught leak and all 18 primitives satisfied |t| < 4.50");
     }
 
     machine fail_audit()

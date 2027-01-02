@@ -498,3 +498,149 @@ public machine ghash_aead_secret(
     let final_acc: SecretBlock128 = absorb_block_secret(after_ct, h, lengths);
     secret_block_to_bytes(final_acc)
 }
+
+machine load_be64_secret(
+    input: @[|secret|::Secret<u8>],
+    offset: u64
+) -> |secret|::Secret<u64>
+    requires offset <= input.length && input.length - offset >= 8u64
+    reaches none
+{
+    let b0: |secret|::Secret<u64> = (input[offset] as |secret|::Secret<u64>) <<% 56u64;
+    let b1: |secret|::Secret<u64> = (input[offset + 1u64] as |secret|::Secret<u64>) <<% 48u64;
+    let b2: |secret|::Secret<u64> = (input[offset + 2u64] as |secret|::Secret<u64>) <<% 40u64;
+    let b3: |secret|::Secret<u64> = (input[offset + 3u64] as |secret|::Secret<u64>) <<% 32u64;
+    let b4: |secret|::Secret<u64> = (input[offset + 4u64] as |secret|::Secret<u64>) <<% 24u64;
+    let b5: |secret|::Secret<u64> = (input[offset + 5u64] as |secret|::Secret<u64>) <<% 16u64;
+    let b6: |secret|::Secret<u64> = (input[offset + 6u64] as |secret|::Secret<u64>) <<% 8u64;
+    let b7: |secret|::Secret<u64> = input[offset + 7u64] as |secret|::Secret<u64>;
+    ((b0 | b1) | (b2 | b3)) | ((b4 | b5) | (b6 | b7))
+}
+
+machine copy_secret_tail(
+    input: @[|secret|::Secret<u8>],
+    offset: u64,
+    remaining: u64,
+    buf: @mutable [|secret|::Secret<u8>; 16],
+    idx: u64
+)
+    requires offset <= input.length && remaining <= input.length - offset && remaining <= 16u64 && idx <= remaining
+    terminates by remaining - idx
+    reaches none
+{
+    transition idx == remaining {
+        true -> {},
+        false -> step(input, offset, remaining, buf, idx)
+    }
+
+    machine step(
+        input: @[|secret|::Secret<u8>],
+        offset: u64,
+        remaining: u64,
+        buf: @mutable [|secret|::Secret<u8>; 16],
+        idx: u64
+    )
+        requires offset <= input.length && remaining <= input.length - offset && remaining <= 16u64 && idx < remaining
+        terminates by remaining - idx
+    {
+        buf[idx] = input[offset + idx];
+        copy_secret_tail(input, offset, remaining, buf, idx + 1u64)
+    }
+}
+
+machine absorb_secret_block_secret(
+    acc: SecretBlock128,
+    h: SecretBlock128,
+    block: SecretBlock128
+) -> SecretBlock128
+    reaches none
+{
+    gf128_mul_secret(SecretBlock128 { hi: acc.hi ^ block.hi, lo: acc.lo ^ block.lo }, h)
+}
+
+machine absorb_padded_secret_ct(
+    acc: SecretBlock128,
+    h: SecretBlock128,
+    input: @[|secret|::Secret<u8>],
+    offset: u64
+) -> SecretBlock128
+    requires offset <= input.length
+    terminates by input.length - offset
+    reaches none
+{
+    transition offset == input.length {
+        true -> acc,
+        false -> step(acc, h, input, offset)
+    }
+
+    machine step(
+        acc: SecretBlock128,
+        h: SecretBlock128,
+        input: @[|secret|::Secret<u8>],
+        offset: u64
+    ) -> SecretBlock128
+        requires offset < input.length
+        terminates by input.length - offset
+        reaches none
+    {
+        let remaining: u64 = input.length - offset;
+        transition remaining >= 16u64 {
+            true -> full(acc, h, input, offset),
+            false -> partial(acc, h, input, offset)
+        }
+    }
+
+    machine full(
+        acc: SecretBlock128,
+        h: SecretBlock128,
+        input: @[|secret|::Secret<u8>],
+        offset: u64
+    ) -> SecretBlock128
+        requires offset <= input.length && input.length - offset >= 16u64
+        terminates by input.length - offset
+        reaches none
+    {
+        let blk: SecretBlock128 = SecretBlock128 {
+            hi: load_be64_secret(input, offset),
+            lo: load_be64_secret(input, offset + 8u64)
+        };
+        let next: SecretBlock128 = absorb_secret_block_secret(acc, h, blk);
+        absorb_padded_secret_ct(next, h, input, offset + 16u64)
+    }
+
+    machine partial(
+        acc: SecretBlock128,
+        h: SecretBlock128,
+        input: @[|secret|::Secret<u8>],
+        offset: u64
+    ) -> SecretBlock128
+        requires offset < input.length && input.length - offset < 16u64
+        reaches none
+    {
+        mutable buf: [|secret|::Secret<u8>; 16];
+        copy_secret_tail(input, offset, input.length - offset, @mutable buf, 0u64);
+        let blk: SecretBlock128 = secret_block_from_bytes(@buf);
+        absorb_secret_block_secret(acc, h, blk)
+    }
+}
+
+// GHASH over public AAD and secret-typed ciphertext bytes (`reaches none`).
+public machine ghash_aead_secret_ct(
+    h_bytes: @[|secret|::Secret<u8>; 16],
+    aad: @[u8],
+    ciphertext: @[|secret|::Secret<u8>]
+) -> [|secret|::Secret<u8>; 16]
+    requires aad.length in GhashLength && ciphertext.length in GhashLength
+    reaches none
+{
+    let h: SecretBlock128 = secret_block_from_bytes(h_bytes);
+    let zero: SecretBlock128 = SecretBlock128 {
+        hi: 0u64 as |secret|::Secret<u64>,
+        lo: 0u64 as |secret|::Secret<u64>
+    };
+    let after_aad: SecretBlock128 = absorb_padded_secret(zero, h, aad, 0u64);
+    let after_ct: SecretBlock128 = absorb_padded_secret_ct(after_aad, h, ciphertext, 0u64);
+    let lengths: Block128 = Block128 { hi: aad.length * 8u64, lo: ciphertext.length * 8u64 };
+    let final_acc: SecretBlock128 = absorb_block_secret(after_ct, h, lengths);
+    secret_block_to_bytes(final_acc)
+}
