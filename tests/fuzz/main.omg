@@ -19,6 +19,9 @@ use {crypto_native}/mac/kmac256.omg as kmac;
 use {crypto_native}/p256/ecdh.omg as p256_ecdh;
 use {crypto_native}/p256/ecdsa.omg as p256_ecdsa;
 use {crypto_native}/p256/scalar.omg as p256_scalar;
+use {crypto_native}/p384/ecdh.omg as p384_ecdh;
+use {crypto_native}/p384/ecdsa.omg as p384_ecdsa;
+use {crypto_native}/p384/scalar.omg as p384_scalar;
 use {crypto_native}/pq/ml_dsa65.omg;
 use {crypto_native}/pq/ml_kem768.omg;
 use {crypto_native}/secret.omg as ct_secret;
@@ -881,6 +884,7 @@ public machine main()
     fuzz_ml_kem768(@mutable rng, 0u64, 6u64);
     fuzz_ml_dsa65(@mutable rng, 0u64, 3u64);
     fuzz_p256(@mutable rng, 0u64, 4u64);
+    fuzz_p384(@mutable rng, 0u64, 2u64);
 }
 
 machine fuzz_p256(
@@ -1031,6 +1035,117 @@ machine fuzz_p256(
             let midx: u64 = rng_next(rng) % msg.length;
             bad_msg[midx] = bad_msg[midx] ^ ((1u64 << (rng_next(rng) % 8u64)) as u8);
             assert_true(!|p256_ecdsa|::verify(@pk, @bad_msg[0u64..msg.length], @sr.signature));
+        }
+    }
+}
+
+machine fuzz_p384(
+    rng: @mutable Rng,
+    trial: u64,
+    limit: u64
+)
+    requires trial <= limit
+    terminates by limit - trial
+    crashes? Trap
+    reaches none
+{
+    transition trial == limit {
+        true -> {},
+        false -> step(rng, trial, limit)
+    }
+
+    machine step(
+        rng: @mutable Rng,
+        trial: u64,
+        limit: u64
+    )
+        requires trial < limit
+        terminates by limit - trial
+        crashes? Trap
+        reaches none
+    {
+        mutable sk_a: [u8; 48];
+        mutable sk_b: [u8; 48];
+        mutable msg_buf: [u8; 96];
+        rng_fill(rng, @mutable sk_a[..], 0u64);
+        rng_fill(rng, @mutable sk_b[..], 0u64);
+        sk_a[0] = sk_a[0] & 0x7Fu8;
+        sk_a[47] = sk_a[47] | 0x01u8;
+        sk_b[0] = sk_b[0] & 0x7Fu8;
+        sk_b[47] = sk_b[47] | 0x01u8;
+        assert_true(|p384_scalar|::is_valid_nonzero_bytes(@sk_a));
+        assert_true(|p384_scalar|::is_valid_nonzero_bytes(@sk_b));
+        let msg_len: u64 = (rng_next(rng) % 95u64) + 1u64;
+        rng_fill(rng, @mutable msg_buf[0u64..msg_len], 0u64);
+
+        // ECDH agreement + 1-bit mutated off-curve peer rejection & zeroization
+        let pk_a: |p384_ecdh|::PublicKey = |p384_ecdh|::PublicKey { bytes: |p384_ecdh|::public_key_from_secret(@sk_a).bytes };
+        let pk_b: |p384_ecdh|::PublicKey = |p384_ecdh|::PublicKey { bytes: |p384_ecdh|::public_key_from_secret(@sk_b).bytes };
+        mutable ss_a: |p384_ecdh|::SharedSecret = |p384_ecdh|::SharedSecret { .. };
+        mutable ss_b: |p384_ecdh|::SharedSecret = |p384_ecdh|::SharedSecret { .. };
+        assert_true(|p384_ecdh|::diffie_hellman(@sk_a, @pk_b.bytes, @mutable ss_a) in |p384_ecdh|::Status::Success);
+        assert_true(|p384_ecdh|::diffie_hellman(@sk_b, @pk_a.bytes, @mutable ss_b) in |p384_ecdh|::Status::Success);
+        assert_true(slices_equal(@ss_a.bytes[..], @ss_b.bytes[..], 0u64));
+        assert_true(!all_zero(@ss_a.bytes[..], 0u64));
+
+        mutable bad_pk: [u8; 97] = pk_b.bytes;
+        let flip_idx: u64 = 1u64 + (rng_next(rng) % 96u64);
+        bad_pk[flip_idx] = bad_pk[flip_idx] ^ ((1u64 << (rng_next(rng) % 8u64)) as u8);
+        assert_true(!(|p384_ecdh|::diffie_hellman(@sk_a, @bad_pk, @mutable ss_a) in |p384_ecdh|::Status::Success));
+        assert_true(all_zero(@ss_a.bytes[..], 0u64));
+
+        // RFC 6979 ECDSA SHA-384 sign/verify + 1-bit mutation rejection + close zeroization
+        mutable ecdsa_buf: [u8; 48] = sk_a;
+        let ecdsa_start: |p384_ecdsa|::StartOutcome<'_> = |p384_ecdsa|::start(@mutable ecdsa_buf);
+        fuzz_p384_ecdsa(move ecdsa_start, @msg_buf[0u64..msg_len], rng);
+        assert_true(all_zero(@ecdsa_buf[..], 0u64));
+
+        fuzz_p384(rng, trial + 1u64, limit)
+    }
+
+    machine fuzz_p384_ecdsa<'s>(
+        started: |p384_ecdsa|::StartOutcome<'s>,
+        msg: @[u8],
+        rng: @mutable Rng
+    )
+        requires msg.length > 0u64 && msg.length <= 96u64
+        crashes? Trap
+        reaches none
+    {
+        transition move started {
+            |p384_ecdsa|::StartOutcome::InvalidKey -> {
+                crash Trap;
+            },
+            |p384_ecdsa|::StartOutcome::Ready { key as sk } -> run_ecdsa(move sk, msg, rng)
+        }
+
+        machine run_ecdsa<'k>(
+            sk: |p384_ecdsa|::SigningKey<'k>,
+            msg: @[u8],
+            rng: @mutable Rng
+        )
+            requires msg.length > 0u64 && msg.length <= 96u64
+            crashes? Trap
+            reaches none
+        {
+            let pk: |p384_ecdsa|::PublicKey = |p384_ecdsa|::public_key(@sk);
+            let sr: |p384_ecdsa|::SignOutcome = |p384_ecdsa|::sign(@sk, msg);
+            |p384_ecdsa|::close(move sk);
+            assert_true(sr.ok);
+            assert_true(|p384_ecdsa|::verify(@pk, msg, @sr.signature));
+
+            // 1-bit signature mutation fails verification
+            mutable bad_sig: |p384_ecdsa|::Signature = sr.signature;
+            let sidx: u64 = rng_next(rng) % 96u64;
+            bad_sig.bytes[sidx] = bad_sig.bytes[sidx] ^ ((1u64 << (rng_next(rng) % 8u64)) as u8);
+            assert_true(!|p384_ecdsa|::verify(@pk, msg, @bad_sig));
+
+            // 1-bit message mutation fails verification
+            mutable bad_msg: [u8; 96];
+            copy_slice(msg, @mutable bad_msg[0u64..msg.length], 0u64);
+            let midx: u64 = rng_next(rng) % msg.length;
+            bad_msg[midx] = bad_msg[midx] ^ ((1u64 << (rng_next(rng) % 8u64)) as u8);
+            assert_true(!|p384_ecdsa|::verify(@pk, @bad_msg[0u64..msg.length], @sr.signature));
         }
     }
 }

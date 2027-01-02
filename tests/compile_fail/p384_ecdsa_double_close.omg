@@ -1,0 +1,16 @@
+use {crypto_native}/p384/ecdsa.omg;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 48];
+    storage[47] = 1u8;
+    let out: |ecdsa|::StartOutcome<'_> = |ecdsa|::start(@mutable storage);
+    match move out {
+        |ecdsa|::StartOutcome::Ready { key } -> {
+            |ecdsa|::close(move key);
+            |ecdsa|::close(move key);
+        },
+        |ecdsa|::StartOutcome::InvalidKey -> {}
+    };
+}

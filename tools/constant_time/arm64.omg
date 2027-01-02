@@ -82,6 +82,142 @@ machine is_omega_copy_bytes(
     }
 }
 
+// Match Omega's exact 10-instruction (40-byte) AArch64 fixed-size 64-byte NEON
+// copy loop (`mov cursor, #0; add tmp, src, cursor; ldp q0,q1; ldp q2,q3;
+// add tmp, dst, cursor; stp q0,q1; stp q2,q3; add cursor, cursor, #64;
+// cmp cursor, #IMM; b.lo -32`) with full register-binding verification.
+machine is_omega_neon_fixed_copy(
+    code: @[u8],
+    offset: u64
+) -> bool8
+    requires offset <= code.length
+    ensures !result || embed(offset) + 40 <= embed(code.length)
+    reaches none
+{
+    transition code.length - offset < 40u64 {
+        true -> false,
+        false -> check_words(code, offset)
+    }
+
+    machine check_words(
+        code: @[u8],
+        offset: u64
+    ) -> bool8
+        requires embed(offset) + 40 <= embed(code.length)
+    {
+        let w0: u32 = load_u32_le(code, offset);
+        let w1: u32 = load_u32_le(code, offset + 4u64);
+        let w2: u32 = load_u32_le(code, offset + 8u64);
+        let w3: u32 = load_u32_le(code, offset + 12u64);
+        let w4: u32 = load_u32_le(code, offset + 16u64);
+        let w5: u32 = load_u32_le(code, offset + 20u64);
+        let w6: u32 = load_u32_le(code, offset + 24u64);
+        let w7: u32 = load_u32_le(code, offset + 28u64);
+        let w8: u32 = load_u32_le(code, offset + 32u64);
+        let w9: u32 = load_u32_le(code, offset + 36u64);
+
+        let cursor: u32 = w0 & 0x1Fu32;
+        let rn_cursor: u32 = cursor << 5u32;
+        let rm_cursor: u32 = cursor << 16u32;
+        let tmp: u32 = w1 & 0x1Fu32;
+        let rn_tmp: u32 = tmp << 5u32;
+        let imm12: u32 = (w8 >> 10u32) & 0xFFFu32;
+
+        (w0 & 0xFFFFFFE0u32) == 0xD2800000u32 && (w1 & 0xFFFFFC00u32) == (0x8B000000u32 | rm_cursor) && w2 == (0xAD400400u32 | rn_tmp) && w3 == (0xAD410C02u32 | rn_tmp)
+            && (w4 & 0xFFFFFC1Fu32) == (0x8B000000u32 | rm_cursor | tmp) && w5 == (0xAD000400u32 | rn_tmp) && w6 == (0xAD010C02u32 | rn_tmp) && w7 == (0x91010000u32 | rn_cursor | cursor)
+            && (w8 & 0xFFC003FFu32) == (0xF100001Fu32 | rn_cursor) && imm12 != 0u32 && w9 == 0x54FFFF03u32
+    }
+}
+
+// Match Omega's exact 44-instruction (176-byte) AArch64 NEON+scalar `CopyBytes`
+// sequence (64B NEON loop + 32B/16B/8B/1B tails) with full register-binding
+// verification across all 44 words.
+machine is_omega_neon_copy_bytes(
+    code: @[u8],
+    offset: u64
+) -> bool8
+    requires offset <= code.length
+    ensures !result || embed(offset) + 176 <= embed(code.length)
+    reaches none
+{
+    transition code.length - offset < 176u64 {
+        true -> false,
+        false -> check_words(code, offset)
+    }
+
+    machine check_words(
+        code: @[u8],
+        offset: u64
+    ) -> bool8
+        requires embed(offset) + 176 <= embed(code.length)
+    {
+        let w0: u32 = load_u32_le(code, offset);
+        let w1: u32 = load_u32_le(code, offset + 4u64);
+        let w2: u32 = load_u32_le(code, offset + 8u64);
+        let w3: u32 = load_u32_le(code, offset + 12u64);
+        let w4: u32 = load_u32_le(code, offset + 16u64);
+        let w5: u32 = load_u32_le(code, offset + 20u64);
+        let w6: u32 = load_u32_le(code, offset + 24u64);
+        let w7: u32 = load_u32_le(code, offset + 28u64);
+        let w8: u32 = load_u32_le(code, offset + 32u64);
+        let w9: u32 = load_u32_le(code, offset + 36u64);
+        let w10: u32 = load_u32_le(code, offset + 40u64);
+        let w11: u32 = load_u32_le(code, offset + 44u64);
+        let w12: u32 = load_u32_le(code, offset + 48u64);
+        let w13: u32 = load_u32_le(code, offset + 52u64);
+        let w14: u32 = load_u32_le(code, offset + 56u64);
+        let w15: u32 = load_u32_le(code, offset + 60u64);
+        let w16: u32 = load_u32_le(code, offset + 64u64);
+        let w17: u32 = load_u32_le(code, offset + 68u64);
+        let w18: u32 = load_u32_le(code, offset + 72u64);
+        let w19: u32 = load_u32_le(code, offset + 76u64);
+        let w20: u32 = load_u32_le(code, offset + 80u64);
+        let w21: u32 = load_u32_le(code, offset + 84u64);
+        let w22: u32 = load_u32_le(code, offset + 88u64);
+        let w23: u32 = load_u32_le(code, offset + 92u64);
+        let w24: u32 = load_u32_le(code, offset + 96u64);
+        let w25: u32 = load_u32_le(code, offset + 100u64);
+        let w26: u32 = load_u32_le(code, offset + 104u64);
+        let w27: u32 = load_u32_le(code, offset + 108u64);
+        let w28: u32 = load_u32_le(code, offset + 112u64);
+        let w29: u32 = load_u32_le(code, offset + 116u64);
+        let w30: u32 = load_u32_le(code, offset + 120u64);
+        let w31: u32 = load_u32_le(code, offset + 124u64);
+        let w32: u32 = load_u32_le(code, offset + 128u64);
+        let w33: u32 = load_u32_le(code, offset + 132u64);
+        let w34: u32 = load_u32_le(code, offset + 136u64);
+        let w35: u32 = load_u32_le(code, offset + 140u64);
+        let w36: u32 = load_u32_le(code, offset + 144u64);
+        let w37: u32 = load_u32_le(code, offset + 148u64);
+        let w38: u32 = load_u32_le(code, offset + 152u64);
+        let w39: u32 = load_u32_le(code, offset + 156u64);
+        let w40: u32 = load_u32_le(code, offset + 160u64);
+        let w41: u32 = load_u32_le(code, offset + 164u64);
+        let w42: u32 = load_u32_le(code, offset + 168u64);
+        let w43: u32 = load_u32_le(code, offset + 172u64);
+
+        let cursor: u32 = w0 & 0x1Fu32;
+        let rn_c: u32 = cursor << 5u32;
+        let rm_c: u32 = cursor << 16u32;
+        let tmp: u32 = w3 & 0x1Fu32;
+        let rn_tmp: u32 = tmp << 5u32;
+        let src_rn: u32 = w3 & 0x3E0u32;
+        let dst_rn: u32 = w6 & 0x3E0u32;
+
+        let p0: bool8 = (w0 & 0xFFFFFFE0u32) == 0xD2800800u32 && (w1 & 0xFFE0FFFFu32) == (0xEB00001Fu32 | rn_c) && w2 == 0x54000168u32 && (w3 & 0xFFFFFC00u32) == (0x8B000000u32 | rm_c)
+            && w4 == (0xAD7E0400u32 | rn_tmp) && w5 == (0xAD7F0C02u32 | rn_tmp) && (w6 & 0xFFFFFC1Fu32) == (0x8B000000u32 | rm_c | tmp) && w7 == (0xAD3E0400u32 | rn_tmp)
+            && w8 == (0xAD3F0C02u32 | rn_tmp) && w9 == (0xB1010000u32 | rn_c | cursor) && w10 == 0x54000062u32 && w11 == w1 && w12 == 0x54FFFEE9u32;
+        let p1: bool8 = w13 == (0xD1008000u32 | rn_c | cursor) && w14 == w1 && w15 == 0x540000C8u32 && w16 == w3 && w17 == (0xAD7F0400u32 | rn_tmp)
+            && w18 == w6 && w19 == (0xAD3F0400u32 | rn_tmp) && w20 == (0x91008000u32 | rn_c | cursor) && w21 == (0xD1004000u32 | rn_c | cursor)
+            && w22 == w1 && w23 == 0x540000C8u32 && w24 == w3 && w25 == (0x3CDF0000u32 | rn_tmp) && w26 == w6 && w27 == (0x3C9F0000u32 | rn_tmp)
+            && w28 == (0x91004000u32 | rn_c | cursor);
+        let p2: bool8 = w29 == (0xD1002000u32 | rn_c | cursor) && w30 == w1 && w31 == 0x540000A8u32 && w32 == w29 && w33 == (0xF8606800u32 | rm_c | src_rn | tmp)
+            && w34 == (0xF8206800u32 | rm_c | dst_rn | tmp) && w35 == w28 && w36 == w29 && w37 == w1 && w38 == 0x540000C0u32 && w39 == (w33 & 0x3FFFFFFFu32)
+            && w40 == (w34 & 0x3FFFFFFFu32) && w41 == (0x91000400u32 | rn_c | cursor) && w42 == w1 && w43 == 0x54FFFF81u32;
+        p0 && p1 && p2
+    }
+}
+
 machine inc_if(
     count: u64,
     cond: bool8
@@ -187,8 +323,10 @@ machine audit_word_step(
     reaches none
 {
     let matched_copy: bool8 = is_omega_copy_bytes(code, offset);
-    transition matched_copy {
-        true ->
+    let matched_neon_fixed: bool8 = is_omega_neon_fixed_copy(code, offset);
+    let matched_neon_copy: bool8 = is_omega_neon_copy_bytes(code, offset);
+    transition {
+        matched_copy ->
             audit_words(
                 code,
                 offset + 68u64,
@@ -203,7 +341,37 @@ machine audit_word_step(
                 dit_restores,
                 sb_barriers
             ),
-        false ->
+        matched_neon_fixed ->
+            audit_words(
+                code,
+                offset + 40u64,
+                divs,
+                cond_branches,
+                reg_mem,
+                indirect_branches,
+                memcpy_loops + 1u64,
+                dit_reads,
+                dit_enables,
+                dit_disables,
+                dit_restores,
+                sb_barriers
+            ),
+        matched_neon_copy ->
+            audit_words(
+                code,
+                offset + 176u64,
+                divs,
+                cond_branches,
+                reg_mem,
+                indirect_branches,
+                memcpy_loops + 1u64,
+                dit_reads,
+                dit_enables,
+                dit_disables,
+                dit_restores,
+                sb_barriers
+            ),
+        _ ->
             audit_single_word(
                 code,
                 offset,
@@ -344,10 +512,40 @@ public machine self_test(
     mutable bad_copy: [u8; 68] = copy_seq;
     bad_copy[64] = 0x80u8;
     let bad_copy_res: Arm64Audit = audit_bytes(@bad_copy[..]);
+    let neon_fixed_seq: [u8; 40] = [
+        0x04u8, 0x00u8, 0x80u8, 0xD2u8, 0x05u8, 0x00u8, 0x04u8, 0x8Bu8, 0xA0u8, 0x04u8, 0x40u8, 0xADu8, 0xA2u8, 0x0Cu8, 0x41u8, 0xADu8, 0x45u8, 0x00u8, 0x04u8,
+        0x8Bu8, 0xA0u8, 0x04u8, 0x00u8, 0xADu8, 0xA2u8, 0x0Cu8, 0x01u8, 0xADu8, 0x84u8, 0x00u8, 0x01u8, 0x91u8, 0x9Fu8, 0x00u8, 0x04u8, 0xF1u8, 0x03u8, 0xFFu8,
+        0xFFu8, 0x54u8
+    ];
+    let neon_fixed_res: Arm64Audit = audit_bytes(@neon_fixed_seq[..]);
+    mutable bad_neon_fixed: [u8; 40] = neon_fixed_seq;
+    bad_neon_fixed[36] = 0x02u8;
+    let bad_neon_fixed_res: Arm64Audit = audit_bytes(@bad_neon_fixed[..]);
+    let neon_copy_seq: [u8; 176] = [
+        0x01u8, 0x08u8, 0x80u8, 0xD2u8, 0x3Fu8, 0x00u8, 0x00u8, 0xEBu8, 0x68u8, 0x01u8, 0x00u8, 0x54u8, 0xA5u8, 0x02u8, 0x01u8, 0x8Bu8, 0xA0u8, 0x04u8, 0x7Eu8,
+        0xADu8, 0xA2u8, 0x0Cu8, 0x7Fu8, 0xADu8, 0x85u8, 0x00u8, 0x01u8, 0x8Bu8, 0xA0u8, 0x04u8, 0x3Eu8, 0xADu8, 0xA2u8, 0x0Cu8, 0x3Fu8, 0xADu8, 0x21u8, 0x00u8,
+        0x01u8, 0xB1u8, 0x62u8, 0x00u8, 0x00u8, 0x54u8, 0x3Fu8, 0x00u8, 0x00u8, 0xEBu8, 0xE9u8, 0xFEu8, 0xFFu8, 0x54u8, 0x21u8, 0x80u8, 0x00u8, 0xD1u8, 0x3Fu8,
+        0x00u8, 0x00u8, 0xEBu8, 0xC8u8, 0x00u8, 0x00u8, 0x54u8, 0xA5u8, 0x02u8, 0x01u8, 0x8Bu8, 0xA0u8, 0x04u8, 0x7Fu8, 0xADu8, 0x85u8, 0x00u8, 0x01u8, 0x8Bu8,
+        0xA0u8, 0x04u8, 0x3Fu8, 0xADu8, 0x21u8, 0x80u8, 0x00u8, 0x91u8, 0x21u8, 0x40u8, 0x00u8, 0xD1u8, 0x3Fu8, 0x00u8, 0x00u8, 0xEBu8, 0xC8u8, 0x00u8, 0x00u8,
+        0x54u8, 0xA5u8, 0x02u8, 0x01u8, 0x8Bu8, 0xA0u8, 0x00u8, 0xDFu8, 0x3Cu8, 0x85u8, 0x00u8, 0x01u8, 0x8Bu8, 0xA0u8, 0x00u8, 0x9Fu8, 0x3Cu8, 0x21u8, 0x40u8,
+        0x00u8, 0x91u8, 0x21u8, 0x20u8, 0x00u8, 0xD1u8, 0x3Fu8, 0x00u8, 0x00u8, 0xEBu8, 0xA8u8, 0x00u8, 0x00u8, 0x54u8, 0x21u8, 0x20u8, 0x00u8, 0xD1u8, 0xA5u8,
+        0x6Au8, 0x61u8, 0xF8u8, 0x85u8, 0x68u8, 0x21u8, 0xF8u8, 0x21u8, 0x40u8, 0x00u8, 0x91u8, 0x21u8, 0x20u8, 0x00u8, 0xD1u8, 0x3Fu8, 0x00u8, 0x00u8, 0xEBu8,
+        0xC0u8, 0x00u8, 0x00u8, 0x54u8, 0xA5u8, 0x6Au8, 0x61u8, 0x38u8, 0x85u8, 0x68u8, 0x21u8, 0x38u8, 0x21u8, 0x04u8, 0x00u8, 0x91u8, 0x3Fu8, 0x00u8, 0x00u8,
+        0xEBu8, 0x81u8, 0xFFu8, 0xFFu8, 0x54u8
+    ];
+    let neon_copy_res: Arm64Audit = audit_bytes(@neon_copy_seq[..]);
+    mutable bad_neon_copy: [u8; 176] = neon_copy_seq;
+    bad_neon_copy[172] = 0x80u8;
+    let bad_neon_copy_res: Arm64Audit = audit_bytes(@bad_neon_copy[..]);
     let bad_len: [u8; 3] = [0x00u8, 0x00u8, 0x00u8];
     let bad_res: Arm64Audit = audit_bytes(@bad_len[..]);
-    res.ok && res.divs == 2u64 && res.cond_branches == 3u64 && res.reg_mem == 1u64 && res.indirect_branches == 2u64 && res.memcpy_loops == 0u64
-        && res.dit_reads == 1u64 && res.dit_enables == 1u64 && res.dit_disables == 1u64 && res.dit_restores == 1u64 && res.sb_barriers == 1u64
-        && copy_res.ok && copy_res.cond_branches == 0u64 && copy_res.reg_mem == 0u64 && copy_res.memcpy_loops == 1u64 && bad_copy_res.ok && bad_copy_res.cond_branches == 4u64
-        && bad_copy_res.reg_mem == 4u64 && bad_copy_res.memcpy_loops == 0u64 && !bad_res.ok
+    let ok_core: bool8 = res.ok && res.divs == 2u64 && res.cond_branches == 3u64 && res.reg_mem == 1u64 && res.indirect_branches == 2u64 && res.memcpy_loops == 0u64
+        && res.dit_reads == 1u64 && res.dit_enables == 1u64 && res.dit_disables == 1u64 && res.dit_restores == 1u64 && res.sb_barriers == 1u64;
+    let ok_copy: bool8 = copy_res.ok && copy_res.cond_branches == 0u64 && copy_res.reg_mem == 0u64 && copy_res.memcpy_loops == 1u64 && bad_copy_res.ok
+        && bad_copy_res.cond_branches == 4u64 && bad_copy_res.reg_mem == 4u64 && bad_copy_res.memcpy_loops == 0u64;
+    let ok_neon: bool8 = neon_fixed_res.ok && neon_fixed_res.cond_branches == 0u64 && neon_fixed_res.reg_mem == 0u64 && neon_fixed_res.memcpy_loops == 1u64
+        && bad_neon_fixed_res.ok && bad_neon_fixed_res.cond_branches == 1u64 && bad_neon_fixed_res.memcpy_loops == 0u64 && neon_copy_res.ok && neon_copy_res.cond_branches == 0u64
+        && neon_copy_res.reg_mem == 0u64 && neon_copy_res.memcpy_loops == 1u64 && bad_neon_copy_res.ok && bad_neon_copy_res.cond_branches == 8u64
+        && bad_neon_copy_res.reg_mem == 4u64 && bad_neon_copy_res.memcpy_loops == 0u64;
+    ok_core && ok_copy && ok_neon && !bad_res.ok
 }

@@ -240,6 +240,52 @@ boundary trait OpenSSL {
         requires bio != 0 && out == 0
         reaches |trust|::ForeignCodeExecution;
 
+    machine sha384(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine pkey_derive48(
+        ctx: u64,
+        key_out: @mutable [u8; 48],
+        key_len: @mutable u64
+    ) -> i32
+        requires ctx != 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine digest_sign_der104(
+        ctx: u64,
+        sig_out: @mutable [u8; 104],
+        sig_len: @mutable u64,
+        msg: @[u8; 512],
+        msg_len: u64
+    ) -> i32
+        requires ctx != 0 && msg_len <= 512
+        reaches |trust|::ForeignCodeExecution;
+
+    machine digest_verify_der104(
+        ctx: u64,
+        sig: @[u8; 104],
+        sig_len: u64,
+        msg: @[u8; 512],
+        msg_len: u64
+    ) -> i32
+        requires ctx != 0 && sig_len <= 104 && msg_len <= 512
+        reaches |trust|::ForeignCodeExecution;
+
+    machine bio_new_mem_priv185(
+        buf: @[u8; 185],
+        len: i32
+    ) -> u64
+        requires len == 185
+        reaches |trust|::ForeignCodeExecution;
+
+    machine bio_new_mem_pub120(
+        buf: @[u8; 120],
+        len: i32
+    ) -> u64
+        requires len == 120
+        reaches |trust|::ForeignCodeExecution;
+
     machine d2i_pubkey_bio(
         bio: u64,
         out: u64
@@ -624,4 +670,137 @@ machine check_p256_ecdsa(
     check(verify_ok && sign_ok);
     check(ossl_len >= 8 && ossl_len <= 72);
     P256OpenSslSig { length: ossl_len, bytes: ossl_sig }
+}
+
+const P384_PKCS8_PREFIX: [u8; 35] = [
+    0x30, 0x81, 0xb6, 0x02, 0x01, 0x00, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22, 0x04, 0x81,
+    0x9e, 0x30, 0x81, 0x9b, 0x02, 0x01, 0x01, 0x04, 0x30
+];
+
+const P384_PKCS8_MID: [u8; 5] = [0xa1, 0x64, 0x03, 0x62, 0x00];
+
+const P384_SPKI_PREFIX: [u8; 23] = [
+    0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00
+];
+
+data P384OpenSslSig [copy] {
+    length: u64;
+    bytes: [u8; 104];
+}
+
+machine load_p384_priv(
+    priv: @[u8; 48],
+    pub_sec1: @[u8; 97]
+) -> u64
+    ensures result != 0
+    crashes? Trap
+{
+    mutable der: [u8; 185];
+    check(|slice|::copy_bytes_range(@P384_PKCS8_PREFIX[..], @mutable der[..], 0, 0, 35));
+    check(|slice|::copy_bytes_range(@priv[..], @mutable der[..], 0, 35, 48));
+    check(|slice|::copy_bytes_range(@P384_PKCS8_MID[..], @mutable der[..], 0, 83, 5));
+    check(|slice|::copy_bytes_range(@pub_sec1[..], @mutable der[..], 0, 88, 97));
+    let bio: u64 = OpenSSL::bio_new_mem_priv185(@der, 185);
+    check(bio != 0);
+    let pk: u64 = OpenSSL::d2i_private_key_bio(bio, 0);
+    _ = OpenSSL::bio_free(bio);
+    check(pk != 0);
+    pk
+}
+
+machine load_p384_pub(
+    pub_sec1: @[u8; 97]
+) -> u64
+    ensures result != 0
+    crashes? Trap
+{
+    mutable der: [u8; 120];
+    check(|slice|::copy_bytes_range(@P384_SPKI_PREFIX[..], @mutable der[..], 0, 0, 23));
+    check(|slice|::copy_bytes_range(@pub_sec1[..], @mutable der[..], 0, 23, 97));
+    let bio: u64 = OpenSSL::bio_new_mem_pub120(@der, 120);
+    check(bio != 0);
+    let pk: u64 = OpenSSL::d2i_pubkey_bio(bio, 0);
+    _ = OpenSSL::bio_free(bio);
+    check(pk != 0);
+    pk
+}
+
+// Compare native P-384 ECDH shared secret byte-for-byte against OpenSSL 3 EVP_PKEY_derive.
+machine check_p384_ecdh(
+    priv: @[u8; 48],
+    pub_a: @[u8; 97],
+    peer_pub: @[u8; 97],
+    actual_shared: @[u8; 48]
+)
+    crashes? Trap
+{
+    let pk: u64 = load_p384_priv(priv, pub_a);
+    let peer: u64 = load_p384_pub(peer_pub);
+    mutable exp_shared: [u8; 48];
+    mutable sh_len: u64 = 48;
+    let ctx: u64 = OpenSSL::pkey_ctx_new(pk, 0);
+    let dh_ok: bool8 = ctx != 0 && OpenSSL::pkey_derive_init(ctx) == 1 && OpenSSL::pkey_derive_set_peer(ctx, peer) == 1 && OpenSSL::pkey_derive48(
+        ctx,
+        @mutable exp_shared,
+        @mutable sh_len
+    ) == 1 && sh_len == 48;
+    match ctx != 0 {
+        true -> OpenSSL::pkey_ctx_free(ctx),
+        false -> {}
+    };
+    OpenSSL::pkey_free(peer);
+    OpenSSL::pkey_free(pk);
+    check(dh_ok && |slice|::bytes_equal(@exp_shared[..], @actual_shared[..]));
+}
+
+// Bidirectional OpenSSL 3 ECDSA P-384 (SHA-384) oracle.
+machine check_p384_ecdsa(
+    priv: @[u8; 48],
+    pub_a: @[u8; 97],
+    message: @[u8],
+    native_der_sig: @[u8; 104],
+    native_der_len: u64
+) -> P384OpenSslSig
+    requires message.length <= 512 && native_der_len <= 104
+    ensures result.length >= 8 && result.length <= 104
+    crashes? Trap
+{
+    let pk: u64 = load_p384_priv(priv, pub_a);
+    let pub_pk: u64 = load_p384_pub(pub_a);
+    let sha: u64 = OpenSSL::sha384();
+    mutable msg_buf: [u8; 512];
+    check(|slice|::copy_bytes_range(message, @mutable msg_buf[..], 0, 0, message.length));
+
+    let vctx: u64 = OpenSSL::create();
+    let verify_ok: bool8 = vctx != 0 && sha != 0 && OpenSSL::digest_verify_init(vctx, 0, sha, 0, pub_pk) == 1 && OpenSSL::digest_verify_der104(
+        vctx,
+        native_der_sig,
+        native_der_len,
+        @msg_buf,
+        message.length
+    ) == 1;
+    match vctx != 0 {
+        true -> OpenSSL::release(vctx),
+        false -> {}
+    };
+
+    let sctx: u64 = OpenSSL::create();
+    mutable ossl_sig: [u8; 104];
+    mutable ossl_len: u64 = 104;
+    let sign_ok: bool8 = sctx != 0 && sha != 0 && OpenSSL::digest_sign_init(sctx, 0, sha, 0, pk) == 1 && OpenSSL::digest_sign_der104(
+        sctx,
+        @mutable ossl_sig,
+        @mutable ossl_len,
+        @msg_buf,
+        message.length
+    ) == 1;
+    match sctx != 0 {
+        true -> OpenSSL::release(sctx),
+        false -> {}
+    };
+    OpenSSL::pkey_free(pub_pk);
+    OpenSSL::pkey_free(pk);
+    check(verify_ok && sign_ok);
+    check(ossl_len >= 8 && ossl_len <= 104);
+    P384OpenSslSig { length: ossl_len, bytes: ossl_sig }
 }

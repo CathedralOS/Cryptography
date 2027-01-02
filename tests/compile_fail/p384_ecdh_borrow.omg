@@ -1,0 +1,18 @@
+use {crypto_native}/p384/ecdh.omg;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 48];
+    storage[47] = 1u8;
+    let out: |ecdh|::StartOutcome<'_> = |ecdh|::start(@mutable storage);
+    mutable observed: u8 = 0u8;
+    match move out {
+        |ecdh|::StartOutcome::Ready { key } -> {
+            observed = storage[0];
+            |ecdh|::close(move key);
+        },
+        |ecdh|::StartOutcome::InvalidKey -> {}
+    };
+    let final_byte: u8 = observed;
+}

@@ -12,6 +12,10 @@ use {crypto_native}/p256/ecdh.omg as p256_ecdh;
 use {crypto_native}/p256/ecdsa.omg as p256_ecdsa;
 use {crypto_native}/p256/point.omg as p256_point;
 use {crypto_native}/p256/scalar.omg as p256_scalar;
+use {crypto_native}/p384/ecdh.omg as p384_ecdh;
+use {crypto_native}/p384/ecdsa.omg as p384_ecdsa;
+use {crypto_native}/p384/point.omg as p384_point;
+use {crypto_native}/p384/scalar.omg as p384_scalar;
 use {crypto_native}/pq/ml_dsa65.omg;
 use {crypto_native}/pq/ml_kem768.omg;
 use {crypto_native}/pq/x25519_mlkem768.omg as hybrid_kem;
@@ -481,6 +485,123 @@ public machine generate_p256_ecdsa_keypair(
     {
         let enc: |p256_point|::UncompressedEncode = |p256_ecdh|::public_key_from_secret(@$secret_storage);
         $public_out = |p256_ecdsa|::PublicKey { bytes: enc.bytes };
+        enc.valid
+    }
+}
+
+// Rejection-sample a uniform NIST P-384 private scalar d in [1, n - 1] from OS
+// entropy (at most 64 draws; per-draw rejection rate is ~2^-192). Fails closed
+// with full observable zeroization on entropy error or exhaustion.
+machine sample_p384_scalar(
+    secret_storage: @mutable [u8; 48],
+    remaining: u64
+) -> bool8
+    blocks?
+    terminates by remaining
+    reaches |random|::Random
+{
+    transition remaining == 0u64 {
+        true -> fail_scalar(secret_storage),
+        false -> blocks? try_once(secret_storage, remaining)
+    }
+
+    machine fail_scalar(
+        secret_storage: @mutable [u8; 48]
+    ) -> bool8
+        reaches none
+    {
+        |wipe|::wipe(@mutable secret_storage[..]);
+        |csprng|::clear_array::<48>(secret_storage, 0, 0);
+        false
+    }
+
+    machine try_once(
+        secret_storage: @mutable [u8; 48],
+        remaining: u64
+    ) -> bool8
+        requires remaining > 0u64
+        blocks?
+        terminates by remaining
+        reaches |random|::Random
+    {
+        let ok: bool8 = blocks? |csprng|::fill_secret::<48>(secret_storage);
+        transition ok {
+            false -> false,
+            true -> blocks? check_range(secret_storage, remaining)
+        }
+    }
+
+    machine check_range(
+        secret_storage: @mutable [u8; 48],
+        remaining: u64
+    ) -> bool8
+        requires remaining > 0u64
+        blocks?
+        terminates by remaining
+        reaches |random|::Random
+    {
+        let valid: bool8 = |p384_scalar|::is_valid_nonzero_bytes(@$secret_storage);
+        transition valid {
+            true -> true,
+            false -> blocks? sample_p384_scalar(secret_storage, remaining - 1u64)
+        }
+    }
+}
+
+// Draw a uniform OS-random NIST P-384 ECDH secret scalar in [1, n - 1] and
+// compute its uncompressed SEC 1 public key. Pass `secret_storage` to
+// `|p384_ecdh|::start` to bind a linear `SecretKey`.
+public machine generate_p384_ecdh_keypair(
+    secret_storage: @mutable [u8; 48],
+    public_out: @mutable |p384_ecdh|::PublicKey
+) -> bool8
+    blocks?
+    reaches |random|::Random
+{
+    $public_out = |p384_ecdh|::PublicKey { .. };
+    let ok: bool8 = blocks? sample_p384_scalar(secret_storage, 64u64);
+    transition ok {
+        true -> derive_pub(secret_storage, public_out),
+        false -> false
+    }
+
+    machine derive_pub(
+        secret_storage: @mutable [u8; 48],
+        public_out: @mutable |p384_ecdh|::PublicKey
+    ) -> bool8
+        reaches none
+    {
+        let enc: |p384_point|::UncompressedEncode = |p384_ecdh|::public_key_from_secret(@$secret_storage);
+        $public_out = |p384_ecdh|::PublicKey { bytes: enc.bytes };
+        enc.valid
+    }
+}
+
+// Draw a uniform OS-random NIST P-384 ECDSA signing scalar in [1, n - 1] and
+// compute its uncompressed SEC 1 public key. Pass `secret_storage` to
+// `|p384_ecdsa|::start` to bind a linear `SigningKey`.
+public machine generate_p384_ecdsa_keypair(
+    secret_storage: @mutable [u8; 48],
+    public_out: @mutable |p384_ecdsa|::PublicKey
+) -> bool8
+    blocks?
+    reaches |random|::Random
+{
+    $public_out = |p384_ecdsa|::PublicKey { .. };
+    let ok: bool8 = blocks? sample_p384_scalar(secret_storage, 64u64);
+    transition ok {
+        true -> derive_pub(secret_storage, public_out),
+        false -> false
+    }
+
+    machine derive_pub(
+        secret_storage: @mutable [u8; 48],
+        public_out: @mutable |p384_ecdsa|::PublicKey
+    ) -> bool8
+        reaches none
+    {
+        let enc: |p384_point|::UncompressedEncode = |p384_ecdh|::public_key_from_secret(@$secret_storage);
+        $public_out = |p384_ecdsa|::PublicKey { bytes: enc.bytes };
         enc.valid
     }
 }
