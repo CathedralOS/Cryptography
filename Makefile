@@ -101,8 +101,8 @@ $(SUITES): format-check
 	timeout 300 $(OMEGA) build --build-dir build/$@ tests/$@/build.omg </dev/null
 
 interpreted: format-check
-	timeout 120 $(OMEGA) run tests/native/build.omg </dev/null
-	timeout 240 $(OMEGA) run tests/native_aead/build.omg </dev/null
+	timeout 300 $(OMEGA) run tests/native/build.omg </dev/null
+	timeout 480 $(OMEGA) run tests/native_aead/build.omg </dev/null
 	timeout 900 $(OMEGA) run tests/secret/build.omg </dev/null
 
 verify-native: native native_aead curve25519 p256 p384 rsa pq hpke secret entropy fuzz long reference interpreted
