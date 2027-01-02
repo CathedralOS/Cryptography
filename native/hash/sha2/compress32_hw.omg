@@ -1,0 +1,349 @@
+// FIPS 180-4 hardware-accelerated SHA-256 compression using Omega checked
+// assembly:
+//   - x86-64 SHA-NI (`sha256rnds2`, `sha256msg1`, `sha256msg2` under `Feature::ShaNi`)
+//   - AArch64 ARMv8 SHA-2 (`sha256h`, `sha256h2`, `sha256su0`, `sha256su1` under `Feature::Sha2`)
+// Pure (`reaches none`), zero FFI, zero dynamic linkage.
+
+use {omega}/language/core/hardware/aarch64.omg as arm;
+use {omega}/language/core/hardware/x86_64.omg as x86;
+
+// ---------------------------------------------------------------------------
+// Checked hardware SHA-256 instructions
+// ---------------------------------------------------------------------------
+
+asm machine shani_rnds2(
+    dst: @mutable [u32; 4],
+    src: @[u32; 4],
+    wk: @[u32; 4]
+)
+    requires |x86|::cpu_supports(|x86|::Feature::ShaNi)
+    reaches none
+{
+    sha256rnds2 $dst, src, wk;
+    ret;
+}
+
+asm machine shani_msg1(
+    dst: @mutable [u32; 4],
+    next: @[u32; 4]
+)
+    requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::ShaNi))
+        && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Sha2))
+    reaches none
+{
+    sha256msg1 $dst, next;
+    ret;
+}
+
+asm machine shani_msg2(
+    dst: @mutable [u32; 4],
+    tail: @[u32; 4]
+)
+    requires |x86|::cpu_supports(|x86|::Feature::ShaNi)
+    reaches none
+{
+    sha256msg2 $dst, tail;
+    ret;
+}
+
+asm machine arm_sha256h(
+    abcd: @mutable [u32; 4],
+    efgh: @[u32; 4],
+    wk: @[u32; 4]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha2)
+    reaches none
+{
+    sha256h $abcd, efgh, wk;
+    ret;
+}
+
+asm machine arm_sha256h2(
+    efgh: @mutable [u32; 4],
+    abcd: @[u32; 4],
+    wk: @[u32; 4]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha2)
+    reaches none
+{
+    sha256h2 $efgh, abcd, wk;
+    ret;
+}
+
+asm machine arm_sha256su0(
+    dst: @mutable [u32; 4],
+    next: @[u32; 4]
+)
+    requires (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::ShaNi))
+        && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Sha2))
+    reaches none
+{
+    sha256su0 $dst, next;
+    ret;
+}
+
+asm machine arm_sha256su1(
+    dst: @mutable [u32; 4],
+    mid: @[u32; 4],
+    tail: @[u32; 4]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha2)
+    reaches none
+{
+    sha256su1 $dst, mid, tail;
+    ret;
+}
+
+// ---------------------------------------------------------------------------
+// Shared big-endian 4-word block loading and round-constant addition
+// ---------------------------------------------------------------------------
+
+machine load_be32(
+    block: @[u8],
+    offset: u64
+) -> u32
+    requires offset <= block.length && block.length - offset >= 4u64
+    reaches none
+{
+    ((block[offset] as u32) <<% 24u32) | ((block[offset + 1u64] as u32) <<% 16u32) | ((block[offset + 2u64] as u32) <<% 8u32) | (block[offset + 3u64] as u32)
+}
+
+machine load_quad(
+    block: @[u8],
+    base: u64
+) -> [u32; 4]
+    requires block.length == 64u64 && base <= 48u64
+    reaches none
+{
+    [
+        load_be32(block, base),
+        load_be32(block, base + 4u64),
+        load_be32(block, base + 8u64),
+        load_be32(block, base + 12u64)
+    ]
+}
+
+machine add_k4(
+    w: @[u32; 4],
+    k0: u32,
+    k1: u32,
+    k2: u32,
+    k3: u32
+) -> [u32; 4]
+    reaches none
+{
+    [w[0] +% k0, w[1] +% k1, w[2] +% k2, w[3] +% k3]
+}
+
+data Sha256Pair [copy] {
+    first: [u32; 4];
+    second: [u32; 4];
+}
+
+// ---------------------------------------------------------------------------
+// x86-64 SHA-NI 64-round compression
+// ---------------------------------------------------------------------------
+
+machine shani_4rounds(
+    pair: Sha256Pair,
+    w: @[u32; 4],
+    k0: u32,
+    k1: u32,
+    k2: u32,
+    k3: u32
+) -> Sha256Pair
+    requires |x86|::cpu_supports(|x86|::Feature::ShaNi)
+    reaches none
+{
+    mutable abef: [u32; 4] = pair.first;
+    mutable cdgh: [u32; 4] = pair.second;
+    let wk_lo: [u32; 4] = add_k4(w, k0, k1, k2, k3);
+    shani_rnds2(@mutable cdgh, @abef, @wk_lo);
+    let wk_hi: [u32; 4] = [wk_lo[2], wk_lo[3], 0u32, 0u32];
+    shani_rnds2(@mutable abef, @cdgh, @wk_hi);
+    Sha256Pair { first: abef, second: cdgh }
+}
+
+machine shani_schedule(
+    w0: [u32; 4],
+    w1: @[u32; 4],
+    w2: @[u32; 4],
+    w3: @[u32; 4]
+) -> [u32; 4]
+    requires |x86|::cpu_supports(|x86|::Feature::ShaNi) && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Sha2))
+    reaches none
+{
+    mutable cur: [u32; 4] = w0;
+    shani_msg1(@mutable cur, w1);
+    cur[0] = cur[0] +% w2[1];
+    cur[1] = cur[1] +% w2[2];
+    cur[2] = cur[2] +% w2[3];
+    cur[3] = cur[3] +% w3[0];
+    shani_msg2(@mutable cur, w3);
+    cur
+}
+
+public machine compress_x86_hw(
+    state: @mutable [u32; 8],
+    block: @[u8]
+)
+    requires |x86|::cpu_supports(|x86|::Feature::ShaNi) && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Sha2))
+    requires block.length == 64u64
+    reaches none
+{
+    mutable pair: Sha256Pair = Sha256Pair {
+        first: [state[5], state[4], state[1], state[0]],
+        second: [state[7], state[6], state[3], state[2]]
+    };
+    mutable m0: [u32; 4] = load_quad(block, 0u64);
+    mutable m1: [u32; 4] = load_quad(block, 16u64);
+    mutable m2: [u32; 4] = load_quad(block, 32u64);
+    mutable m3: [u32; 4] = load_quad(block, 48u64);
+
+    // Rounds 0..15
+    pair = shani_4rounds(pair, @m0, 0x428a2f98u32, 0x71374491u32, 0xb5c0fbcfu32, 0xe9b5dba5u32);
+    pair = shani_4rounds(pair, @m1, 0x3956c25bu32, 0x59f111f1u32, 0x923f82a4u32, 0xab1c5ed5u32);
+    pair = shani_4rounds(pair, @m2, 0xd807aa98u32, 0x12835b01u32, 0x243185beu32, 0x550c7dc3u32);
+    pair = shani_4rounds(pair, @m3, 0x72be5d74u32, 0x80deb1feu32, 0x9bdc06a7u32, 0xc19bf174u32);
+
+    // Rounds 16..31
+    m0 = shani_schedule(m0, @m1, @m2, @m3);
+    pair = shani_4rounds(pair, @m0, 0xe49b69c1u32, 0xefbe4786u32, 0x0fc19dc6u32, 0x240ca1ccu32);
+    m1 = shani_schedule(m1, @m2, @m3, @m0);
+    pair = shani_4rounds(pair, @m1, 0x2de92c6fu32, 0x4a7484aau32, 0x5cb0a9dcu32, 0x76f988dau32);
+    m2 = shani_schedule(m2, @m3, @m0, @m1);
+    pair = shani_4rounds(pair, @m2, 0x983e5152u32, 0xa831c66du32, 0xb00327c8u32, 0xbf597fc7u32);
+    m3 = shani_schedule(m3, @m0, @m1, @m2);
+    pair = shani_4rounds(pair, @m3, 0xc6e00bf3u32, 0xd5a79147u32, 0x06ca6351u32, 0x14292967u32);
+
+    // Rounds 32..47
+    m0 = shani_schedule(m0, @m1, @m2, @m3);
+    pair = shani_4rounds(pair, @m0, 0x27b70a85u32, 0x2e1b2138u32, 0x4d2c6dfcu32, 0x53380d13u32);
+    m1 = shani_schedule(m1, @m2, @m3, @m0);
+    pair = shani_4rounds(pair, @m1, 0x650a7354u32, 0x766a0abbu32, 0x81c2c92eu32, 0x92722c85u32);
+    m2 = shani_schedule(m2, @m3, @m0, @m1);
+    pair = shani_4rounds(pair, @m2, 0xa2bfe8a1u32, 0xa81a664bu32, 0xc24b8b70u32, 0xc76c51a3u32);
+    m3 = shani_schedule(m3, @m0, @m1, @m2);
+    pair = shani_4rounds(pair, @m3, 0xd192e819u32, 0xd6990624u32, 0xf40e3585u32, 0x106aa070u32);
+
+    // Rounds 48..63
+    m0 = shani_schedule(m0, @m1, @m2, @m3);
+    pair = shani_4rounds(pair, @m0, 0x19a4c116u32, 0x1e376c08u32, 0x2748774cu32, 0x34b0bcb5u32);
+    m1 = shani_schedule(m1, @m2, @m3, @m0);
+    pair = shani_4rounds(pair, @m1, 0x391c0cb3u32, 0x4ed8aa4au32, 0x5b9cca4fu32, 0x682e6ff3u32);
+    m2 = shani_schedule(m2, @m3, @m0, @m1);
+    pair = shani_4rounds(pair, @m2, 0x748f82eeu32, 0x78a5636fu32, 0x84c87814u32, 0x8cc70208u32);
+    m3 = shani_schedule(m3, @m0, @m1, @m2);
+    pair = shani_4rounds(pair, @m3, 0x90befffau32, 0xa4506cebu32, 0xbef9a3f7u32, 0xc67178f2u32);
+
+    state[0] = state[0] +% pair.first[3];
+    state[1] = state[1] +% pair.first[2];
+    state[2] = state[2] +% pair.second[3];
+    state[3] = state[3] +% pair.second[2];
+    state[4] = state[4] +% pair.first[1];
+    state[5] = state[5] +% pair.first[0];
+    state[6] = state[6] +% pair.second[1];
+    state[7] = state[7] +% pair.second[0];
+}
+
+// ---------------------------------------------------------------------------
+// AArch64 ARMv8 SHA-2 64-round compression (`Feature::Sha2`)
+// ---------------------------------------------------------------------------
+
+machine arm_4rounds(
+    pair: Sha256Pair,
+    w: @[u32; 4],
+    k0: u32,
+    k1: u32,
+    k2: u32,
+    k3: u32
+) -> Sha256Pair
+    requires |arm|::cpu_supports(|arm|::Feature::Sha2)
+    reaches none
+{
+    mutable abcd: [u32; 4] = pair.first;
+    mutable efgh: [u32; 4] = pair.second;
+    let wk: [u32; 4] = add_k4(w, k0, k1, k2, k3);
+    let saved_abcd: [u32; 4] = pair.first;
+    arm_sha256h(@mutable abcd, @efgh, @wk);
+    arm_sha256h2(@mutable efgh, @saved_abcd, @wk);
+    Sha256Pair { first: abcd, second: efgh }
+}
+
+machine arm_schedule(
+    w0: [u32; 4],
+    w1: @[u32; 4],
+    w2: @[u32; 4],
+    w3: @[u32; 4]
+) -> [u32; 4]
+    requires |arm|::cpu_supports(|arm|::Feature::Sha2) && (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::ShaNi))
+    reaches none
+{
+    mutable cur: [u32; 4] = w0;
+    arm_sha256su0(@mutable cur, w1);
+    arm_sha256su1(@mutable cur, w2, w3);
+    cur
+}
+
+public machine compress_arm64_hw(
+    state: @mutable [u32; 8],
+    block: @[u8]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha2) && (!|x86|::cpu_supports(|x86|::Feature::Sse2) || |x86|::cpu_supports(|x86|::Feature::ShaNi))
+    requires block.length == 64u64
+    reaches none
+{
+    mutable pair: Sha256Pair = Sha256Pair {
+        first: [state[0], state[1], state[2], state[3]],
+        second: [state[4], state[5], state[6], state[7]]
+    };
+    mutable m0: [u32; 4] = load_quad(block, 0u64);
+    mutable m1: [u32; 4] = load_quad(block, 16u64);
+    mutable m2: [u32; 4] = load_quad(block, 32u64);
+    mutable m3: [u32; 4] = load_quad(block, 48u64);
+
+    // Rounds 0..15
+    pair = arm_4rounds(pair, @m0, 0x428a2f98u32, 0x71374491u32, 0xb5c0fbcfu32, 0xe9b5dba5u32);
+    pair = arm_4rounds(pair, @m1, 0x3956c25bu32, 0x59f111f1u32, 0x923f82a4u32, 0xab1c5ed5u32);
+    pair = arm_4rounds(pair, @m2, 0xd807aa98u32, 0x12835b01u32, 0x243185beu32, 0x550c7dc3u32);
+    pair = arm_4rounds(pair, @m3, 0x72be5d74u32, 0x80deb1feu32, 0x9bdc06a7u32, 0xc19bf174u32);
+
+    // Rounds 16..31
+    m0 = arm_schedule(m0, @m1, @m2, @m3);
+    pair = arm_4rounds(pair, @m0, 0xe49b69c1u32, 0xefbe4786u32, 0x0fc19dc6u32, 0x240ca1ccu32);
+    m1 = arm_schedule(m1, @m2, @m3, @m0);
+    pair = arm_4rounds(pair, @m1, 0x2de92c6fu32, 0x4a7484aau32, 0x5cb0a9dcu32, 0x76f988dau32);
+    m2 = arm_schedule(m2, @m3, @m0, @m1);
+    pair = arm_4rounds(pair, @m2, 0x983e5152u32, 0xa831c66du32, 0xb00327c8u32, 0xbf597fc7u32);
+    m3 = arm_schedule(m3, @m0, @m1, @m2);
+    pair = arm_4rounds(pair, @m3, 0xc6e00bf3u32, 0xd5a79147u32, 0x06ca6351u32, 0x14292967u32);
+
+    // Rounds 32..47
+    m0 = arm_schedule(m0, @m1, @m2, @m3);
+    pair = arm_4rounds(pair, @m0, 0x27b70a85u32, 0x2e1b2138u32, 0x4d2c6dfcu32, 0x53380d13u32);
+    m1 = arm_schedule(m1, @m2, @m3, @m0);
+    pair = arm_4rounds(pair, @m1, 0x650a7354u32, 0x766a0abbu32, 0x81c2c92eu32, 0x92722c85u32);
+    m2 = arm_schedule(m2, @m3, @m0, @m1);
+    pair = arm_4rounds(pair, @m2, 0xa2bfe8a1u32, 0xa81a664bu32, 0xc24b8b70u32, 0xc76c51a3u32);
+    m3 = arm_schedule(m3, @m0, @m1, @m2);
+    pair = arm_4rounds(pair, @m3, 0xd192e819u32, 0xd6990624u32, 0xf40e3585u32, 0x106aa070u32);
+
+    // Rounds 48..63
+    m0 = arm_schedule(m0, @m1, @m2, @m3);
+    pair = arm_4rounds(pair, @m0, 0x19a4c116u32, 0x1e376c08u32, 0x2748774cu32, 0x34b0bcb5u32);
+    m1 = arm_schedule(m1, @m2, @m3, @m0);
+    pair = arm_4rounds(pair, @m1, 0x391c0cb3u32, 0x4ed8aa4au32, 0x5b9cca4fu32, 0x682e6ff3u32);
+    m2 = arm_schedule(m2, @m3, @m0, @m1);
+    pair = arm_4rounds(pair, @m2, 0x748f82eeu32, 0x78a5636fu32, 0x84c87814u32, 0x8cc70208u32);
+    m3 = arm_schedule(m3, @m0, @m1, @m2);
+    pair = arm_4rounds(pair, @m3, 0x90befffau32, 0xa4506cebu32, 0xbef9a3f7u32, 0xc67178f2u32);
+
+    state[0] = state[0] +% pair.first[0];
+    state[1] = state[1] +% pair.first[1];
+    state[2] = state[2] +% pair.first[2];
+    state[3] = state[3] +% pair.first[3];
+    state[4] = state[4] +% pair.second[0];
+    state[5] = state[5] +% pair.second[1];
+    state[6] = state[6] +% pair.second[2];
+    state[7] = state[7] +% pair.second[3];
+}

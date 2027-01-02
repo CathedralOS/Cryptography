@@ -138,10 +138,10 @@ It gives no guarantee about the calculation of a tag or execution time.
 * [Differential tests](../tests/differential/) use nonuniform bytes,
   unaligned starts and every message length from 0 through 256. Key length
   is 256 minus message length. The tag oracle calls OpenSSL HMAC directly
-  for both SHA-256 and SHA-512.
-  The HKDF oracle uses the SHA-256 tag as PRK and assembles two complete HMAC
-  messages in contiguous storage. This checks the native multi-slice path
-  with a different implementation and layout. SHA-256 also covers lengths
+  for SHA-256, SHA-384, and SHA-512, and verifies HKDF-SHA-256, HKDF-SHA-384,
+  and HKDF-SHA-512 expansion against contiguous OpenSSL HMAC tags, PBKDF2-HMAC-SHA256
+  against OpenSSL `PKCS5_PBKDF2_HMAC`, and 131 bidirectional cases each for
+  ChaCha20-Poly1305, AES-128-GCM, and AES-256-GCM. SHA-256 also covers lengths
   4095, 4096, 4097, 8193 and 16385.
 * The [seeded corpus](../tests/differential/corpus.omg) spans every
   supported hosted HMAC message length (0–4096), every key width (1–512)
@@ -356,7 +356,7 @@ all 18 native crypto executables (`comparison`, `native_aead`, `curve25519`,
    fails on any unexpected conditional branch (`jcc` on x86-64 excluding Omega's
    exact 17-instruction fixed-size inline struct-copy sequence;
    `b.cond`/`cbz`/`cbnz`/`tbz`/`tbnz` on ARM64) or missing AArch64 `mrs X, DIT`
-   / `msr DIT, #1` / `sb` / `msr DIT, X` frame across **260** audited policy
+   / `msr DIT, #1` / `sb` / `msr DIT, X` frame across **267** audited policy
    entries (including **96** enforced / **101** total AArch64 `PSTATE.DIT` +
    `sb` secret frames) covering MAC comparison (`equal32`, `equal64`),
    secrecy-polymorphic ChaCha20/HChaCha20 portable and checked `asm machine`
@@ -364,7 +364,8 @@ all 18 native crypto executables (`comparison`, `native_aead`, `curve25519`,
    `run_double_rounds_core`, `block_simd`, `block_simd_secret`,
    `hchacha20_simd_secret`, `xor_bytes`, `xor_bytes_in_place`, `xor_stream`),
    XChaCha20-Poly1305 (`open_secret`), Poly1305 (`absorb_block`, `finalize`,
-   `aead_tag_secret`), 4-block parallel bitsliced AES-128 & AES-256 and
+   `aead_tag_secret`), hardware x86-64 AES-NI (`aes_hw.omg`) and SHA-NI
+   (`compress32_hw.omg`), secrecy-polymorphic 4-block parallel bitsliced AES-128 & AES-256 and
    secrecy-polymorphic hardware/portable GHASH (`gf128_mul_portable`,
    `gf128_mul_hw`, `gf128_mul_secret_hw`, `clmul64_secret`, `absorb_padded`,
    `absorb_padded_hw`, `absorb_padded_secret_pub`, `absorb_padded_secret_ct`),
