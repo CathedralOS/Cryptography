@@ -43,6 +43,7 @@ data ArmSymbolResult [copy] {
     ok: bool8;
     br: u64;
     reg_mem: u64;
+    dit_protected: bool8;
 }
 
 machine write_u64(
@@ -347,7 +348,7 @@ machine report_arm64_missing(
 {
     |console|::Console::write("  FAIL: arm64 symbol missing: ");
     |console|::Console::write_line(label);
-    ArmSymbolResult { ok: false, br: 0u64, reg_mem: 0u64 }
+    ArmSymbolResult { ok: false, br: 0u64, reg_mem: 0u64, dit_protected: false }
 }
 
 machine check_symbol_arm64(
@@ -356,9 +357,11 @@ machine check_symbol_arm64(
     label: @[u8],
     max_br: u64,
     forbid_reg_mem: bool8,
+    require_dit: bool8,
     occ: u64,
     last_br: u64,
-    last_rm: u64
+    last_rm: u64,
+    last_dit: bool8
 ) -> ArmSymbolResult
     terminates?
     reaches |process|::StandardOutput
@@ -366,8 +369,13 @@ machine check_symbol_arm64(
     let span: |symbols|::SymbolSpan = |symbols|::find_symbol_nth(a_tsv, label, occ);
     transition {
         !span.found && occ == 0u64 -> report_arm64_missing(label),
-        !span.found -> ArmSymbolResult { ok: true, br: last_br, reg_mem: last_rm },
-        _ -> check_symbol_arm64_span(a_tsv, a_text, label, max_br, forbid_reg_mem, occ, span)
+        !span.found -> ArmSymbolResult {
+                ok: true,
+                br: last_br,
+                reg_mem: last_rm,
+                dit_protected: last_dit
+            },
+        _ -> check_symbol_arm64_span(a_tsv, a_text, label, max_br, forbid_reg_mem, require_dit, occ, span)
     }
 }
 
@@ -378,7 +386,7 @@ machine report_arm64_oob(
 {
     |console|::Console::write("  FAIL: arm64 symbol out of range: ");
     |console|::Console::write_line(label);
-    ArmSymbolResult { ok: false, br: 0u64, reg_mem: 0u64 }
+    ArmSymbolResult { ok: false, br: 0u64, reg_mem: 0u64, dit_protected: false }
 }
 
 machine check_symbol_arm64_span(
@@ -387,6 +395,7 @@ machine check_symbol_arm64_span(
     label: @[u8],
     max_br: u64,
     forbid_reg_mem: bool8,
+    require_dit: bool8,
     occ: u64,
     span: |symbols|::SymbolSpan
 ) -> ArmSymbolResult
@@ -396,7 +405,7 @@ machine check_symbol_arm64_span(
     let in_bounds: bool8 = span.text_offset <= 1048576u64 && span.byte_count <= 1048576u64 && span.text_offset + span.byte_count <= a_text.length;
     transition !in_bounds {
         true -> report_arm64_oob(label),
-        false -> check_symbol_arm64_audit(a_tsv, a_text, label, max_br, forbid_reg_mem, occ, span)
+        false -> check_symbol_arm64_audit(a_tsv, a_text, label, max_br, forbid_reg_mem, require_dit, occ, span)
     }
 }
 
@@ -406,6 +415,7 @@ machine check_symbol_arm64_audit(
     label: @[u8],
     max_br: u64,
     forbid_reg_mem: bool8,
+    require_dit: bool8,
     occ: u64,
     span: |symbols|::SymbolSpan
 ) -> ArmSymbolResult
@@ -415,11 +425,12 @@ machine check_symbol_arm64_audit(
 {
     let end_pos: u64 = span.text_offset + span.byte_count;
     let res: |arm64|::Arm64Audit = |arm64|::audit_bytes(@a_text[span.text_offset..end_pos]);
-    let passed: bool8 = res.ok && res.divs == 0u64 && res.indirect_branches == 0u64 && res.cond_branches <= max_br && (!forbid_reg_mem || res.reg_mem == 0u64)
-        && occ < 1000000u64;
+    let dit_frame_ok: bool8 = res.dit_reads >= 1u64 && res.dit_enables >= 1u64 && res.sb_barriers >= 1u64 && res.dit_restores >= 1u64 && res.dit_disables == 0u64;
+    let passed: bool8 = res.ok && res.divs == 0u64 && res.indirect_branches == 0u64 && res.dit_disables == 0u64 && res.cond_branches <= max_br
+        && (!forbid_reg_mem || res.reg_mem == 0u64) && (!require_dit || dit_frame_ok) && occ < 1000000u64;
     transition passed {
         false -> report_arm64_fail(label, max_br, res),
-        true -> check_symbol_arm64(a_tsv, a_text, label, max_br, forbid_reg_mem, occ + 1u64, res.cond_branches, res.reg_mem)
+        true -> check_symbol_arm64(a_tsv, a_text, label, max_br, forbid_reg_mem, require_dit, occ + 1u64, res.cond_branches, res.reg_mem, dit_frame_ok)
     }
 }
 
@@ -448,11 +459,26 @@ machine report_arm64_fail(
     write_u64(res.reg_mem);
     |console|::Console::write(" ind=");
     write_u64(res.indirect_branches);
-    |console|::Console::write_line("");
-    ArmSymbolResult { ok: false, br: res.cond_branches, reg_mem: res.reg_mem }
+    |console|::Console::write(" dit=(r=");
+    write_u64(res.dit_reads);
+    |console|::Console::write(" en=");
+    write_u64(res.dit_enables);
+    |console|::Console::write(" sb=");
+    write_u64(res.sb_barriers);
+    |console|::Console::write(" rst=");
+    write_u64(res.dit_restores);
+    |console|::Console::write(" dis=");
+    write_u64(res.dit_disables);
+    |console|::Console::write_line(")");
+    ArmSymbolResult {
+        ok: false,
+        br: res.cond_branches,
+        reg_mem: res.reg_mem,
+        dit_protected: false
+    }
 }
 
-machine check_policy_entry(
+machine check_policy_entry_with_dit(
     x_tsv: @[u8],
     x_text: @[u8],
     a_tsv: @[u8],
@@ -461,13 +487,14 @@ machine check_policy_entry(
     max_x86_jcc: u64,
     max_arm64_br: u64,
     forbid_reg_mem: bool8,
+    require_dit: bool8,
     acc: SuiteSummary
 ) -> SuiteSummary
     terminates?
     reaches |process|::StandardOutput
 {
     let xr: X86SymbolResult = check_symbol_x86(x_tsv, x_text, label, max_x86_jcc, forbid_reg_mem, 0u64, 0u64, 0u64, 0u64);
-    let ar: ArmSymbolResult = check_symbol_arm64(a_tsv, a_text, label, max_arm64_br, forbid_reg_mem, 0u64, 0u64, 0u64);
+    let ar: ArmSymbolResult = check_symbol_arm64(a_tsv, a_text, label, max_arm64_br, forbid_reg_mem, require_dit, 0u64, 0u64, 0u64, false);
     let ok: bool8 = xr.ok && ar.ok;
     match ok {
         true -> {
@@ -487,7 +514,10 @@ machine check_policy_entry(
             write_u64(max_arm64_br);
             |console|::Console::write(" regmem=");
             write_u64(ar.reg_mem);
-            |console|::Console::write_line(")");
+            match ar.dit_protected {
+                true -> |console|::Console::write_line(" dit+sb=1)"),
+                false -> |console|::Console::write_line(")")
+            };
         },
         false -> {}
     };
@@ -496,6 +526,40 @@ machine check_policy_entry(
         false -> acc.checked_symbols
     };
     SuiteSummary { ok: acc.ok && ok, checked_symbols: next_count }
+}
+
+machine check_policy_entry(
+    x_tsv: @[u8],
+    x_text: @[u8],
+    a_tsv: @[u8],
+    a_text: @[u8],
+    label: @[u8],
+    max_x86_jcc: u64,
+    max_arm64_br: u64,
+    forbid_reg_mem: bool8,
+    acc: SuiteSummary
+) -> SuiteSummary
+    terminates?
+    reaches |process|::StandardOutput
+{
+    check_policy_entry_with_dit(x_tsv, x_text, a_tsv, a_text, label, max_x86_jcc, max_arm64_br, forbid_reg_mem, false, acc)
+}
+
+machine check_secret_policy_entry(
+    x_tsv: @[u8],
+    x_text: @[u8],
+    a_tsv: @[u8],
+    a_text: @[u8],
+    label: @[u8],
+    max_x86_jcc: u64,
+    max_arm64_br: u64,
+    forbid_reg_mem: bool8,
+    acc: SuiteSummary
+) -> SuiteSummary
+    terminates?
+    reaches |process|::StandardOutput
+{
+    check_policy_entry_with_dit(x_tsv, x_text, a_tsv, a_text, label, max_x86_jcc, max_arm64_br, forbid_reg_mem, true, acc)
 }
 
 machine report_read_fail(
@@ -617,6 +681,8 @@ machine report_whole_fail(
     write_u64(a_whole.divs);
     |console|::Console::write(" ind=");
     write_u64(a_whole.indirect_branches);
+    |console|::Console::write(" dit_dis=");
+    write_u64(a_whole.dit_disables);
     |console|::Console::write_line(")");
     SuiteSummary { ok: false, checked_symbols: 0u64 }
 }
@@ -633,7 +699,8 @@ machine audit_whole_text(
 {
     let x_whole: |x86_64|::X86Audit = |x86_64|::audit_bytes(x_text);
     let a_whole: |arm64|::Arm64Audit = |arm64|::audit_bytes(a_text);
-    let whole_ok: bool8 = x_whole.ok && x_whole.divs == 0u64 && x_whole.indirect_branches == 0u64 && a_whole.ok && a_whole.divs == 0u64 && a_whole.indirect_branches == 0u64;
+    let whole_ok: bool8 = x_whole.ok && x_whole.divs == 0u64 && x_whole.indirect_branches == 0u64 && a_whole.ok && a_whole.divs == 0u64 && a_whole.indirect_branches == 0u64
+        && a_whole.dit_disables == 0u64;
     transition whole_ok {
         false -> report_whole_fail(x_whole, a_whole),
         true -> audit_suite_policies(suite_id, x_tsv, x_text, a_tsv, a_text)
@@ -850,46 +917,56 @@ machine audit_secret(
 {
     let s0: SuiteSummary = SuiteSummary { ok: true, checked_symbols: 0u64 };
     let s1: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "secret.omg::select_bytes", 1u64, 2u64, false, s0);
-    let s2: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "secret.omg::step", 1u64, 1u64, true, s1);
-    let s3: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::wipe_secret_remaining", 1u64, 1u64, true, s2);
-    let s4: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20.omg::block_secret", 0u64, 0u64, true, s3);
-    let s4a: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20.omg::hchacha20_secret", 0u64, 0u64, true, s4);
+    let s2: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "secret.omg::step", 1u64, 1u64, true, s1);
+    let s3: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::wipe_secret_remaining", 1u64, 1u64, true, s2);
+    let s4: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20.omg::block_secret", 0u64, 0u64, true, s3);
+    let s4a: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20.omg::hchacha20_secret", 0u64, 0u64, true, s4);
     let s4b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20.omg::run_secret_double_rounds", 1u64, 1u64, true, s4a);
-    let s4ba: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_simd.omg::block_simd_secret", 0u64, 0u64, true, s4b);
-    let s4bb: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_simd.omg::hchacha20_simd_secret", 0u64, 0u64, true, s4ba);
-    let s4c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_poly1305.omg::xor_select_secret_chunk", 1u64, 1u64, false, s4bb);
-    let s5: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_poly1305.omg::decrypt_secret_blocks", 4u64, 4u64, true, s4c);
-    let s5b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/xchacha20_poly1305.omg::open_secret", 2u64, 2u64, true, s5);
-    let s5c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::shift_rows64_secret", 0u64, 0u64, true, s5b);
-    let s5d: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::full_round64_secret", 0u64, 0u64, true, s5c);
-    let s5e: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::encrypt_block_secret", 0u64, 0u64, true, s5d);
-    let s5f: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::clmul64_secret", 0u64, 0u64, true, s5e);
-    let s5g: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::ghash_aead_secret", 0u64, 0u64, false, s5f);
-    let s5h: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/poly1305.omg::aead_tag_secret", 0u64, 0u64, true, s5g);
-    let s6: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::xor_select_secret_chunk", 1u64, 1u64, false, s5h);
-    let s7: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::decrypt_secret_blocks", 4u64, 4u64, true, s6);
-    let s7a: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/field.omg::mul_secret", 0u64, 0u64, true, s7);
-    let s7b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/x25519.omg::ladder_step_secret", 0u64, 0u64, true, s7a);
-    let s7c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/x25519.omg::scalarmult_secret", 2u64, 2u64, false, s7b);
+    let s4ba: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_simd.omg::block_simd_secret", 0u64, 0u64, true, s4b);
+    let s4bb: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_simd.omg::hchacha20_simd_secret", 0u64, 0u64, true, s4ba);
+    let s4c: SuiteSummary = check_secret_policy_entry(
+        x_tsv,
+        x_text,
+        a_tsv,
+        a_text,
+        "aead/chacha20_poly1305.omg::xor_select_secret_chunk",
+        1u64,
+        1u64,
+        false,
+        s4bb
+    );
+    let s5: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_poly1305.omg::decrypt_secret_blocks", 4u64, 4u64, true, s4c);
+    let s5b: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/xchacha20_poly1305.omg::open_secret", 2u64, 2u64, true, s5);
+    let s5c: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::shift_rows64_secret", 0u64, 0u64, true, s5b);
+    let s5d: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::full_round64_secret", 0u64, 0u64, true, s5c);
+    let s5e: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::encrypt_block_secret", 0u64, 0u64, true, s5d);
+    let s5f: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::clmul64_secret", 0u64, 0u64, true, s5e);
+    let s5g: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::ghash_aead_secret", 0u64, 0u64, false, s5f);
+    let s5h: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/poly1305.omg::aead_tag_secret", 0u64, 0u64, true, s5g);
+    let s6: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::xor_select_secret_chunk", 1u64, 1u64, false, s5h);
+    let s7: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::decrypt_secret_blocks", 4u64, 4u64, true, s6);
+    let s7a: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/field.omg::mul_secret", 0u64, 0u64, true, s7);
+    let s7b: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/x25519.omg::ladder_step_secret", 0u64, 0u64, true, s7a);
+    let s7c: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/x25519.omg::scalarmult_secret", 2u64, 2u64, false, s7b);
     let s7d: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::expand_blocks_secret", 2u64, 2u64, true, s7c);
-    let s8: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/hkdf_sha256.omg::emit_secret", 1u64, 1u64, false, s7d);
+    let s8: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/hkdf_sha256.omg::emit_secret", 1u64, 1u64, false, s7d);
     let s9: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/hkdf_sha256.omg::expand_secret", 3u64, 3u64, true, s8);
-    let s10: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "mac/kmac256.omg::accept_secret", 1u64, 1u64, true, s9);
-    let s11: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_kem768.omg::classify32", 1u64, 1u64, false, s10);
-    let s12: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::copy_secret32_into_64", 1u64, 1u64, true, s11);
-    let s13: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::decapsulate_secret", 14u64, 18u64, false, s12);
-    let s14: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::reduce_strict_mod_p_secret", 0u64, 0u64, true, s13);
-    let s15: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::reduce_wide_mod_p_secret", 0u64, 0u64, true, s14);
-    let s16: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::sub_secret", 0u64, 0u64, true, s15);
-    let s17: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::mont_step_secret", 0u64, 0u64, true, s16);
-    let s18: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::inv_secret", 0u64, 0u64, true, s17);
-    let s19: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::point_add_secret", 0u64, 0u64, true, s18);
-    let s20: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::point_double_secret", 0u64, 0u64, true, s19);
-    let s21: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::select_window_secret", 0u64, 0u64, true, s20);
-    let s22: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::scalar_mul_secret_loop", 1u64, 1u64, false, s21);
-    let s23: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::encode_x_secret", 1u64, 1u64, false, s22);
-    let s24: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/ecdh.omg::finish_exchange_secret", 1u64, 1u64, false, s23);
-    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/ecdh.omg::exchange_secret", 8u64, 8u64, false, s24)
+    let s10: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "mac/kmac256.omg::accept_secret", 1u64, 1u64, true, s9);
+    let s11: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_kem768.omg::classify32", 1u64, 1u64, false, s10);
+    let s12: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::copy_secret32_into_64", 1u64, 1u64, true, s11);
+    let s13: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::decapsulate_secret", 14u64, 18u64, false, s12);
+    let s14: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::reduce_strict_mod_p_secret", 0u64, 0u64, true, s13);
+    let s15: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::reduce_wide_mod_p_secret", 0u64, 0u64, true, s14);
+    let s16: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::sub_secret", 0u64, 0u64, true, s15);
+    let s17: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::mont_step_secret", 0u64, 0u64, true, s16);
+    let s18: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::inv_secret", 0u64, 0u64, true, s17);
+    let s19: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::point_add_secret", 0u64, 0u64, true, s18);
+    let s20: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::point_double_secret", 0u64, 0u64, true, s19);
+    let s21: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::select_window_secret", 0u64, 0u64, true, s20);
+    let s22: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::scalar_mul_secret_loop", 1u64, 1u64, false, s21);
+    let s23: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::encode_x_secret", 1u64, 1u64, false, s22);
+    let s24: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/ecdh.omg::finish_exchange_secret", 1u64, 1u64, false, s23);
+    check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/ecdh.omg::exchange_secret", 8u64, 8u64, false, s24)
 }
 
 machine audit_p256(
@@ -939,7 +1016,7 @@ machine report_passed(
 {
     |console|::Console::write("constant-time disassembly gate passed: ");
     write_u64(total);
-    |console|::Console::write_line(" secret & core routines (x86-64 + ARM64, 0 div/idiv/udiv/sdiv, 0 indirect br/call/jmp across all 16 binaries)");
+    |console|::Console::write_line(" secret & core routines (x86-64 + ARM64, 0 div/idiv/udiv/sdiv, 0 indirect br/call/jmp, 0 msr DIT #0, 37 AArch64 DIT+SB frames verified across all 16 binaries)");
 }
 
 public machine main()

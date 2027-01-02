@@ -9,6 +9,11 @@ public data Arm64Audit [copy] {
     reg_mem: u64;
     indirect_branches: u64;
     memcpy_loops: u64;
+    dit_reads: u64;
+    dit_enables: u64;
+    dit_disables: u64;
+    dit_restores: u64;
+    sb_barriers: u64;
 }
 
 machine load_u32_le(
@@ -77,6 +82,20 @@ machine is_omega_copy_bytes(
     }
 }
 
+machine inc_if(
+    count: u64,
+    cond: bool8
+) -> u64
+    requires count < 18446744073709551615u64
+    ensures result >= count && result <= count + 1u64
+    reaches none
+{
+    transition cond {
+        true -> count + 1u64,
+        false -> count
+    }
+}
+
 machine audit_words(
     code: @[u8],
     offset: u64,
@@ -84,9 +103,24 @@ machine audit_words(
     cond_branches: u64,
     reg_mem: u64,
     indirect_branches: u64,
-    memcpy_loops: u64
+    memcpy_loops: u64,
+    dit_reads: u64,
+    dit_enables: u64,
+    dit_disables: u64,
+    dit_restores: u64,
+    sb_barriers: u64
 ) -> Arm64Audit
-    requires offset <= code.length && divs <= offset && cond_branches <= offset && reg_mem <= offset && indirect_branches <= offset && memcpy_loops <= offset
+    requires offset <= code.length
+        && divs <= offset
+        && cond_branches <= offset
+        && reg_mem <= offset
+        && indirect_branches <= offset
+        && memcpy_loops <= offset
+        && dit_reads <= offset
+        && dit_enables <= offset
+        && dit_disables <= offset
+        && dit_restores <= offset
+        && sb_barriers <= offset
     terminates by code.length - offset
     reaches none
 {
@@ -98,9 +132,28 @@ machine audit_words(
                 cond_branches: cond_branches,
                 reg_mem: reg_mem,
                 indirect_branches: indirect_branches,
-                memcpy_loops: memcpy_loops
+                memcpy_loops: memcpy_loops,
+                dit_reads: dit_reads,
+                dit_enables: dit_enables,
+                dit_disables: dit_disables,
+                dit_restores: dit_restores,
+                sb_barriers: sb_barriers
             },
-        false -> audit_word_step(code, offset, divs, cond_branches, reg_mem, indirect_branches, memcpy_loops)
+        false ->
+            audit_word_step(
+                code,
+                offset,
+                divs,
+                cond_branches,
+                reg_mem,
+                indirect_branches,
+                memcpy_loops,
+                dit_reads,
+                dit_enables,
+                dit_disables,
+                dit_restores,
+                sb_barriers
+            )
     }
 }
 
@@ -111,7 +164,12 @@ machine audit_word_step(
     cond_branches: u64,
     reg_mem: u64,
     indirect_branches: u64,
-    memcpy_loops: u64
+    memcpy_loops: u64,
+    dit_reads: u64,
+    dit_enables: u64,
+    dit_disables: u64,
+    dit_restores: u64,
+    sb_barriers: u64
 ) -> Arm64Audit
     requires offset <= code.length
         && embed(offset) + 4 <= embed(code.length)
@@ -120,13 +178,46 @@ machine audit_word_step(
         && reg_mem <= offset
         && indirect_branches <= offset
         && memcpy_loops <= offset
+        && dit_reads <= offset
+        && dit_enables <= offset
+        && dit_disables <= offset
+        && dit_restores <= offset
+        && sb_barriers <= offset
     terminates by code.length - offset
     reaches none
 {
     let matched_copy: bool8 = is_omega_copy_bytes(code, offset);
     transition matched_copy {
-        true -> audit_words(code, offset + 68u64, divs, cond_branches, reg_mem, indirect_branches, memcpy_loops + 1u64),
-        false -> audit_single_word(code, offset, divs, cond_branches, reg_mem, indirect_branches, memcpy_loops)
+        true ->
+            audit_words(
+                code,
+                offset + 68u64,
+                divs,
+                cond_branches,
+                reg_mem,
+                indirect_branches,
+                memcpy_loops + 1u64,
+                dit_reads,
+                dit_enables,
+                dit_disables,
+                dit_restores,
+                sb_barriers
+            ),
+        false ->
+            audit_single_word(
+                code,
+                offset,
+                divs,
+                cond_branches,
+                reg_mem,
+                indirect_branches,
+                memcpy_loops,
+                dit_reads,
+                dit_enables,
+                dit_disables,
+                dit_restores,
+                sb_barriers
+            )
     }
 
     machine audit_single_word(
@@ -136,7 +227,12 @@ machine audit_word_step(
         cond_branches: u64,
         reg_mem: u64,
         indirect_branches: u64,
-        memcpy_loops: u64
+        memcpy_loops: u64,
+        dit_reads: u64,
+        dit_enables: u64,
+        dit_disables: u64,
+        dit_restores: u64,
+        sb_barriers: u64
     ) -> Arm64Audit
         requires offset <= code.length
             && embed(offset) + 4 <= embed(code.length)
@@ -145,30 +241,50 @@ machine audit_word_step(
             && reg_mem <= offset
             && indirect_branches <= offset
             && memcpy_loops <= offset
+            && dit_reads <= offset
+            && dit_enables <= offset
+            && dit_disables <= offset
+            && dit_restores <= offset
+            && sb_barriers <= offset
         terminates by code.length - offset
     {
         let word: u32 = load_u32_le(code, offset);
         // UDIV / SDIV (32-bit and 64-bit): sf 0 0 11010110 Rm 00001 o1 Rn Rd
-        let next_divs: u64 = match (word & 0x7FE0F800u32) == 0x1AC00800u32 {
-            true -> divs + 1u64,
-            false -> divs
-        };
+        let next_divs: u64 = inc_if(divs, (word & 0x7FE0F800u32) == 0x1AC00800u32);
         // B.cond, CBZ / CBNZ, TBZ / TBNZ
-        let next_branches: u64 = match (word & 0xFF000010u32) == 0x54000000u32 || (word & 0x7E000000u32) == 0x34000000u32 || (word & 0x7E000000u32) == 0x36000000u32 {
-            true -> cond_branches + 1u64,
-            false -> cond_branches
-        };
+        let next_branches: u64 = inc_if(
+            cond_branches,
+            (word & 0xFF000010u32) == 0x54000000u32 || (word & 0x7E000000u32) == 0x34000000u32 || (word & 0x7E000000u32) == 0x36000000u32
+        );
         // Scalar register-offset LDR / STR: size 111 V=0 00 opc 1 Rm option S 10 Rn Rt
-        let next_reg_mem: u64 = match (word & 0x3B200C00u32) == 0x38200800u32 {
-            true -> reg_mem + 1u64,
-            false -> reg_mem
-        };
+        let next_reg_mem: u64 = inc_if(reg_mem, (word & 0x3B200C00u32) == 0x38200800u32);
         // Indirect branch / call: BR Xn (0xD61F0000) and BLR Xn (0xD63F0000).
-        let next_indirect: u64 = match (word & 0xFFDFFC1Fu32) == 0xD61F0000u32 {
-            true -> indirect_branches + 1u64,
-            false -> indirect_branches
-        };
-        audit_words(code, offset + 4u64, next_divs, next_branches, next_reg_mem, next_indirect, memcpy_loops)
+        let next_indirect: u64 = inc_if(indirect_branches, (word & 0xFFDFFC1Fu32) == 0xD61F0000u32);
+        // FEAT_DIT / FEAT_SB processor timing-state instructions:
+        //   mrs Xt, DIT   = 0xD53B42A0 | Rt
+        //   msr DIT, #1   = 0xD503415F
+        //   msr DIT, #0   = 0xD503405F (forbidden unconditional clear)
+        //   msr DIT, Xt   = 0xD51B42A0 | Rt
+        //   sb            = 0xD50330FF
+        let next_dit_reads: u64 = inc_if(dit_reads, (word & 0xFFFFFFE0u32) == 0xD53B42A0u32);
+        let next_dit_enables: u64 = inc_if(dit_enables, word == 0xD503415Fu32);
+        let next_dit_disables: u64 = inc_if(dit_disables, word == 0xD503405Fu32);
+        let next_dit_restores: u64 = inc_if(dit_restores, (word & 0xFFFFFFE0u32) == 0xD51B42A0u32);
+        let next_sb_barriers: u64 = inc_if(sb_barriers, word == 0xD50330FFu32);
+        audit_words(
+            code,
+            offset + 4u64,
+            next_divs,
+            next_branches,
+            next_reg_mem,
+            next_indirect,
+            memcpy_loops,
+            next_dit_reads,
+            next_dit_enables,
+            next_dit_disables,
+            next_dit_restores,
+            next_sb_barriers
+        )
     }
 }
 
@@ -178,22 +294,30 @@ public machine audit_bytes(
     reaches none
 {
     transition (code.length & 3u64) != 0u64 {
-        true -> Arm64Audit {
+        true ->
+            Arm64Audit {
                 ok: false,
                 divs: 0u64,
                 cond_branches: 0u64,
                 reg_mem: 0u64,
                 indirect_branches: 0u64,
-                memcpy_loops: 0u64
+                memcpy_loops: 0u64,
+                dit_reads: 0u64,
+                dit_enables: 0u64,
+                dit_disables: 0u64,
+                dit_restores: 0u64,
+                sb_barriers: 0u64
             },
-        false -> audit_words(code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+        false -> audit_words(code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
     }
 }
 
-// Confirm injected udiv, sdiv, b.eq, cbz, tbnz, register-offset ldr, and br/blr
-// are caught (while ret is not miscounted as indirect), Omega's exact 17-word
-// CopyBytes sequence is recognized as memcpy_loops (and fails closed if mutated),
-// and unaligned slices fail closed.
+// Confirm injected udiv, sdiv, b.eq, cbz, tbnz, register-offset ldr, br/blr,
+// and AArch64 PSTATE.DIT / SB instructions (mrs x9, DIT; msr DIT, #1; sb;
+// msr DIT, x9; and forbidden msr DIT, #0) are caught (while ret is not
+// miscounted as indirect), Omega's exact 17-word CopyBytes sequence is
+// recognized as memcpy_loops (and fails closed if mutated), and unaligned
+// slices fail closed.
 public machine self_test(
 ) -> bool8
     reaches none
@@ -201,10 +325,13 @@ public machine self_test(
     // udiv x0,x1,x2 = 0x9ac20820; sdiv w0,w1,w2 = 0x1ac20c20;
     // b.eq +8 = 0x54000040; cbz x0,+8 = 0xb4000040; tbnz w0,#0,+8 = 0x37000040;
     // ldr x0,[x1,x2,lsl #3] = 0xf8627820; br x8 = 0xd61f0100; blr x9 = 0xd63f0120;
-    // ret = 0xd65f03c0
-    let sample: [u8; 36] = [
+    // ret = 0xd65f03c0;
+    // mrs x9, DIT = 0xd53b42a9; msr DIT, #1 = 0xd503415f; sb = 0xd50330ff;
+    // msr DIT, x9 = 0xd51b42a9; msr DIT, #0 = 0xd503405f
+    let sample: [u8; 56] = [
         0x20u8, 0x08u8, 0xC2u8, 0x9Au8, 0x20u8, 0x0Cu8, 0xC2u8, 0x1Au8, 0x40u8, 0x00u8, 0x00u8, 0x54u8, 0x40u8, 0x00u8, 0x00u8, 0xB4u8, 0x40u8, 0x00u8, 0x00u8,
-        0x37u8, 0x20u8, 0x78u8, 0x62u8, 0xF8u8, 0x00u8, 0x01u8, 0x1Fu8, 0xD6u8, 0x20u8, 0x01u8, 0x3Fu8, 0xD6u8, 0xC0u8, 0x03u8, 0x5Fu8, 0xD6u8
+        0x37u8, 0x20u8, 0x78u8, 0x62u8, 0xF8u8, 0x00u8, 0x01u8, 0x1Fu8, 0xD6u8, 0x20u8, 0x01u8, 0x3Fu8, 0xD6u8, 0xC0u8, 0x03u8, 0x5Fu8, 0xD6u8, 0xA9u8, 0x42u8,
+        0x3Bu8, 0xD5u8, 0x5Fu8, 0x41u8, 0x03u8, 0xD5u8, 0xFFu8, 0x30u8, 0x03u8, 0xD5u8, 0xA9u8, 0x42u8, 0x1Bu8, 0xD5u8, 0x5Fu8, 0x40u8, 0x03u8, 0xD5u8
     ];
     let res: Arm64Audit = audit_bytes(@sample[..]);
     let copy_seq: [u8; 68] = [
@@ -220,6 +347,7 @@ public machine self_test(
     let bad_len: [u8; 3] = [0x00u8, 0x00u8, 0x00u8];
     let bad_res: Arm64Audit = audit_bytes(@bad_len[..]);
     res.ok && res.divs == 2u64 && res.cond_branches == 3u64 && res.reg_mem == 1u64 && res.indirect_branches == 2u64 && res.memcpy_loops == 0u64
+        && res.dit_reads == 1u64 && res.dit_enables == 1u64 && res.dit_disables == 1u64 && res.dit_restores == 1u64 && res.sb_barriers == 1u64
         && copy_res.ok && copy_res.cond_branches == 0u64 && copy_res.reg_mem == 0u64 && copy_res.memcpy_loops == 1u64 && bad_copy_res.ok && bad_copy_res.cond_branches == 4u64
         && bad_copy_res.reg_mem == 4u64 && bad_copy_res.memcpy_loops == 0u64 && !bad_res.ok
 }

@@ -3,12 +3,12 @@
 Start with the [checked properties](verification.md#what-omega-checks).
 These examples explain why the SHA-2 implementation uses direct byte
 observations, fixed output positions and a separate executable model.
-The library and CI use [Omega 8e2992f8d01](https://github.com/CathedralOS/Omega/tree/8e2992f8d01e7fd2354aea6206c631e20e266b02).
+The library and CI use [Omega 12c26282c6c](https://github.com/CathedralOS/Omega/tree/12c26282c6c2a4cb63d72cb554b56a2dccdaf6b1).
 Recheck the examples when evaluating a newer compiler.
 
 ## Observing a byte
 
-The core [little-endian load](https://github.com/CathedralOS/Omega/blob/8e2992f8d01e7fd2354aea6206c631e20e266b02/source/library/core/collections/byte_observation.omg)
+The core [little-endian load](https://github.com/CathedralOS/Omega/blob/12c26282c6c2a4cb63d72cb554b56a2dccdaf6b1/source/library/core/collections/byte_observation.omg)
 requires space for eight bytes. Its declaration supplies no postcondition
 relating the returned bits to indexed input bytes. The following goal
 produced an incomplete proof diagnostic (code 36) on the pinned compiler.
@@ -212,7 +212,7 @@ refused the view with `UnsupportedOperationInScalarFunction`. The same
 shape reproduced with a linear record containing a fixed byte array and
 a counter, without a hash. Keeping the shared view in the borrowed
 helper works on both supported targets. The
-[native view rules](https://github.com/CathedralOS/Omega/blob/8e2992f8d01e7fd2354aea6206c631e20e266b02/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
+[native view rules](https://github.com/CathedralOS/Omega/blob/12c26282c6c2a4cb63d72cb554b56a2dccdaf6b1/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
 require a compiler to reject placements it cannot realize. Recheck
 native builds as well as contracts when moving these calls.
 
@@ -327,15 +327,19 @@ encoding is statically proved canonical without runtime range branches or
   pure-Omega ELF64/x86-64/ARM64 decoder with `--every-validator` on both
   targets (zero Python, zero `objdump`, zero dynamic linkage) and audits all
   14 native crypto executables (`comparison`, `native_aead`, `curve25519`,
-  `pq`, `native_vectors`, `hpke`, and `secret_vectors` on both `linux_x86_64`
-  and `linux_arm64`) for zero whole-binary `div`/`idiv`/`udiv`/`sdiv` while
-  enforcing tight per-symbol branch and register-indexed memory budgets across
-  130 secret and core policy entries (132 compiled symbols) — including all 12
-  4-block bitsliced AES-256 routines, `chacha20_simd::block_simd`, 100% of
-  ML-KEM-768 and ML-DSA-65 NTT/INTT/basemul loops (`ml_kem768::block_loop`,
-  `ml_kem768::pair_loop`, `ml_dsa65::block_loop`), `x25519_mlkem768.omg`,
-  `hpke.omg`, `secret.omg`, all opt-in `*_secret` routines, and
-  `wipe.omg::write_cell` / `wipe.omg::wipe` / `wipe.omg::wipe_secret_remaining`.
+  `pq`, `native_vectors`, `hpke`, `secret_vectors`, and `p256` on both `linux_x86_64`
+  and `linux_arm64`) for zero whole-binary `div`/`idiv`/`udiv`/`sdiv`, zero
+  indirect branches/calls, and zero `msr DIT, #0` clears while enforcing tight
+  per-symbol branch and register-indexed memory budgets across 164 secret and
+  core policy entries — including all 12 4-block bitsliced AES-256 routines,
+  `chacha20_simd::block_simd`, 100% of ML-KEM-768 and ML-DSA-65
+  NTT/INTT/basemul loops (`ml_kem768::block_loop`, `ml_kem768::pair_loop`,
+  `ml_dsa65::block_loop`), `x25519_mlkem768.omg`, `hpke.omg`, `p256/*.omg`,
+  `secret.omg`, all opt-in `*_secret` routines (with hardware-enforced AArch64
+  `mrs x9, DIT` / `msr DIT, #1` / `sb` / `msr DIT, x9` frames mechanically
+  verified across all 37 secret-executing ARM64 routines under guaranteed
+  `FEAT_DIT` + `FEAT_SB` target policy), and `wipe.omg::write_cell` /
+  `wipe.omg::wipe` / `wipe.omg::wipe_secret_remaining`.
 - **Observable erasure boundary ([`native/wipe.omg`](../native/wipe.omg)):**
   All nine linear key/context handle `close` consumers (`aead/session.omg`,
   `aead/aes256_gcm_session.omg`, `curve25519/x25519.omg`,
@@ -350,7 +354,8 @@ encoding is statically proved canonical without runtime range branches or
   be elided on normal return. The ordinary zero loop remains alongside `wipe`
   where functional zero postconditions are proved; compiler spills, register
   copies, and abnormal exits remain outside its scope.
-- **Upstream compiler fixes landed (included in pinned `8e2992f8d01`):**
+- **Upstream compiler fixes landed (included in pinned `12c26282c6c`):**
+  - [Omega PR #31194](https://github.com/CathedralOS/Omega/pull/31194), [PR #31195](https://github.com/CathedralOS/Omega/pull/31195), and [PR #31200](https://github.com/CathedralOS/Omega/pull/31200) (implementing [Omega #31016](https://github.com/CathedralOS/Omega/issues/31016) / ratified spec [PR #31149](https://github.com/CathedralOS/Omega/pull/31149)) — Independent AArch64 `Feature::Dit` and `Feature::Sb` target policies, shared checked processor timing-state model, automatic `mrs x9, DIT` / `str x9, [sp, #slot]` / `msr DIT, #1` / `sb` prologue and `ldr x9, [sp, #slot]` / `msr DIT, x9` epilogue lowering on AArch64 secret machines, mandatory `03_emit` verification, and independent TCB #2 native PCC verifier checks. All secret binaries (`tests/secret`, `tools/timing_check`, `tests/entropy`, `tests/fuzz`) guarantee `Feature::Dit` + `Feature::Sb` on `linux_arm64` and `macos_arm64`.
   - [Omega PR #31153](https://github.com/CathedralOS/Omega/pull/31153) — Restored Stage 05 admission of non-kernel contract predicates and scalar helpers while preserving `#31129`'s executable machine refusal and non-exportability checks.
   - [Omega PR #31149](https://github.com/CathedralOS/Omega/pull/31149) — Ratified checked target timing-state specification (`PSTATE.DIT` / `sb` on AArch64 EL0 and platform-admitted DOITM on x86-64; compiler lowering tracked in [Omega #31016](https://github.com/CathedralOS/Omega/issues/31016)).
   - [Omega PR #31142](https://github.com/CathedralOS/Omega/pull/31142) — Admitted DOIT/DIT-safe packed SIMD operations on `Secret` lanes (`chacha20_simd::block_simd_secret` and `hchacha20_simd_secret`).
