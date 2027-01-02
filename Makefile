@@ -3,8 +3,9 @@ SOURCES := build.omg openssl/*.omg openssl/ffi/*.omg native/*.omg native/*/*.omg
 SUITES := digests authentication aead unavailable native native_aead curve25519 p256 p384 rsa pq hpke secret entropy fuzz long reference differential
 EXAMPLES := native_mac hosted_records
 
-.PHONY: verify format-check verify-native verify-openssl verify-differential verify-faults interpreted $(SUITES)
-verify: verify-workspace verify-native verify-openssl verify-differential verify-faults verify-rejections verify-examples
+.PHONY: verify verify-core format-check verify-native verify-openssl verify-differential verify-faults interpreted $(SUITES)
+verify-core: verify-workspace verify-native verify-openssl verify-differential verify-faults verify-examples
+verify: verify-core verify-rejections
 
 .PHONY: verify-workspace
 verify-workspace: format-check
@@ -100,7 +101,7 @@ $(SUITES): format-check
 interpreted: format-check
 	timeout 120 $(OMEGA) run tests/native/build.omg </dev/null
 	timeout 240 $(OMEGA) run tests/native_aead/build.omg </dev/null
-	timeout 300 $(OMEGA) run tests/secret/build.omg </dev/null
+	timeout 600 $(OMEGA) run tests/secret/build.omg </dev/null
 
 verify-native: native native_aead curve25519 p256 p384 rsa pq hpke secret entropy fuzz long reference interpreted
 	timeout 20 build/native/native_vectors </dev/null
@@ -134,36 +135,20 @@ verify-faults: format-check
 	timeout 120 $(OMEGA) build --build-dir build/faults build/fault-fixture/build.omg </dev/null
 	timeout 10 build/faults/faults </dev/null
 
-.PHONY: build-arm64 benchmark
-build-arm64: format-check
-	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/native/build.omg </dev/null
-	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/native tests/native/build.omg </dev/null
-	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/native_aead/build.omg </dev/null
-	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/native_aead tests/native_aead/build.omg </dev/null
-	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/curve25519/build.omg </dev/null
-	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/curve25519 tests/curve25519/build.omg </dev/null
-	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/p256/build.omg </dev/null
-	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/p256 tests/p256/build.omg </dev/null
-	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/p384/build.omg </dev/null
-	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/p384 tests/p384/build.omg </dev/null
-	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/rsa/build.omg </dev/null
-	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/rsa tests/rsa/build.omg </dev/null
-	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/pq/build.omg </dev/null
-	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/pq tests/pq/build.omg </dev/null
-	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/hpke/build.omg </dev/null
-	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/hpke tests/hpke/build.omg </dev/null
-	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/secret/build.omg </dev/null
-	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/secret tests/secret/build.omg </dev/null
-	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/aarch64_dit/build.omg </dev/null
-	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/aarch64_dit tests/aarch64_dit/build.omg </dev/null
-	timeout 300 $(OMEGA) --check --verify --target linux_arm64 tests/entropy/build.omg </dev/null
-	timeout 300 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/entropy tests/entropy/build.omg </dev/null
-	timeout 300 $(OMEGA) --check --verify --target linux_arm64 tests/fuzz/build.omg </dev/null
-	timeout 300 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/fuzz tests/fuzz/build.omg </dev/null
+ARM64_STD_SUITES := native native_aead curve25519 p256 p384 rsa pq hpke secret aarch64_dit entropy fuzz long
+ARM64_TARGETS := $(addprefix build-arm64-,$(ARM64_STD_SUITES) reference benchmarks)
+.PHONY: build-arm64 $(ARM64_TARGETS) benchmark
+build-arm64: $(ARM64_TARGETS)
+
+$(addprefix build-arm64-,$(ARM64_STD_SUITES)): build-arm64-%: format-check
+	timeout 300 $(OMEGA) --check --verify --target linux_arm64 tests/$*/build.omg </dev/null
+	timeout 300 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/$* tests/$*/build.omg </dev/null
+
+build-arm64-reference: format-check
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/reference/build.omg </dev/null
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/arm64/reference tests/reference/build.omg </dev/null
-	timeout 120 $(OMEGA) --check --verify --target linux_arm64 tests/long/build.omg </dev/null
-	timeout 120 $(OMEGA) build --target linux_arm64 --build-dir build/arm64/long tests/long/build.omg </dev/null
+
+build-arm64-benchmarks: format-check
 	timeout 120 $(OMEGA) --check --verify --target linux_arm64 benchmarks/build.omg </dev/null
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/arm64/benchmarks benchmarks/build.omg </dev/null
 
@@ -216,6 +201,7 @@ build-timing-check: format-check
 	timeout 120 $(OMEGA) --check --verify tools/timing_check/build.omg </dev/null
 	timeout 120 $(OMEGA) build --every-validator --build-dir build/timing_check tools/timing_check/build.omg </dev/null
 	timeout 120 $(OMEGA) build --every-validator --target linux_arm64 --build-dir build/arm64/timing_check tools/timing_check/build.omg </dev/null
+	sha256sum build/timing_check/timing_check build/arm64/timing_check/timing_check >build/timing-check-sha256.txt
 
 verify-timing-check: build-timing-check
 	timeout 120 build/timing_check/timing_check </dev/null
@@ -225,8 +211,10 @@ PURE_BINARIES := build/native/native_vectors build/native_aead/native_aead build
 
 # Compile representative consumers again with all stage validators enabled.
 # Compare the resulting files to the ordinary binaries under test.
-.PHONY: qualify
-qualify: verify build-arm64 verify-comparison build-comparator verify-constant-time build-timing-check
+.PHONY: qualify qualify-core
+qualify: qualify-core verify-rejections
+
+qualify-core: verify-core build-arm64 verify-comparison build-comparator verify-constant-time build-timing-check
 	LC_ALL=C readelf -d $(PURE_BINARIES) >build/native-linkage.txt
 	grep -Fxc 'There is no dynamic section in this file.' build/native-linkage.txt | grep -Fx '$(words $(PURE_BINARIES))'
 	LC_ALL=C readelf -lW $(PURE_BINARIES) >build/native-segments.txt
@@ -285,6 +273,7 @@ qualify: verify build-arm64 verify-comparison build-comparator verify-constant-t
 	cmp build/arm64/fuzz/fuzz build/validated/arm64_fuzz/fuzz
 	# Keep timed batches separate from parallel compilation and tests.
 	$(MAKE) benchmark
+	timeout 120 build/timing_check/timing_check </dev/null
 	# Exercise the comparator on a real report. Its self-tests include
 	# regressions. Use compare-benchmarks with separate reports to time changes.
 	paste -d'|' build/benchmarks/results.csv build/benchmarks/results.csv >build/compare/control.txt

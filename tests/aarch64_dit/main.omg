@@ -9,9 +9,15 @@
 // 3. Real `{crypto_native}` secret routines (`equal_bytes`, `hmac_sha256`,
 //    `chacha20_poly1305`, `x25519`, `ml_kem768`) execute under compiler-emitted
 //    DIT+SB frames and return with the caller's exact `PSTATE.DIT` value intact.
+use {crypto_native}/aead/aes256_gcm.omg as aes_gcm;
+use {crypto_native}/aead/aes256_gcm_session.omg as aes_gcm_session;
 use {crypto_native}/aead/chacha20_poly1305.omg as chacha_poly;
+use {crypto_native}/aead/session.omg as chacha_session;
+use {crypto_native}/curve25519/ed25519.omg;
 use {crypto_native}/curve25519/x25519.omg;
 use {crypto_native}/mac/hmac_sha256.omg as hmac256;
+use {crypto_native}/p256/ecdsa.omg as p256_ecdsa;
+use {crypto_native}/pq/ml_dsa65.omg;
 use {crypto_native}/pq/ml_kem768.omg;
 use {crypto_native}/secret.omg as ct_secret;
 use {omega}/language/core/hardware/aarch64.omg as arm;
@@ -154,5 +160,79 @@ public machine main()
     let encap_ss_sec: @[|secret|::Secret<u8>] = (@encap.shared_secret.bytes[..]) as @[|secret|::Secret<u8>];
     assert_true(|secret|::declassify(|ct_secret|::equal_bytes::<|secret|::Secrecy::Secret>(@pq_ss[..], encap_ss_sec)));
     |ml_kem768|::close(move dk);
+    assert_true(read_dit() == baseline_dit);
+
+    // 7. Secret stateful AEAD sessions (ChaCha20-Poly1305 & AES-256-GCM) restore `PSTATE.DIT`.
+    mutable sess_k1: [u8; 32] = key32;
+    mutable s1: |chacha_session|::Sender<'_> = |chacha_session|::start(@mutable sess_k1, 4u64);
+    mutable s1_ct: [u8; 4096];
+    mutable s1_nonce: |chacha_poly|::Nonce = |chacha_poly|::Nonce { .. };
+    mutable s1_tag: |chacha_poly|::Tag = |chacha_poly|::Tag { .. };
+    let s1_st: |chacha_poly|::Status = |chacha_session|::seal(@mutable s1, aad, @pt_in[..], @mutable s1_ct, @mutable s1_nonce, @mutable s1_tag);
+    mutable s1_pt: [|secret|::Secret<u8>; 8];
+    let s1_ok: |secret|::Secret<bool8> = |chacha_session|::open_secret(@s1, @s1_nonce, aad, @s1_ct[..8u64], @s1_tag, @mutable s1_pt[..]);
+    let s1_good: bool8 = (s1_st in |chacha_poly|::Status::Success) && |secret|::declassify(s1_ok);
+    |chacha_session|::close(move s1);
+    assert_true(s1_good);
+    assert_true(read_dit() == baseline_dit);
+
+    mutable sess_k2: [u8; 32] = key32;
+    mutable s2: |aes_gcm_session|::Sender<'_> = |aes_gcm_session|::start(@mutable sess_k2, 4u64);
+    mutable s2_ct: [u8; 4096];
+    mutable s2_nonce: |aes_gcm|::Nonce = |aes_gcm|::Nonce { .. };
+    mutable s2_tag: |aes_gcm|::Tag = |aes_gcm|::Tag { .. };
+    let s2_st: |aes_gcm|::Status = |aes_gcm_session|::seal(@mutable s2, aad, @pt_in[..], @mutable s2_ct, @mutable s2_nonce, @mutable s2_tag);
+    mutable s2_pt: [|secret|::Secret<u8>; 8];
+    let s2_ok: |secret|::Secret<bool8> = |aes_gcm_session|::open_secret(@s2, @s2_nonce, aad, @s2_ct[..8u64], @s2_tag, @mutable s2_pt[..]);
+    let s2_good: bool8 = (s2_st in |aes_gcm|::Status::Success) && |secret|::declassify(s2_ok);
+    |aes_gcm_session|::close(move s2);
+    assert_true(s2_good);
+    assert_true(read_dit() == baseline_dit);
+
+    // 8. Secret Ed25519 signing restores caller's exact `PSTATE.DIT`.
+    mutable ed_seed: [u8; 32] = key32;
+    let ed_sk: |ed25519|::SigningKey<'_> = |ed25519|::from_seed(@mutable ed_seed);
+    let ed_pub: |ed25519|::Signature = |ed25519|::sign(@ed_sk, msg);
+    let ed_sec: [|secret|::Secret<u8>; 64] = |ed25519|::sign_secret(@ed_sk, msg);
+    let ed_pub_sec: @[|secret|::Secret<u8>] = (@ed_pub.bytes[..]) as @[|secret|::Secret<u8>];
+    let ed_ok: bool8 = |secret|::declassify(|ct_secret|::equal_bytes::<|secret|::Secrecy::Secret>(@ed_sec[..], ed_pub_sec));
+    |ed25519|::close(move ed_sk);
+    assert_true(ed_ok);
+    assert_true(read_dit() == baseline_dit);
+
+    // 9. Secret P-256 ECDSA signing restores caller's exact `PSTATE.DIT`.
+    mutable ecdsa_d: [u8; 32] = key32;
+    let ecdsa_pub: |p256_ecdsa|::SignOutcome = |p256_ecdsa|::sign_digest_raw(@ecdsa_d, @seed_d);
+    let ecdsa_sec: |p256_ecdsa|::SecretSignOutcome = |p256_ecdsa|::sign_digest_raw_secret(@ecdsa_d, @seed_d);
+    let ecdsa_pub_sec: @[|secret|::Secret<u8>] = (@ecdsa_pub.signature.bytes[..]) as @[|secret|::Secret<u8>];
+    assert_true(ecdsa_pub.ok && |secret|::declassify(ecdsa_sec.ok));
+    assert_true(|secret|::declassify(|ct_secret|::equal_bytes::<|secret|::Secrecy::Secret>(@ecdsa_sec.signature[..], ecdsa_pub_sec)));
+    assert_true(read_dit() == baseline_dit);
+
+    // 10. Secret ML-DSA-65 polynomial signing primitives restore caller's exact `PSTATE.DIT`.
+    mutable dsa_sk_buf: [u8; 4032];
+    mutable dsa_pk: |ml_dsa65|::PublicKey = |ml_dsa65|::PublicKey { .. };
+    let dsa_sk: |ml_dsa65|::SigningKey<'_> = |ml_dsa65|::generate(@mutable dsa_sk_buf, @seed_d, @mutable dsa_pk);
+    mutable dsa_rnd: [u8; 32];
+    mutable dsa_mu: [u8; 64];
+    mutable dsa_state: |ml_dsa65|::SecretSigningState;
+    let dsa_prep: |ml_dsa65|::Status = |ml_dsa65|::prepare_sign_secret(@dsa_sk, msg, "dit", @dsa_rnd, @mutable dsa_mu, @mutable dsa_state);
+    assert_true(dsa_prep in |ml_dsa65|::Status::Success);
+    assert_true(read_dit() == baseline_dit);
+    mutable dsa_commit: |ml_dsa65|::SecretCommit;
+    |ml_dsa65|::commit_attempt_secret(@dsa_state, 0u64, @mutable dsa_commit);
+    assert_true(read_dit() == baseline_dit);
+    mutable w1_pub: [u8; 1536];
+    w1_pub[0] = |secret|::declassify(dsa_commit.w1_high_bits[0]);
+    mutable c_tilde: [u8; 48];
+    mutable c_hat: |ml_dsa65|::Poly;
+    |ml_dsa65|::challenge_from_w1_high_bits(@dsa_mu, @w1_pub, @mutable c_tilde, @mutable c_hat);
+    mutable dsa_resp: |ml_dsa65|::SecretResponse;
+    |ml_dsa65|::respond_attempt_secret(@dsa_state, @dsa_commit, @c_hat, @mutable dsa_resp);
+    let _acc: bool8 = |secret|::declassify(dsa_resp.accepted);
+    |ml_dsa65|::wipe_secret_commit(@mutable dsa_commit);
+    |ml_dsa65|::wipe_secret_response(@mutable dsa_resp);
+    |ml_dsa65|::wipe_secret_signing_state(@mutable dsa_state);
+    |ml_dsa65|::close(move dsa_sk);
     assert_true(read_dit() == baseline_dit);
 }

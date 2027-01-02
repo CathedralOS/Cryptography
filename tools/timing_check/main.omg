@@ -13,7 +13,9 @@ use {crypto_native}/aead/chacha20.omg;
 use {crypto_native}/aead/chacha20_simd.omg;
 use {crypto_native}/aead/ghash.omg;
 use {crypto_native}/aead/poly1305.omg;
+use {crypto_native}/curve25519/ed25519.omg;
 use {crypto_native}/curve25519/x25519.omg;
+use {crypto_native}/p256/ecdsa.omg as p256_ecdsa;
 use {crypto_native}/p256/point.omg as p256_point;
 use {crypto_native}/secret.omg as ct_secret;
 use {crypto_native}/wipe.omg;
@@ -44,6 +46,8 @@ data TargetOp [copy] {
     case X25519LadderSecret;
     case P256ScalarMul;
     case P256ScalarMulSecret;
+    case Ed25519SignSecret;
+    case P256EcdsaSignKSecret;
 }
 
 data TStat [copy] {
@@ -269,7 +273,9 @@ machine batch_count(
         TargetOp::X25519Ladder -> 4u64,
         TargetOp::X25519LadderSecret -> 2u64,
         TargetOp::P256ScalarMul -> 2u64,
-        TargetOp::P256ScalarMulSecret -> 2u64
+        TargetOp::P256ScalarMulSecret -> 2u64,
+        TargetOp::Ed25519SignSecret -> 1u64,
+        TargetOp::P256EcdsaSignKSecret -> 1u64
     }
 }
 
@@ -362,6 +368,22 @@ machine run_once(
             mutable ks: [|secret|::Secret<u8>; 32];
             classify32(secret_bytes, @mutable ks, 0u64);
             let _pt: |p256_point|::SecretProjectivePoint = |p256_point|::scalar_mul_secret(@ks, |p256_point|::generator());
+            |wipe|::wipe_secret(@mutable ks[..]);
+            acc +% 1u64
+        },
+        TargetOp::Ed25519SignSecret -> {
+            mutable ks: [|secret|::Secret<u8>; 32];
+            classify32(secret_bytes, @mutable ks, 0u64);
+            mutable sig: [|secret|::Secret<u8>; 64] = |ed25519|::sign_with_seed_secret(@ks, @peer[..]);
+            |wipe|::wipe_secret(@mutable sig[..]);
+            |wipe|::wipe_secret(@mutable ks[..]);
+            acc +% 1u64
+        },
+        TargetOp::P256EcdsaSignKSecret -> {
+            mutable ks: [|secret|::Secret<u8>; 32];
+            classify32(secret_bytes, @mutable ks, 0u64);
+            mutable out: |p256_ecdsa|::SecretSignOutcome = |p256_ecdsa|::sign_k_secret(@ks, @ks, peer);
+            |wipe|::wipe_secret(@mutable out.signature[..]);
             |wipe|::wipe_secret(@mutable ks[..]);
             acc +% 1u64
         }
@@ -796,8 +818,10 @@ public machine main()
     let r10: bool8 = run_check("x25519::scalarmult_secret", TargetOp::X25519LadderSecret, false, @mutable rng, @mutable sink);
     let r11: bool8 = run_check("p256::scalar_mul", TargetOp::P256ScalarMul, false, @mutable rng, @mutable sink);
     let r12: bool8 = run_check("p256::scalar_mul_secret", TargetOp::P256ScalarMulSecret, false, @mutable rng, @mutable sink);
+    let r13: bool8 = run_check("ed25519::sign_with_seed_secret", TargetOp::Ed25519SignSecret, false, @mutable rng, @mutable sink);
+    let r14: bool8 = run_check("p256::ecdsa_sign_k_secret", TargetOp::P256EcdsaSignKSecret, false, @mutable rng, @mutable sink);
 
-    let all_ok: bool8 = neg_ok && r1 && r2 && r3 && r3b && r4 && r5 && r6 && r7 && r8 && r9 && r10 && r11 && r12;
+    let all_ok: bool8 = neg_ok && r1 && r2 && r3 && r3b && r4 && r5 && r6 && r7 && r8 && r9 && r10 && r11 && r12 && r13 && r14;
     transition all_ok {
         true -> pass_audit(),
         false -> fail_audit()
@@ -806,7 +830,7 @@ public machine main()
     machine pass_audit()
         reaches |process|::StandardOutput
     {
-        |console|::Console::write_line("timing audit passed: negative control caught leak and all 13 primitives satisfied |t| < 4.50");
+        |console|::Console::write_line("timing audit passed: negative control caught leak and all 15 primitives satisfied |t| < 4.50");
     }
 
     machine fail_audit()

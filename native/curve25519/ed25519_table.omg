@@ -7,6 +7,7 @@
 // guaranteeing zero secret-dependent memory indexing and zero secret branches.
 use curve25519/field.omg as fe;
 use {omega}/language/core/proof/foundation.omg as proof;
+use {omega}/language/core/secret.omg;
 
 public data NielsPoint [copy] {
     y_plus_x: |fe|::FieldElement;
@@ -1444,4 +1445,86 @@ public machine select_hi(
     let p14: NielsPoint = ct_select_niels((mask == 14u64) as u64, hi_14(), p13);
     let p15: NielsPoint = ct_select_niels((mask == 15u64) as u64, hi_15(), p14);
     p15
+}
+
+// ---------------------------------------------------------------------------
+// First-class Secret<u64> Niels comb selection (`reaches none`).
+// Linearly scans all 15 public table entries using `|secret|::select`.
+// ---------------------------------------------------------------------------
+
+public data NielsPointSecret [copy] {
+    y_plus_x: |fe|::SecretFieldElement;
+    y_minus_x: |fe|::SecretFieldElement;
+    xy2d: |fe|::SecretFieldElement;
+}
+
+public machine niels_identity_secret(
+) -> NielsPointSecret
+    reaches none
+{
+    NielsPointSecret {
+        y_plus_x: |fe|::one_secret(),
+        y_minus_x: |fe|::one_secret(),
+        xy2d: |fe|::zero_secret()
+    }
+}
+
+machine ct_select_public_niels_secret(
+    flag: |secret|::Secret<bool8>,
+    when_true: NielsPoint,
+    when_false: NielsPointSecret
+) -> NielsPointSecret
+    reaches none
+{
+    NielsPointSecret {
+        y_plus_x: |fe|::ct_select_public_secret(flag, @when_true.y_plus_x, @when_false.y_plus_x),
+        y_minus_x: |fe|::ct_select_public_secret(flag, @when_true.y_minus_x, @when_false.y_minus_x),
+        xy2d: |fe|::ct_select_public_secret(flag, @when_true.xy2d, @when_false.xy2d)
+    }
+}
+
+public machine select_lo_secret(
+    mask: |secret|::Secret<u64>
+) -> NielsPointSecret
+    reaches none
+{
+    let p0: NielsPointSecret = niels_identity_secret();
+    let p1: NielsPointSecret = ct_select_public_niels_secret((mask == (1u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, lo_1(), p0);
+    let p2: NielsPointSecret = ct_select_public_niels_secret((mask == (2u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, lo_2(), p1);
+    let p3: NielsPointSecret = ct_select_public_niels_secret((mask == (3u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, lo_3(), p2);
+    let p4: NielsPointSecret = ct_select_public_niels_secret((mask == (4u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, lo_4(), p3);
+    let p5: NielsPointSecret = ct_select_public_niels_secret((mask == (5u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, lo_5(), p4);
+    let p6: NielsPointSecret = ct_select_public_niels_secret((mask == (6u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, lo_6(), p5);
+    let p7: NielsPointSecret = ct_select_public_niels_secret((mask == (7u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, lo_7(), p6);
+    let p8: NielsPointSecret = ct_select_public_niels_secret((mask == (8u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, lo_8(), p7);
+    let p9: NielsPointSecret = ct_select_public_niels_secret((mask == (9u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, lo_9(), p8);
+    let p10: NielsPointSecret = ct_select_public_niels_secret((mask == (10u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, lo_10(), p9);
+    let p11: NielsPointSecret = ct_select_public_niels_secret((mask == (11u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, lo_11(), p10);
+    let p12: NielsPointSecret = ct_select_public_niels_secret((mask == (12u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, lo_12(), p11);
+    let p13: NielsPointSecret = ct_select_public_niels_secret((mask == (13u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, lo_13(), p12);
+    let p14: NielsPointSecret = ct_select_public_niels_secret((mask == (14u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, lo_14(), p13);
+    ct_select_public_niels_secret((mask == (15u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, lo_15(), p14)
+}
+
+public machine select_hi_secret(
+    mask: |secret|::Secret<u64>
+) -> NielsPointSecret
+    reaches none
+{
+    let p0: NielsPointSecret = niels_identity_secret();
+    let p1: NielsPointSecret = ct_select_public_niels_secret((mask == (1u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, hi_1(), p0);
+    let p2: NielsPointSecret = ct_select_public_niels_secret((mask == (2u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, hi_2(), p1);
+    let p3: NielsPointSecret = ct_select_public_niels_secret((mask == (3u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, hi_3(), p2);
+    let p4: NielsPointSecret = ct_select_public_niels_secret((mask == (4u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, hi_4(), p3);
+    let p5: NielsPointSecret = ct_select_public_niels_secret((mask == (5u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, hi_5(), p4);
+    let p6: NielsPointSecret = ct_select_public_niels_secret((mask == (6u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, hi_6(), p5);
+    let p7: NielsPointSecret = ct_select_public_niels_secret((mask == (7u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, hi_7(), p6);
+    let p8: NielsPointSecret = ct_select_public_niels_secret((mask == (8u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, hi_8(), p7);
+    let p9: NielsPointSecret = ct_select_public_niels_secret((mask == (9u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, hi_9(), p8);
+    let p10: NielsPointSecret = ct_select_public_niels_secret((mask == (10u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, hi_10(), p9);
+    let p11: NielsPointSecret = ct_select_public_niels_secret((mask == (11u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, hi_11(), p10);
+    let p12: NielsPointSecret = ct_select_public_niels_secret((mask == (12u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, hi_12(), p11);
+    let p13: NielsPointSecret = ct_select_public_niels_secret((mask == (13u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, hi_13(), p12);
+    let p14: NielsPointSecret = ct_select_public_niels_secret((mask == (14u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, hi_14(), p13);
+    ct_select_public_niels_secret((mask == (15u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>, hi_15(), p14)
 }
