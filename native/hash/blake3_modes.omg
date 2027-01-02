@@ -1,0 +1,699 @@
+// Pure-Omega (`reaches none`) BLAKE3 keyed MAC and KDF (`derive_key`) modes
+// per the BLAKE3 1.8.2 specification (Sections 2 & 4).
+// Full binary Merkle tree up to 2^32 chunks (4 TiB) with fixed stack storage.
+use mac/comparison.omg;
+use secret.omg as ct_secret;
+use wipe.omg;
+use {omega}/language/core/secret.omg;
+
+public const MAX_BYTES: u64 = 0xffffffffu64 * 1024;
+public domain u64::InputLength requires self <= MAX_BYTES;
+
+const IV0: u32 = 0x6a09e667u32;
+const IV1: u32 = 0xbb67ae85u32;
+const IV2: u32 = 0x3c6ef372u32;
+const IV3: u32 = 0xa54ff53au32;
+const IV4: u32 = 0x510e527fu32;
+const IV5: u32 = 0x9b05688cu32;
+const IV6: u32 = 0x1f83d9abu32;
+const IV7: u32 = 0x5be0cd19u32;
+
+const CHUNK_START: u32 = 1u32;
+const CHUNK_END: u32 = 2u32;
+const PARENT: u32 = 4u32;
+const ROOT: u32 = 8u32;
+const KEYED_HASH: u32 = 16u32;
+const DERIVE_KEY_CONTEXT: u32 = 32u32;
+const DERIVE_KEY_MATERIAL: u32 = 64u32;
+
+public data Key<'storage> {
+    bytes: @'storage [u8; 32];
+}
+
+public data Tag [copy] {
+    bytes: [u8; 32];
+}
+
+data ModeHasher
+    requires block_len <= 64
+    requires blocks_compressed <= 15
+    requires stack_len <= 33
+{
+    key_words: [u32; 8];
+    cv: [u32; 8];
+    block: [u8; 64];
+    block_len: u64;
+    blocks_compressed: u64;
+    chunk_counter: u64;
+    flags: u32;
+    stack: [u32; 264];
+    stack_len: u64;
+}
+
+machine rotr32(
+    x: u32,
+    n: u32
+) -> u32
+    requires n > 0u32 && n < 32u32
+    reaches none
+{
+    (x >> n) | (x <<% (32u32 - n))
+}
+
+machine load_le32_block(
+    block: @[u8; 64],
+    off: u64
+) -> u32
+    requires off <= 60
+    reaches none
+{
+    (block[off] as u32) | ((block[off + 1] as u32) <<% 8u32) | ((block[off + 2] as u32) <<% 16u32) | ((block[off + 3] as u32) <<% 24u32)
+}
+
+machine load_le32_key(
+    key: @[u8; 32],
+    off: u64
+) -> u32
+    requires off <= 28
+    reaches none
+{
+    (key[off] as u32) | ((key[off + 1] as u32) <<% 8u32) | ((key[off + 2] as u32) <<% 16u32) | ((key[off + 3] as u32) <<% 24u32)
+}
+
+machine store_le32(
+    out: @mutable [u8; 32],
+    off: u64,
+    w: u32
+)
+    requires off <= 28
+    reaches none
+{
+    out[off] = (w & 0xffu32) as u8;
+    out[off + 1] = ((w >> 8u32) & 0xffu32) as u8;
+    out[off + 2] = ((w >> 16u32) & 0xffu32) as u8;
+    out[off + 3] = ((w >> 24u32) & 0xffu32) as u8;
+}
+
+machine g(
+    st: @mutable [u32; 16],
+    a: u64,
+    b: u64,
+    c: u64,
+    d: u64,
+    mx: u32,
+    my: u32
+)
+    requires a < 16 && b < 16 && c < 16 && d < 16
+    reaches none
+{
+    let sa1: u32 = st[a] +% st[b] +% mx;
+    let sd1: u32 = rotr32(st[d] ^ sa1, 16u32);
+    let sc1: u32 = st[c] +% sd1;
+    let sb1: u32 = rotr32(st[b] ^ sc1, 12u32);
+    let sa2: u32 = sa1 +% sb1 +% my;
+    let sd2: u32 = rotr32(sd1 ^ sa2, 8u32);
+    let sc2: u32 = sc1 +% sd2;
+    let sb2: u32 = rotr32(sb1 ^ sc2, 7u32);
+    st[a] = sa2;
+    st[b] = sb2;
+    st[c] = sc2;
+    st[d] = sd2;
+}
+
+machine round(
+    st: @mutable [u32; 16],
+    m: @[u32; 16]
+)
+    reaches none
+{
+    g(st, 0, 4, 8, 12, m[0], m[1]);
+    g(st, 1, 5, 9, 13, m[2], m[3]);
+    g(st, 2, 6, 10, 14, m[4], m[5]);
+    g(st, 3, 7, 11, 15, m[6], m[7]);
+    g(st, 0, 5, 10, 15, m[8], m[9]);
+    g(st, 1, 6, 11, 12, m[10], m[11]);
+    g(st, 2, 7, 8, 13, m[12], m[13]);
+    g(st, 3, 4, 9, 14, m[14], m[15]);
+}
+
+machine permute(
+    m: @[u32; 16]
+) -> [u32; 16]
+    reaches none
+{
+    [
+        m[2],
+        m[6],
+        m[3],
+        m[10],
+        m[7],
+        m[0],
+        m[4],
+        m[13],
+        m[1],
+        m[11],
+        m[12],
+        m[5],
+        m[9],
+        m[14],
+        m[15],
+        m[8]
+    ]
+}
+
+machine compress_words(
+    cv: @[u32; 8],
+    m0: @[u32; 16],
+    counter: u64,
+    block_len: u32,
+    flags: u32
+) -> [u32; 8]
+    reaches none
+{
+    mutable st: [u32; 16] = [
+        cv[0],
+        cv[1],
+        cv[2],
+        cv[3],
+        cv[4],
+        cv[5],
+        cv[6],
+        cv[7],
+        IV0,
+        IV1,
+        IV2,
+        IV3,
+        (counter & 0xffffffffu64) as u32,
+        ((counter >> 32u64) & 0xffffffffu64) as u32,
+        block_len,
+        flags
+    ];
+    round(@mutable st, m0);
+    let m1: [u32; 16] = permute(m0);
+    round(@mutable st, @m1);
+    let m2: [u32; 16] = permute(@m1);
+    round(@mutable st, @m2);
+    let m3: [u32; 16] = permute(@m2);
+    round(@mutable st, @m3);
+    let m4: [u32; 16] = permute(@m3);
+    round(@mutable st, @m4);
+    let m5: [u32; 16] = permute(@m4);
+    round(@mutable st, @m5);
+    let m6: [u32; 16] = permute(@m5);
+    round(@mutable st, @m6);
+    [
+        st[0] ^ st[8],
+        st[1] ^ st[9],
+        st[2] ^ st[10],
+        st[3] ^ st[11],
+        st[4] ^ st[12],
+        st[5] ^ st[13],
+        st[6] ^ st[14],
+        st[7] ^ st[15]
+    ]
+}
+
+machine block_to_words(
+    block: @[u8; 64]
+) -> [u32; 16]
+    reaches none
+{
+    [
+        load_le32_block(block, 0),
+        load_le32_block(block, 4),
+        load_le32_block(block, 8),
+        load_le32_block(block, 12),
+        load_le32_block(block, 16),
+        load_le32_block(block, 20),
+        load_le32_block(block, 24),
+        load_le32_block(block, 28),
+        load_le32_block(block, 32),
+        load_le32_block(block, 36),
+        load_le32_block(block, 40),
+        load_le32_block(block, 44),
+        load_le32_block(block, 48),
+        load_le32_block(block, 52),
+        load_le32_block(block, 56),
+        load_le32_block(block, 60)
+    ]
+}
+
+machine parent_cv(
+    left: @[u32; 8],
+    right: @[u32; 8],
+    key_words: @[u32; 8],
+    flags: u32
+) -> [u32; 8]
+    reaches none
+{
+    let msg: [u32; 16] = [
+        left[0],
+        left[1],
+        left[2],
+        left[3],
+        left[4],
+        left[5],
+        left[6],
+        left[7],
+        right[0],
+        right[1],
+        right[2],
+        right[3],
+        right[4],
+        right[5],
+        right[6],
+        right[7]
+    ];
+    compress_words(key_words, @msg, 0u64, 64u32, flags | PARENT)
+}
+
+machine zero_block64(
+    block: @mutable [u8; 64],
+    idx: u64
+)
+    requires idx <= 64
+    terminates by 64 - idx
+    reaches none
+{
+    transition idx < 64 {
+        true -> step(block, idx),
+        false -> {}
+    }
+
+    machine step(
+        block: @mutable [u8; 64],
+        idx: u64
+    )
+        requires idx < 64
+        terminates by 64 - idx
+        reaches none
+    {
+        block[idx] = 0u8;
+        zero_block64(block, idx + 1)
+    }
+}
+
+machine init_mode(
+    key_words: [u32; 8],
+    flags: u32
+) -> ModeHasher
+    reaches none
+{
+    mutable h: ModeHasher;
+    h.key_words = key_words;
+    h.cv = key_words;
+    h.block_len = 0;
+    h.blocks_compressed = 0;
+    h.chunk_counter = 0;
+    h.flags = flags;
+    h.stack_len = 0;
+    h
+}
+
+machine push_stack(
+    h: @mutable ModeHasher,
+    cv: @[u32; 8]
+)
+    requires h.stack_len < 33
+    reaches none
+{
+    let base: u64 = h.stack_len * 8;
+    h.stack[base] = cv[0];
+    h.stack[base + 1] = cv[1];
+    h.stack[base + 2] = cv[2];
+    h.stack[base + 3] = cv[3];
+    h.stack[base + 4] = cv[4];
+    h.stack[base + 5] = cv[5];
+    h.stack[base + 6] = cv[6];
+    h.stack[base + 7] = cv[7];
+    h.stack_len = h.stack_len + 1;
+}
+
+machine pop_stack(
+    h: @mutable ModeHasher
+) -> [u32; 8]
+    requires h.stack_len > 0 && h.stack_len <= 33
+    reaches none
+{
+    let next_len: u64 = h.stack_len - 1;
+    let base: u64 = next_len * 8;
+    h.stack_len = next_len;
+    [
+        h.stack[base],
+        h.stack[base + 1],
+        h.stack[base + 2],
+        h.stack[base + 3],
+        h.stack[base + 4],
+        h.stack[base + 5],
+        h.stack[base + 6],
+        h.stack[base + 7]
+    ]
+}
+
+machine add_chunk_cv(
+    h: @mutable ModeHasher,
+    new_cv: [u32; 8],
+    total_chunks: u64
+)
+    requires h.stack_len <= 32
+    reaches none
+{
+    let merged: [u32; 8] = merge_loop(h, new_cv, total_chunks, 33);
+    match h.stack_len < 33 {
+        true -> push_stack(h, @merged),
+        false -> {}
+    };
+
+    machine merge_loop(
+        h: @mutable ModeHasher,
+        cur_cv: [u32; 8],
+        tc: u64,
+        fuel: u64
+    ) -> [u32; 8]
+        requires h.stack_len <= 33
+        terminates by fuel
+        reaches none
+    {
+        transition fuel > 0 && (tc & 1u64) == 0u64 && h.stack_len > 0 {
+            true -> step(h, cur_cv, tc, fuel),
+            false -> cur_cv
+        }
+
+        machine step(
+            h: @mutable ModeHasher,
+            cur_cv: [u32; 8],
+            tc: u64,
+            fuel: u64
+        ) -> [u32; 8]
+            requires fuel > 0 && h.stack_len > 0 && h.stack_len <= 33
+            terminates by fuel
+            reaches none
+        {
+            let left: [u32; 8] = pop_stack(h);
+            let next_cv: [u32; 8] = parent_cv(@left, @cur_cv, @h.key_words, h.flags);
+            merge_loop(h, next_cv, tc >> 1u64, fuel - 1)
+        }
+    }
+}
+
+machine compress_full_block(
+    h: @mutable ModeHasher
+)
+    reaches none
+{
+    let words: [u32; 16] = block_to_words(@h.block);
+    let start_flag: u32 = match h.blocks_compressed == 0 {
+        true -> CHUNK_START,
+        false -> 0u32
+    };
+    let end_flag: u32 = match h.blocks_compressed >= 15 {
+        true -> CHUNK_END,
+        false -> 0u32
+    };
+    let next_cv: [u32; 8] = compress_words(@h.cv, @words, h.chunk_counter, 64u32, h.flags | start_flag | end_flag);
+    zero_block64(@mutable h.block, 0);
+    h.block_len = 0;
+    match h.blocks_compressed >= 15 {
+        true -> {
+            let next_counter: u64 = h.chunk_counter +| 1;
+            match h.stack_len <= 32 {
+                true -> add_chunk_cv(h, next_cv, next_counter),
+                false -> {}
+            };
+            h.cv = h.key_words;
+            h.blocks_compressed = 0;
+            h.chunk_counter = next_counter;
+        },
+        false -> {
+            h.cv = next_cv;
+            h.blocks_compressed = h.blocks_compressed + 1;
+        }
+    };
+}
+
+machine update_mode(
+    h: @mutable ModeHasher,
+    input: @[u8],
+    offset: u64
+)
+    requires offset <= input.length
+    terminates by input.length - offset
+    reaches none
+{
+    transition offset < input.length {
+        true -> step(h, input, offset),
+        false -> {}
+    }
+
+    machine step(
+        h: @mutable ModeHasher,
+        input: @[u8],
+        offset: u64
+    )
+        requires offset < input.length
+        terminates by input.length - offset
+        reaches none
+    {
+        match h.block_len == 64 {
+            true -> compress_full_block(h),
+            false -> {}
+        };
+        let pos: u64 = h.block_len;
+        match pos < 64 {
+            true -> {
+                h.block[pos] = input[offset];
+                h.block_len = pos + 1;
+            },
+            false -> {}
+        };
+        update_mode(h, input, offset + 1)
+    }
+}
+
+machine finalize_words(
+    h: @mutable ModeHasher
+) -> [u32; 8]
+    reaches none
+{
+    let words: [u32; 16] = block_to_words(@h.block);
+    let start_flag: u32 = match h.blocks_compressed == 0 {
+        true -> CHUNK_START,
+        false -> 0u32
+    };
+    let chunk_flags: u32 = h.flags | start_flag | CHUNK_END;
+    let blen: u32 = h.block_len as u32;
+    transition h.stack_len == 0 {
+        true -> compress_words(@h.cv, @words, h.chunk_counter, blen, chunk_flags | ROOT),
+        false -> finish_with_stack(h, @words, blen, chunk_flags)
+    }
+
+    machine finish_with_stack(
+        h: @mutable ModeHasher,
+        words: @[u32; 16],
+        blen: u32,
+        chunk_flags: u32
+    ) -> [u32; 8]
+        reaches none
+    {
+        let chunk_out: [u32; 8] = compress_words(@h.cv, words, h.chunk_counter, blen, chunk_flags);
+        fold_stack(h, chunk_out, 33)
+    }
+
+    machine fold_stack(
+        h: @mutable ModeHasher,
+        cur: [u32; 8],
+        fuel: u64
+    ) -> [u32; 8]
+        terminates by fuel
+        reaches none
+    {
+        transition fuel > 0 && h.stack_len > 0 && h.stack_len <= 33 {
+            true -> step(h, cur, fuel),
+            false -> cur
+        }
+
+        machine step(
+            h: @mutable ModeHasher,
+            cur: [u32; 8],
+            fuel: u64
+        ) -> [u32; 8]
+            requires fuel > 0 && h.stack_len > 0 && h.stack_len <= 33
+            terminates by fuel
+            reaches none
+        {
+            let left: [u32; 8] = pop_stack(h);
+            let is_root: bool8 = h.stack_len == 0;
+            let extra: u32 = match is_root {
+                true -> PARENT | ROOT,
+                false -> PARENT
+            };
+            let msg: [u32; 16] = [
+                left[0],
+                left[1],
+                left[2],
+                left[3],
+                left[4],
+                left[5],
+                left[6],
+                left[7],
+                cur[0],
+                cur[1],
+                cur[2],
+                cur[3],
+                cur[4],
+                cur[5],
+                cur[6],
+                cur[7]
+            ];
+            let next: [u32; 8] = compress_words(@h.key_words, @msg, 0u64, 64u32, h.flags | extra);
+            fold_stack(h, next, fuel - 1)
+        }
+    }
+}
+
+machine words_to_bytes32(
+    w: @[u32; 8]
+) -> [u8; 32]
+    reaches none
+{
+    mutable out: [u8; 32];
+    store_le32(@mutable out, 0, w[0]);
+    store_le32(@mutable out, 4, w[1]);
+    store_le32(@mutable out, 8, w[2]);
+    store_le32(@mutable out, 12, w[3]);
+    store_le32(@mutable out, 16, w[4]);
+    store_le32(@mutable out, 20, w[5]);
+    store_le32(@mutable out, 24, w[6]);
+    store_le32(@mutable out, 28, w[7]);
+    out
+}
+
+machine key_to_words(
+    key: @[u8; 32]
+) -> [u32; 8]
+    reaches none
+{
+    [
+        load_le32_key(key, 0),
+        load_le32_key(key, 4),
+        load_le32_key(key, 8),
+        load_le32_key(key, 12),
+        load_le32_key(key, 16),
+        load_le32_key(key, 20),
+        load_le32_key(key, 24),
+        load_le32_key(key, 28)
+    ]
+}
+
+// BLAKE3 keyed hash (32-byte key, 32-byte MAC tag).
+public machine keyed_hash(
+    key: @[u8; 32],
+    message: @[u8]
+) -> [u8; 32]
+    requires message.length in InputLength
+    reaches none
+{
+    mutable h: ModeHasher = init_mode(key_to_words(key), KEYED_HASH);
+    update_mode(@mutable h, message, 0);
+    let w: [u32; 8] = finalize_words(@mutable h);
+    |wipe|::wipe(@mutable h.block[..]);
+    words_to_bytes32(@w)
+}
+
+public machine sign<'s>(
+    key: @Key<'s>,
+    message: @[u8]
+) -> Tag
+    requires message.length in InputLength
+    reaches none
+{
+    Tag { bytes: keyed_hash(key.bytes, message) }
+}
+
+public machine accept<'s>(
+    key: @Key<'s>,
+    message: @[u8],
+    tag: @Tag
+) -> bool8
+    requires message.length in InputLength
+    reaches none
+{
+    let expected: [u8; 32] = keyed_hash(key.bytes, message);
+    |comparison|::equal32(@expected, @tag.bytes)
+}
+
+public machine accept_secret<'s>(
+    key: @Key<'s>,
+    message: @[u8],
+    tag: @Tag
+) -> |secret|::Secret<bool8>
+    requires message.length in InputLength
+    reaches none
+{
+    let expected: [u8; 32] = keyed_hash(key.bytes, message);
+    |ct_secret|::equal32_secret(@expected, @tag.bytes)
+}
+
+// BLAKE3 derive_key mode (Section 4): hashes context under DERIVE_KEY_CONTEXT
+// to obtain a 256-bit context key, then hashes key_material under DERIVE_KEY_MATERIAL.
+public machine derive_key(
+    context: @[u8],
+    key_material: @[u8]
+) -> [u8; 32]
+    requires context.length in InputLength && key_material.length in InputLength
+    reaches none
+{
+    let iv: [u32; 8] = [IV0, IV1, IV2, IV3, IV4, IV5, IV6, IV7];
+    mutable ctx_h: ModeHasher = init_mode(iv, DERIVE_KEY_CONTEXT);
+    update_mode(@mutable ctx_h, context, 0);
+    let ctx_key: [u32; 8] = finalize_words(@mutable ctx_h);
+    |wipe|::wipe(@mutable ctx_h.block[..]);
+    mutable mat_h: ModeHasher = init_mode(ctx_key, DERIVE_KEY_MATERIAL);
+    update_mode(@mutable mat_h, key_material, 0);
+    let out_words: [u32; 8] = finalize_words(@mutable mat_h);
+    |wipe|::wipe(@mutable mat_h.block[..]);
+    words_to_bytes32(@out_words)
+}
+
+// Opt-in secret-typed BLAKE3 derive_key returning `[Secret<u8>; 32]` (`reaches none`).
+public machine derive_key_secret(
+    context: @[u8],
+    key_material: @[u8]
+) -> [|secret|::Secret<u8>; 32]
+    requires context.length in InputLength && key_material.length in InputLength
+    reaches none
+{
+    mutable raw: [u8; 32] = derive_key(context, key_material);
+    mutable out: [|secret|::Secret<u8>; 32];
+    classify32(@raw, @mutable out, 0);
+    |wipe|::wipe(@mutable raw[..]);
+    out
+
+    machine classify32(
+        src: @[u8; 32],
+        dst: @mutable [|secret|::Secret<u8>; 32],
+        idx: u64
+    )
+        requires idx <= 32
+        terminates by 32 - idx
+        reaches none
+    {
+        transition idx < 32 {
+            true -> step(src, dst, idx),
+            false -> {}
+        }
+
+        machine step(
+            src: @[u8; 32],
+            dst: @mutable [|secret|::Secret<u8>; 32],
+            idx: u64
+        )
+            requires idx < 32
+            terminates by 32 - idx
+            reaches none
+        {
+            dst[idx] = src[idx] as |secret|::Secret<u8>;
+            classify32(src, dst, idx + 1)
+        }
+    }
+}

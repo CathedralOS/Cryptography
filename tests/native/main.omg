@@ -4,6 +4,7 @@ use {crypto_native}/mac/hmac_sha512.omg as wide_mac;
 use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
 use {omega}/language/core/collections/slice.omg;
 use kmac_vectors.omg;
+use kdf_mac_vectors.omg;
 use stream.omg;
 
 machine main()
@@ -27,6 +28,7 @@ machine main()
     hmac_vectors();
     hkdf_vectors();
     |kmac_vectors|::run();
+    |kdf_mac_vectors|::run();
     |stream|::run();
 }
 

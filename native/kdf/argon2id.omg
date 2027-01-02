@@ -1,0 +1,1691 @@
+// RFC 9106 Argon2id (version 0x13, type 2) memory-hard password KDF (`reaches none`).
+// Allocation-free: the caller supplies a mutable `u64` workspace slice of at
+// least `required_workspace_words(memory_kib, lanes)` words (128 u64s per 1 KiB
+// block). Every working block and the caller workspace are observably zeroized
+// before returning. Zero hardware division instructions (uses shift-subtract
+// quotient/remainder for public lane parameters).
+use wipe.omg;
+use {omega}/language/core/secret.omg;
+
+public const VERSION: u32 = 0x13u32;
+public const TYPE_ARGON2ID: u32 = 2u32;
+public const BLOCK_WORDS: u64 = 128;
+public const MAX_TAG_BYTES: u64 = 1024;
+public const MAX_LANES: u64 = 256;
+public const MAX_PASSES: u64 = 1024;
+
+public domain u64::TagLength requires self >= 4 && self <= MAX_TAG_BYTES;
+public domain u64::Lanes requires self >= 1 && self <= MAX_LANES;
+public domain u64::Passes requires self >= 1 && self <= MAX_PASSES;
+
+// ---------------------------------------------------------------------------
+// Internal RFC 7693 BLAKE2b (unkeyed, 1..64 byte output) for Argon2id H_0 / H'
+// ---------------------------------------------------------------------------
+
+const B2B_IV0: u64 = 0x6a09e667f3bcc908u64;
+const B2B_IV1: u64 = 0xbb67ae8584caa73bu64;
+const B2B_IV2: u64 = 0x3c6ef372fe94f82bu64;
+const B2B_IV3: u64 = 0xa54ff53a5f1d36f1u64;
+const B2B_IV4: u64 = 0x510e527fade682d1u64;
+const B2B_IV5: u64 = 0x9b05688c2b3e6c1fu64;
+const B2B_IV6: u64 = 0x1f83d9abfb41bd6bu64;
+const B2B_IV7: u64 = 0x5be0cd19137e2179u64;
+
+data Blake2bState
+    requires buf_len <= 128
+{
+    h: [u64; 8];
+    buf: [u8; 128];
+    buf_len: u64;
+    t_lo: u64;
+    t_hi: u64;
+    out_len: u64;
+}
+
+machine rotr64(
+    x: u64,
+    n: u64
+) -> u64
+    requires n > 0 && n < 64
+    reaches none
+{
+    (x >> n) | (x <<% (64 - n))
+}
+
+machine load_le64_128(
+    buf: @[u8; 128],
+    off: u64
+) -> u64
+    requires off <= 120
+    reaches none
+{
+    (buf[off] as u64) | ((buf[off + 1] as u64) <<% 8u64) | ((buf[off + 2] as u64) <<% 16u64) | ((buf[off + 3] as u64) <<% 24u64) | ((buf[off + 4] as u64) <<% 32u64) | ((buf[off + 5] as u64) <<% 40u64) | ((buf[off + 6] as u64) <<% 48u64) | ((buf[off + 7] as u64) <<% 56u64)
+}
+
+machine store_le64_64(
+    out: @mutable [u8; 64],
+    off: u64,
+    w: u64
+)
+    requires off <= 56
+    reaches none
+{
+    out[off] = (w & 0xffu64) as u8;
+    out[off + 1] = ((w >> 8u64) & 0xffu64) as u8;
+    out[off + 2] = ((w >> 16u64) & 0xffu64) as u8;
+    out[off + 3] = ((w >> 24u64) & 0xffu64) as u8;
+    out[off + 4] = ((w >> 32u64) & 0xffu64) as u8;
+    out[off + 5] = ((w >> 40u64) & 0xffu64) as u8;
+    out[off + 6] = ((w >> 48u64) & 0xffu64) as u8;
+    out[off + 7] = ((w >> 56u64) & 0xffu64) as u8;
+}
+
+machine b2b_g(
+    v: @mutable [u64; 16],
+    a: u64,
+    b: u64,
+    c: u64,
+    d: u64,
+    x: u64,
+    y: u64
+)
+    requires a < 16 && b < 16 && c < 16 && d < 16
+    reaches none
+{
+    let va1: u64 = v[a] +% v[b] +% x;
+    let vd1: u64 = rotr64(v[d] ^ va1, 32);
+    let vc1: u64 = v[c] +% vd1;
+    let vb1: u64 = rotr64(v[b] ^ vc1, 24);
+    let va2: u64 = va1 +% vb1 +% y;
+    let vd2: u64 = rotr64(vd1 ^ va2, 16);
+    let vc2: u64 = vc1 +% vd2;
+    let vb2: u64 = rotr64(vb1 ^ vc2, 63);
+    v[a] = va2;
+    v[b] = vb2;
+    v[c] = vc2;
+    v[d] = vd2;
+}
+
+machine b2b_round(
+    v: @mutable [u64; 16],
+    m: @[u64; 16],
+    r: u64
+)
+    requires r < 12
+    reaches none
+{
+    let s: [u64; 16] = match r {
+        0 -> [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        1 -> [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+        2 -> [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+        3 -> [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+        4 -> [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+        5 -> [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+        6 -> [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+        7 -> [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+        8 -> [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+        9 -> [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
+        10 -> [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        _ -> [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3]
+    };
+    b2b_g(v, 0, 4, 8, 12, m[s[0]], m[s[1]]);
+    b2b_g(v, 1, 5, 9, 13, m[s[2]], m[s[3]]);
+    b2b_g(v, 2, 6, 10, 14, m[s[4]], m[s[5]]);
+    b2b_g(v, 3, 7, 11, 15, m[s[6]], m[s[7]]);
+    b2b_g(v, 0, 5, 10, 15, m[s[8]], m[s[9]]);
+    b2b_g(v, 1, 6, 11, 12, m[s[10]], m[s[11]]);
+    b2b_g(v, 2, 7, 8, 13, m[s[12]], m[s[13]]);
+    b2b_g(v, 3, 4, 9, 14, m[s[14]], m[s[15]]);
+}
+
+machine b2b_compress(
+    st: @mutable Blake2bState,
+    is_last: bool8
+)
+    reaches none
+{
+    let m: [u64; 16] = [
+        load_le64_128(@st.buf, 0),
+        load_le64_128(@st.buf, 8),
+        load_le64_128(@st.buf, 16),
+        load_le64_128(@st.buf, 24),
+        load_le64_128(@st.buf, 32),
+        load_le64_128(@st.buf, 40),
+        load_le64_128(@st.buf, 48),
+        load_le64_128(@st.buf, 56),
+        load_le64_128(@st.buf, 64),
+        load_le64_128(@st.buf, 72),
+        load_le64_128(@st.buf, 80),
+        load_le64_128(@st.buf, 88),
+        load_le64_128(@st.buf, 96),
+        load_le64_128(@st.buf, 104),
+        load_le64_128(@st.buf, 112),
+        load_le64_128(@st.buf, 120)
+    ];
+    let f0: u64 = match is_last {
+        true -> 0xffffffffffffffffu64,
+        false -> 0u64
+    };
+    mutable v: [u64; 16] = [
+        st.h[0],
+        st.h[1],
+        st.h[2],
+        st.h[3],
+        st.h[4],
+        st.h[5],
+        st.h[6],
+        st.h[7],
+        B2B_IV0,
+        B2B_IV1,
+        B2B_IV2,
+        B2B_IV3,
+        B2B_IV4 ^ st.t_lo,
+        B2B_IV5 ^ st.t_hi,
+        B2B_IV6 ^ f0,
+        B2B_IV7
+    ];
+    b2b_round(@mutable v, @m, 0);
+    b2b_round(@mutable v, @m, 1);
+    b2b_round(@mutable v, @m, 2);
+    b2b_round(@mutable v, @m, 3);
+    b2b_round(@mutable v, @m, 4);
+    b2b_round(@mutable v, @m, 5);
+    b2b_round(@mutable v, @m, 6);
+    b2b_round(@mutable v, @m, 7);
+    b2b_round(@mutable v, @m, 8);
+    b2b_round(@mutable v, @m, 9);
+    b2b_round(@mutable v, @m, 10);
+    b2b_round(@mutable v, @m, 11);
+    st.h[0] = st.h[0] ^ v[0] ^ v[8];
+    st.h[1] = st.h[1] ^ v[1] ^ v[9];
+    st.h[2] = st.h[2] ^ v[2] ^ v[10];
+    st.h[3] = st.h[3] ^ v[3] ^ v[11];
+    st.h[4] = st.h[4] ^ v[4] ^ v[12];
+    st.h[5] = st.h[5] ^ v[5] ^ v[13];
+    st.h[6] = st.h[6] ^ v[6] ^ v[14];
+    st.h[7] = st.h[7] ^ v[7] ^ v[15];
+}
+
+machine b2b_init(
+    out_len: u64
+) -> Blake2bState
+    requires out_len >= 1 && out_len <= 64
+    reaches none
+{
+    mutable st: Blake2bState;
+    st.h[0] = B2B_IV0 ^ 0x01010000u64 ^ out_len;
+    st.h[1] = B2B_IV1;
+    st.h[2] = B2B_IV2;
+    st.h[3] = B2B_IV3;
+    st.h[4] = B2B_IV4;
+    st.h[5] = B2B_IV5;
+    st.h[6] = B2B_IV6;
+    st.h[7] = B2B_IV7;
+    st.buf_len = 0;
+    st.t_lo = 0;
+    st.t_hi = 0;
+    st.out_len = out_len;
+    st
+}
+
+machine b2b_add_len(
+    st: @mutable Blake2bState,
+    inc: u64
+)
+    reaches none
+{
+    let next: u64 = st.t_lo +% inc;
+    match next < st.t_lo {
+        true -> {
+            st.t_hi = st.t_hi +% 1u64;
+        },
+        false -> {}
+    };
+    st.t_lo = next;
+}
+
+machine b2b_update(
+    st: @mutable Blake2bState,
+    data: @[u8],
+    offset: u64
+)
+    requires offset <= data.length
+    terminates by data.length - offset
+    reaches none
+{
+    transition offset < data.length {
+        true -> step(st, data, offset),
+        false -> {}
+    }
+
+    machine step(
+        st: @mutable Blake2bState,
+        data: @[u8],
+        offset: u64
+    )
+        requires offset < data.length
+        terminates by data.length - offset
+        reaches none
+    {
+        match st.buf_len == 128 {
+            true -> {
+                b2b_add_len(st, 128);
+                b2b_compress(st, false);
+                st.buf_len = 0;
+            },
+            false -> {}
+        };
+        let pos: u64 = st.buf_len;
+        st.buf[pos] = data[offset];
+        st.buf_len = pos + 1;
+        b2b_update(st, data, offset + 1)
+    }
+}
+
+machine b2b_update_le32(
+    st: @mutable Blake2bState,
+    v: u32
+)
+    reaches none
+{
+    let b: [u8; 4] = [
+        (v & 0xffu32) as u8,
+        ((v >> 8u32) & 0xffu32) as u8,
+        ((v >> 16u32) & 0xffu32) as u8,
+        ((v >> 24u32) & 0xffu32) as u8
+    ];
+    b2b_update(st, @b[..], 0);
+}
+
+machine zero_buf_from(
+    buf: @mutable [u8; 128],
+    idx: u64
+)
+    requires idx <= 128
+    terminates by 128 - idx
+    reaches none
+{
+    transition idx < 128 {
+        true -> step(buf, idx),
+        false -> {}
+    }
+
+    machine step(
+        buf: @mutable [u8; 128],
+        idx: u64
+    )
+        requires idx < 128
+        terminates by 128 - idx
+        reaches none
+    {
+        buf[idx] = 0u8;
+        zero_buf_from(buf, idx + 1)
+    }
+}
+
+machine b2b_finalize64(
+    st: @mutable Blake2bState
+) -> [u8; 64]
+    reaches none
+{
+    b2b_add_len(st, st.buf_len);
+    zero_buf_from(@mutable st.buf, st.buf_len);
+    b2b_compress(st, true);
+    mutable out: [u8; 64];
+    store_le64_64(@mutable out, 0, st.h[0]);
+    store_le64_64(@mutable out, 8, st.h[1]);
+    store_le64_64(@mutable out, 16, st.h[2]);
+    store_le64_64(@mutable out, 24, st.h[3]);
+    store_le64_64(@mutable out, 32, st.h[4]);
+    store_le64_64(@mutable out, 40, st.h[5]);
+    store_le64_64(@mutable out, 48, st.h[6]);
+    store_le64_64(@mutable out, 56, st.h[7]);
+    |wipe|::wipe(@mutable st.buf[..]);
+    out
+}
+
+machine b2b_hash64(
+    input: @[u8; 64],
+    out_len: u64
+) -> [u8; 64]
+    requires out_len >= 1 && out_len <= 64
+    reaches none
+{
+    mutable st: Blake2bState = b2b_init(out_len);
+    b2b_update(@mutable st, @input[..], 0);
+    b2b_finalize64(@mutable st)
+}
+
+// ---------------------------------------------------------------------------
+// Zero-div public integer helpers for Argon2id geometry
+// ---------------------------------------------------------------------------
+
+// Public floor division `n / d` without hardware `div` instruction.
+machine div_u64_nodiv(
+    n: u64,
+    d: u64
+) -> u64
+    requires d > 0
+    reaches none
+{
+    step(n, d, 64, 0, 0)
+
+    machine step(
+        n: u64,
+        d: u64,
+        remaining: u64,
+        rem: u64,
+        quot: u64
+    ) -> u64
+        requires d > 0 && remaining <= 64
+        terminates by remaining
+        reaches none
+    {
+        transition remaining == 0 {
+            true -> quot,
+            false -> bit(n, d, remaining - 1, rem, quot)
+        }
+    }
+
+    machine bit(
+        n: u64,
+        d: u64,
+        shift: u64,
+        rem: u64,
+        quot: u64
+    ) -> u64
+        requires d > 0 && shift < 64
+        terminates by shift + 1
+        reaches none
+    {
+        let next_rem: u64 = (rem <<% 1u64) | ((n >> shift) & 1u64);
+        transition next_rem >= d {
+            true -> step(n, d, shift, next_rem - d, (quot <<% 1u64) | 1u64),
+            false -> step(n, d, shift, next_rem, quot <<% 1u64)
+        }
+    }
+}
+
+machine mod_u64_nodiv(
+    n: u64,
+    d: u64
+) -> u64
+    requires d > 0
+    ensures result < d
+    reaches none
+{
+    step(n, d, 64, 0)
+
+    machine step(
+        n: u64,
+        d: u64,
+        remaining: u64,
+        rem: u64
+    ) -> u64
+        requires d > 0 && remaining <= 64 && rem < d
+        ensures result < d
+        terminates by remaining
+        reaches none
+    {
+        transition remaining == 0 {
+            true -> rem,
+            false -> bit(n, d, remaining - 1, rem)
+        }
+    }
+
+    machine bit(
+        n: u64,
+        d: u64,
+        shift: u64,
+        rem: u64
+    ) -> u64
+        requires d > 0 && shift < 64 && rem < d
+        ensures result < d
+        terminates by shift + 1
+        reaches none
+    {
+        // Since rem < d and d <= 256 (lanes), (rem << 1) | bit < 2*d < 2^64.
+        let shifted: u64 = (rem <<% 1u64) | ((n >> shift) & 1u64);
+        let next_rem: u64 = match shifted >= d && shifted - d < d {
+            true -> shifted - d,
+            false ->
+                match shifted < d {
+                    true -> shifted,
+                    false -> 0
+                }
+        };
+        step(n, d, shift, next_rem)
+    }
+}
+
+// Required workspace length in `u64` words for `(memory_kib, lanes)`.
+// Returns 0 if parameters are invalid (`lanes` out of range or `memory_kib < 8 * lanes`).
+public machine required_workspace_words(
+    memory_kib: u64,
+    lanes: u64
+) -> u64
+    reaches none
+{
+    transition lanes in Lanes && memory_kib >= 8 * lanes && memory_kib <= 1048576 {
+        false -> 0,
+        true -> compute_words(memory_kib, lanes)
+    }
+
+    machine compute_words(
+        memory_kib: u64,
+        lanes: u64
+    ) -> u64
+        requires lanes in Lanes && memory_kib >= 8 * lanes && memory_kib <= 1048576
+        reaches none
+    {
+        let sync: u64 = 4 * lanes;
+        let segs: u64 = div_u64_nodiv(memory_kib, sync);
+        transition segs <= 262144 {
+            true -> segs * sync * BLOCK_WORDS,
+            false -> 0
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RFC 9106 §3.5 Argon2 compression function G(X, Y)
+// ---------------------------------------------------------------------------
+
+machine f_blamka(
+    x: u64,
+    y: u64
+) -> u64
+    reaches none
+{
+    let xl: u64 = x & 0xffffffffu64;
+    let yl: u64 = y & 0xffffffffu64;
+    let prod: u64 = xl *% yl;
+    x +% y +% (prod <<% 1u64)
+}
+
+machine gb(
+    b: @mutable [u64; 128],
+    i0: u64,
+    i1: u64,
+    i2: u64,
+    i3: u64
+)
+    requires i0 < 128 && i1 < 128 && i2 < 128 && i3 < 128
+    reaches none
+{
+    let a1: u64 = f_blamka(b[i0], b[i1]);
+    let d1: u64 = rotr64(b[i3] ^ a1, 32);
+    let c1: u64 = f_blamka(b[i2], d1);
+    let b1: u64 = rotr64(b[i1] ^ c1, 24);
+    let a2: u64 = f_blamka(a1, b1);
+    let d2: u64 = rotr64(d1 ^ a2, 16);
+    let c2: u64 = f_blamka(c1, d2);
+    let b2: u64 = rotr64(b1 ^ c2, 63);
+    b[i0] = a2;
+    b[i1] = b2;
+    b[i2] = c2;
+    b[i3] = d2;
+}
+
+machine permute_p(
+    b: @mutable [u64; 128],
+    v0: u64,
+    v1: u64,
+    v2: u64,
+    v3: u64,
+    v4: u64,
+    v5: u64,
+    v6: u64,
+    v7: u64,
+    v8: u64,
+    v9: u64,
+    v10: u64,
+    v11: u64,
+    v12: u64,
+    v13: u64,
+    v14: u64,
+    v15: u64
+)
+    requires v0 < 128 && v1 < 128 && v2 < 128 && v3 < 128 && v4 < 128 && v5 < 128 && v6 < 128 && v7 < 128
+    requires v8 < 128 && v9 < 128 && v10 < 128 && v11 < 128 && v12 < 128 && v13 < 128 && v14 < 128 && v15 < 128
+    reaches none
+{
+    gb(b, v0, v4, v8, v12);
+    gb(b, v1, v5, v9, v13);
+    gb(b, v2, v6, v10, v14);
+    gb(b, v3, v7, v11, v15);
+    gb(b, v0, v5, v10, v15);
+    gb(b, v1, v6, v11, v12);
+    gb(b, v2, v7, v8, v13);
+    gb(b, v3, v4, v9, v14);
+}
+
+machine compress_rows(
+    z: @mutable [u64; 128],
+    row: u64
+)
+    requires row <= 8
+    terminates by 8 - row
+    reaches none
+{
+    transition row < 8 {
+        true -> step(z, row),
+        false -> {}
+    }
+
+    machine step(
+        z: @mutable [u64; 128],
+        row: u64
+    )
+        requires row < 8
+        terminates by 8 - row
+        reaches none
+    {
+        let o: u64 = row * 16;
+        permute_p(z, o, o + 1, o + 2, o + 3, o + 4, o + 5, o + 6, o + 7, o + 8, o + 9, o + 10, o + 11, o + 12, o + 13, o + 14, o + 15);
+        compress_rows(z, row + 1);
+    }
+}
+
+machine compress_cols(
+    z: @mutable [u64; 128],
+    col: u64
+)
+    requires col <= 8
+    terminates by 8 - col
+    reaches none
+{
+    transition col < 8 {
+        true -> step(z, col),
+        false -> {}
+    }
+
+    machine step(
+        z: @mutable [u64; 128],
+        col: u64
+    )
+        requires col < 8
+        terminates by 8 - col
+        reaches none
+    {
+        let c: u64 = col * 2;
+        permute_p(z, c, c + 1, c + 16, c + 17, c + 32, c + 33, c + 48, c + 49, c + 64, c + 65, c + 80, c + 81, c + 96, c + 97, c + 112, c + 113);
+        compress_cols(z, col + 1);
+    }
+}
+
+machine block_xor_copy(
+    x: @[u64; 128],
+    y: @[u64; 128],
+    r: @mutable [u64; 128],
+    z: @mutable [u64; 128],
+    idx: u64
+)
+    requires idx <= 128
+    terminates by 128 - idx
+    reaches none
+{
+    transition idx < 128 {
+        true -> step(x, y, r, z, idx),
+        false -> {}
+    }
+
+    machine step(
+        x: @[u64; 128],
+        y: @[u64; 128],
+        r: @mutable [u64; 128],
+        z: @mutable [u64; 128],
+        idx: u64
+    )
+        requires idx < 128
+        terminates by 128 - idx
+        reaches none
+    {
+        let v: u64 = x[idx] ^ y[idx];
+        r[idx] = v;
+        z[idx] = v;
+        block_xor_copy(x, y, r, z, idx + 1);
+    }
+}
+
+machine block_xor_in_place(
+    dst: @mutable [u64; 128],
+    src: @[u64; 128],
+    idx: u64
+)
+    requires idx <= 128
+    terminates by 128 - idx
+    reaches none
+{
+    transition idx < 128 {
+        true -> step(dst, src, idx),
+        false -> {}
+    }
+
+    machine step(
+        dst: @mutable [u64; 128],
+        src: @[u64; 128],
+        idx: u64
+    )
+        requires idx < 128
+        terminates by 128 - idx
+        reaches none
+    {
+        dst[idx] = dst[idx] ^ src[idx];
+        block_xor_in_place(dst, src, idx + 1);
+    }
+}
+
+machine compress_block(
+    x: @[u64; 128],
+    y: @[u64; 128],
+    out: @mutable [u64; 128]
+)
+    reaches none
+{
+    mutable r: [u64; 128];
+    block_xor_copy(x, y, @mutable r, out, 0);
+    compress_rows(out, 0);
+    compress_cols(out, 0);
+    block_xor_in_place(out, @r, 0);
+    zero_block128(@mutable r, 0);
+}
+
+machine zero_block128(
+    b: @mutable [u64; 128],
+    idx: u64
+)
+    requires idx <= 128
+    terminates by 128 - idx
+    reaches none
+{
+    transition idx < 128 {
+        true -> step(b, idx),
+        false -> {}
+    }
+
+    machine step(
+        b: @mutable [u64; 128],
+        idx: u64
+    )
+        requires idx < 128
+        terminates by 128 - idx
+        reaches none
+    {
+        b[idx] = 0u64;
+        zero_block128(b, idx + 1);
+    }
+}
+
+machine load_ws_block(
+    ws: @[u64],
+    base: u64,
+    out: @mutable [u64; 128],
+    idx: u64
+)
+    requires idx <= 128
+    reaches none
+{
+    transition base <= ws.length && 128 <= ws.length - base {
+        true -> copy_loop(ws, base, out, idx),
+        false -> {}
+    }
+
+    machine copy_loop(
+        ws: @[u64],
+        base: u64,
+        out: @mutable [u64; 128],
+        idx: u64
+    )
+        requires base <= ws.length && 128 <= ws.length - base && idx <= 128
+        terminates by 128 - idx
+        reaches none
+    {
+        transition idx < 128 {
+            true -> step(ws, base, out, idx),
+            false -> {}
+        }
+    }
+
+    machine step(
+        ws: @[u64],
+        base: u64,
+        out: @mutable [u64; 128],
+        idx: u64
+    )
+        requires base <= ws.length && 128 <= ws.length - base && idx < 128
+        terminates by 128 - idx
+        reaches none
+    {
+        out[idx] = ws[base + idx];
+        copy_loop(ws, base, out, idx + 1);
+    }
+}
+
+machine store_ws_block(
+    ws: @mutable [u64],
+    base: u64,
+    src: @[u64; 128],
+    xor_mode: bool8,
+    idx: u64
+)
+    requires idx <= 128
+    reaches none
+{
+    transition base <= ws.length && 128 <= ws.length - base {
+        true -> copy_loop(ws, base, src, xor_mode, idx),
+        false -> {}
+    }
+
+    machine copy_loop(
+        ws: @mutable [u64],
+        base: u64,
+        src: @[u64; 128],
+        xor_mode: bool8,
+        idx: u64
+    )
+        requires base <= ws.length && 128 <= ws.length - base && idx <= 128
+        terminates by 128 - idx
+        reaches none
+    {
+        transition idx < 128 {
+            true -> step(ws, base, src, xor_mode, idx),
+            false -> {}
+        }
+    }
+
+    machine step(
+        ws: @mutable [u64],
+        base: u64,
+        src: @[u64; 128],
+        xor_mode: bool8,
+        idx: u64
+    )
+        requires base <= ws.length && 128 <= ws.length - base && idx < 128
+        terminates by 128 - idx
+        reaches none
+    {
+        match xor_mode {
+            true -> {
+                ws[base + idx] = ws[base + idx] ^ src[idx];
+            },
+            false -> {
+                ws[base + idx] = src[idx];
+            }
+        };
+        copy_loop(ws, base, src, xor_mode, idx + 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RFC 9106 §3.3 Variable-length hash H'_1024 for initial blocks & H'_T for tag
+// ---------------------------------------------------------------------------
+
+machine load_le64_64(
+    src: @[u8; 64],
+    off: u64
+) -> u64
+    requires off <= 56
+    reaches none
+{
+    (src[off] as u64) | ((src[off + 1] as u64) <<% 8u64) | ((src[off + 2] as u64) <<% 16u64) | ((src[off + 3] as u64) <<% 24u64) | ((src[off + 4] as u64) <<% 32u64) | ((src[off + 5] as u64) <<% 40u64) | ((src[off + 6] as u64) <<% 48u64) | ((src[off + 7] as u64) <<% 56u64)
+}
+
+machine h_prime_1024(
+    h0: @[u8; 64],
+    block_idx: u32,
+    lane_idx: u32,
+    out: @mutable [u64; 128]
+)
+    reaches none
+{
+    // 1024 bytes => r = 1024/32 - 2 = 30 iterations of 32 bytes (4 u64 words each = 120 words),
+    // followed by 64 bytes (8 u64 words) from V_31 => total 128 u64 words.
+    mutable st: Blake2bState = b2b_init(64);
+    b2b_update_le32(@mutable st, 1024u32);
+    b2b_update(@mutable st, @h0[..], 0);
+    b2b_update_le32(@mutable st, block_idx);
+    b2b_update_le32(@mutable st, lane_idx);
+    mutable v: [u8; 64] = b2b_finalize64(@mutable st);
+    emit_30(@mutable v, out, 0);
+    out[120] = load_le64_64(@v, 0);
+    out[121] = load_le64_64(@v, 8);
+    out[122] = load_le64_64(@v, 16);
+    out[123] = load_le64_64(@v, 24);
+    out[124] = load_le64_64(@v, 32);
+    out[125] = load_le64_64(@v, 40);
+    out[126] = load_le64_64(@v, 48);
+    out[127] = load_le64_64(@v, 56);
+    |wipe|::wipe(@mutable v[..]);
+
+    machine emit_30(
+        v: @mutable [u8; 64],
+        out: @mutable [u64; 128],
+        step_idx: u64
+    )
+        requires step_idx <= 30
+        terminates by 30 - step_idx
+        reaches none
+    {
+        transition step_idx < 30 {
+            true -> step(v, out, step_idx),
+            false -> {}
+        }
+
+        machine step(
+            v: @mutable [u8; 64],
+            out: @mutable [u64; 128],
+            step_idx: u64
+        )
+            requires step_idx < 30
+            terminates by 30 - step_idx
+            reaches none
+        {
+            let wbase: u64 = step_idx * 4;
+            out[wbase] = load_le64_64(@$v, 0);
+            out[wbase + 1] = load_le64_64(@$v, 8);
+            out[wbase + 2] = load_le64_64(@$v, 16);
+            out[wbase + 3] = load_le64_64(@$v, 24);
+            $v = b2b_hash64(@$v, 64);
+            emit_30(v, out, step_idx + 1);
+        }
+    }
+}
+
+machine copy_bytes_slice(
+    src: @[u8; 64],
+    dst: @mutable [u8],
+    dst_off: u64,
+    count: u64,
+    idx: u64
+)
+    requires count <= 64 && idx <= count && dst_off <= dst.length && count <= dst.length - dst_off
+    terminates by count - idx
+    reaches none
+{
+    transition idx < count {
+        true -> step(src, dst, dst_off, count, idx),
+        false -> {}
+    }
+
+    machine step(
+        src: @[u8; 64],
+        dst: @mutable [u8],
+        dst_off: u64,
+        count: u64,
+        idx: u64
+    )
+        requires count <= 64 && idx < count && dst_off <= dst.length && count <= dst.length - dst_off
+        terminates by count - idx
+        reaches none
+    {
+        dst[dst_off + idx] = src[idx];
+        copy_bytes_slice(src, dst, dst_off, count, idx + 1);
+    }
+}
+
+machine feed_block_le(
+    st: @mutable Blake2bState,
+    block: @[u64; 128],
+    idx: u64
+)
+    requires idx <= 128
+    terminates by 128 - idx
+    reaches none
+{
+    transition idx < 128 {
+        true -> step(st, block, idx),
+        false -> {}
+    }
+
+    machine step(
+        st: @mutable Blake2bState,
+        block: @[u64; 128],
+        idx: u64
+    )
+        requires idx < 128
+        terminates by 128 - idx
+        reaches none
+    {
+        let w: u64 = block[idx];
+        let b: [u8; 8] = [
+            (w & 0xffu64) as u8,
+            ((w >> 8u64) & 0xffu64) as u8,
+            ((w >> 16u64) & 0xffu64) as u8,
+            ((w >> 24u64) & 0xffu64) as u8,
+            ((w >> 32u64) & 0xffu64) as u8,
+            ((w >> 40u64) & 0xffu64) as u8,
+            ((w >> 48u64) & 0xffu64) as u8,
+            ((w >> 56u64) & 0xffu64) as u8
+        ];
+        b2b_update(st, @b[..], 0);
+        feed_block_le(st, block, idx + 1);
+    }
+}
+
+machine h_prime_output(
+    final_block: @[u64; 128],
+    output: @mutable [u8]
+)
+    requires output.length in TagLength
+    reaches none
+{
+    transition output.length <= 64 {
+        true -> short_out(final_block, output),
+        false -> long_out(final_block, output)
+    }
+
+    machine short_out(
+        final_block: @[u64; 128],
+        output: @mutable [u8]
+    )
+        requires output.length >= 4 && output.length <= 64
+        reaches none
+    {
+        mutable st: Blake2bState = b2b_init(output.length);
+        b2b_update_le32(@mutable st, output.length as u32);
+        feed_block_le(@mutable st, final_block, 0);
+        mutable digest: [u8; 64] = b2b_finalize64(@mutable st);
+        copy_bytes_slice(@digest, output, 0, output.length, 0);
+        |wipe|::wipe(@mutable digest[..]);
+    }
+
+    machine long_out(
+        final_block: @[u64; 128],
+        output: @mutable [u8]
+    )
+        requires output.length > 64 && output.length <= MAX_TAG_BYTES
+        reaches none
+    {
+        mutable st: Blake2bState = b2b_init(64);
+        b2b_update_le32(@mutable st, output.length as u32);
+        feed_block_le(@mutable st, final_block, 0);
+        mutable v: [u8; 64] = b2b_finalize64(@mutable st);
+        emit_loop(@mutable v, output, 0);
+        |wipe|::wipe(@mutable v[..]);
+    }
+
+    machine emit_loop(
+        v: @mutable [u8; 64],
+        output: @mutable [u8],
+        offset: u64
+    )
+        requires output.length > 64 && output.length <= MAX_TAG_BYTES && offset < output.length
+        terminates by output.length - offset
+        reaches none
+    {
+        let remaining: u64 = output.length - offset;
+        transition remaining <= 64 {
+            true -> finish_tail(v, output, offset, remaining),
+            false -> emit_chunk(v, output, offset, remaining)
+        }
+    }
+
+    machine finish_tail(
+        v: @mutable [u8; 64],
+        output: @mutable [u8],
+        offset: u64,
+        remaining: u64
+    )
+        requires output.length > 64 && output.length <= MAX_TAG_BYTES && offset < output.length
+        requires remaining > 0 && remaining <= 64 && remaining == output.length - offset
+        reaches none
+    {
+        let last: [u8; 64] = b2b_hash64(@$v, remaining);
+        copy_bytes_slice(@last, output, offset, remaining, 0);
+    }
+
+    machine emit_chunk(
+        v: @mutable [u8; 64],
+        output: @mutable [u8],
+        offset: u64,
+        remaining: u64
+    )
+        requires output.length > 64 && output.length <= MAX_TAG_BYTES && offset < output.length
+        requires remaining > 64 && remaining == output.length - offset
+        terminates by remaining
+        reaches none
+    {
+        copy_bytes_slice(@$v, output, offset, 32, 0);
+        let next_rem: u64 = remaining - 32;
+        transition next_rem <= 64 {
+            true -> finish_tail(v, output, offset + 32, next_rem),
+            false -> advance_chunk(v, output, offset + 32)
+        }
+    }
+
+    machine advance_chunk(
+        v: @mutable [u8; 64],
+        output: @mutable [u8],
+        next_offset: u64
+    )
+        requires output.length > 64 && output.length <= MAX_TAG_BYTES && next_offset < output.length
+        terminates by output.length - next_offset
+        reaches none
+    {
+        $v = b2b_hash64(@$v, 64);
+        emit_loop(v, output, next_offset);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RFC 9106 §3.4 Argon2id segment filling & indexing
+// ---------------------------------------------------------------------------
+
+machine init_lanes(
+    h0: @[u8; 64],
+    ws: @mutable [u64],
+    lanes: u64,
+    lane_len: u64,
+    lane: u64
+)
+    requires lanes in Lanes && lane_len >= 8 && lane_len <= 1048576 && lane <= lanes
+    requires lanes * lane_len * BLOCK_WORDS <= ws.length
+    terminates by lanes - lane
+    reaches none
+{
+    transition lane < lanes {
+        true -> step(h0, ws, lanes, lane_len, lane),
+        false -> {}
+    }
+
+    machine step(
+        h0: @[u8; 64],
+        ws: @mutable [u64],
+        lanes: u64,
+        lane_len: u64,
+        lane: u64
+    )
+        requires lanes in Lanes && lane_len >= 8 && lane_len <= 1048576 && lane < lanes
+        requires lanes * lane_len * BLOCK_WORDS <= ws.length
+        terminates by lanes - lane
+        reaches none
+    {
+        mutable blk: [u64; 128];
+        let base0: u64 = (lane * lane_len) * BLOCK_WORDS;
+        let base1: u64 = (lane * lane_len + 1) * BLOCK_WORDS;
+        h_prime_1024(h0, 0u32, lane as u32, @mutable blk);
+        store_ws_block(ws, base0, @blk, false, 0);
+        h_prime_1024(h0, 1u32, lane as u32, @mutable blk);
+        store_ws_block(ws, base1, @blk, false, 0);
+        zero_block128(@mutable blk, 0);
+        init_lanes(h0, ws, lanes, lane_len, lane + 1);
+    }
+}
+
+machine next_address_block(
+    input_blk: @mutable [u64; 128],
+    zero_blk: @[u64; 128],
+    addr_blk: @mutable [u64; 128]
+)
+    reaches none
+{
+    input_blk[6] = input_blk[6] +% 1u64;
+    mutable tmp: [u64; 128];
+    compress_block(zero_blk, @$input_blk, @mutable tmp);
+    compress_block(zero_blk, @tmp, addr_blk);
+    zero_block128(@mutable tmp, 0);
+}
+
+machine fill_segment(
+    ws: @mutable [u64],
+    lanes: u64,
+    lane_len: u64,
+    seg_len: u64,
+    m_blocks: u64,
+    passes: u64,
+    pass: u64,
+    lane: u64,
+    slice: u64
+)
+    requires lanes in Lanes && passes in Passes && pass < passes && lane < lanes && slice < 4
+    requires seg_len >= 2 && seg_len <= 262144 && lane_len == seg_len * 4 && m_blocks == lanes * lane_len
+    requires m_blocks * BLOCK_WORDS <= ws.length
+    reaches none
+{
+    let data_independent: bool8 = pass == 0 && slice < 2;
+    let start_idx: u64 = match pass == 0 && slice == 0 {
+        true -> 2,
+        false -> 0
+    };
+    mutable zero_blk: [u64; 128];
+    zero_block128(@mutable zero_blk, 0);
+    mutable input_blk: [u64; 128];
+    zero_block128(@mutable input_blk, 0);
+    mutable addr_blk: [u64; 128];
+    zero_block128(@mutable addr_blk, 0);
+    match data_independent {
+        true -> {
+            input_blk[0] = pass;
+            input_blk[1] = lane;
+            input_blk[2] = slice;
+            input_blk[3] = m_blocks;
+            input_blk[4] = passes;
+            input_blk[5] = TYPE_ARGON2ID as u64;
+            input_blk[6] = 0;
+            next_address_block(@mutable input_blk, @zero_blk, @mutable addr_blk);
+        },
+        false -> {}
+    };
+    fill_loop(ws, lanes, lane_len, seg_len, pass, lane, slice, data_independent, @mutable input_blk, @zero_blk, @mutable addr_blk, start_idx);
+    zero_block128(@mutable input_blk, 0);
+    zero_block128(@mutable addr_blk, 0);
+
+    machine fill_loop(
+        ws: @mutable [u64],
+        lanes: u64,
+        lane_len: u64,
+        seg_len: u64,
+        pass: u64,
+        lane: u64,
+        slice: u64,
+        data_independent: bool8,
+        input_blk: @mutable [u64; 128],
+        zero_blk: @[u64; 128],
+        addr_blk: @mutable [u64; 128],
+        index: u64
+    )
+        requires lanes in Lanes && lane < lanes && slice < 4 && seg_len >= 2 && seg_len <= 262144 && lane_len == seg_len * 4
+        requires index <= seg_len && lanes * lane_len * BLOCK_WORDS <= ws.length
+        terminates by seg_len - index
+        reaches none
+    {
+        transition index < seg_len {
+            true -> step(ws, lanes, lane_len, seg_len, pass, lane, slice, data_independent, input_blk, zero_blk, addr_blk, index),
+            false -> {}
+        }
+
+        machine step(
+            ws: @mutable [u64],
+            lanes: u64,
+            lane_len: u64,
+            seg_len: u64,
+            pass: u64,
+            lane: u64,
+            slice: u64,
+            data_independent: bool8,
+            input_blk: @mutable [u64; 128],
+            zero_blk: @[u64; 128],
+            addr_blk: @mutable [u64; 128],
+            index: u64
+        )
+            requires lanes in Lanes && lane < lanes && slice < 4 && seg_len >= 2 && seg_len <= 262144 && lane_len == seg_len * 4
+            requires index < seg_len && lanes * lane_len * BLOCK_WORDS <= ws.length
+            terminates by seg_len - index
+            reaches none
+        {
+            let cur_pos: u64 = slice * seg_len + index;
+            let prev_pos: u64 = match cur_pos == 0 {
+                true -> lane_len - 1,
+                false -> cur_pos - 1
+            };
+            let prev_base: u64 = (lane * lane_len + prev_pos) * BLOCK_WORDS;
+            let cur_base: u64 = (lane * lane_len + cur_pos) * BLOCK_WORDS;
+            let addr_slot: u64 = index & 127u64;
+            match data_independent && index > 0 && addr_slot == 0 {
+                true -> next_address_block(input_blk, zero_blk, addr_blk),
+                false -> {}
+            };
+            let pseudo_rand: u64 = match data_independent {
+                true -> addr_blk[addr_slot],
+                false ->
+                    match prev_base < ws.length {
+                        true -> ws[prev_base],
+                        false -> 0u64
+                    }
+            };
+            let j1: u64 = pseudo_rand & 0xffffffffu64;
+            let j2: u64 = pseudo_rand >> 32u64;
+            let ref_lane: u64 = match pass == 0 && slice == 0 {
+                true -> lane,
+                false -> mod_u64_nodiv(j2, lanes)
+            };
+            let same_lane: bool8 = ref_lane == lane;
+            let w_raw: u64 = match pass == 0 {
+                true ->
+                    match same_lane {
+                        true -> slice * seg_len + index -| 1,
+                        false ->
+                            slice * seg_len -| (
+                                match index == 0 {
+                                    true -> 1u64,
+                                    false -> 0u64
+                                }
+                            )
+                    },
+                false ->
+                    match same_lane {
+                        true -> lane_len - seg_len + index -| 1,
+                        false ->
+                            lane_len - seg_len -| (
+                                match index == 0 {
+                                    true -> 1u64,
+                                    false -> 0u64
+                                }
+                            )
+                    }
+            };
+            let w: u64 = match w_raw > 0 && w_raw < lane_len {
+                true -> w_raw,
+                false -> 1
+            };
+            let x: u64 = (j1 *% j1) >> 32u64;
+            let y: u64 = (w *% x) >> 32u64;
+            let z: u64 = (w - 1) -| y;
+            let start_pos: u64 = match pass == 0 || slice == 3 {
+                true -> 0,
+                false -> (slice + 1) * seg_len
+            };
+            let sum_pos: u64 = start_pos + z;
+            let ref_pos: u64 = match sum_pos >= lane_len {
+                true -> sum_pos - lane_len,
+                false -> sum_pos
+            };
+            let ref_base: u64 = (ref_lane * lane_len + ref_pos) * BLOCK_WORDS;
+            mutable prev_blk: [u64; 128];
+            mutable ref_blk: [u64; 128];
+            mutable new_blk: [u64; 128];
+            load_ws_block(@$ws, prev_base, @mutable prev_blk, 0);
+            load_ws_block(@$ws, ref_base, @mutable ref_blk, 0);
+            compress_block(@prev_blk, @ref_blk, @mutable new_blk);
+            store_ws_block(ws, cur_base, @new_blk, pass > 0, 0);
+            zero_block128(@mutable prev_blk, 0);
+            zero_block128(@mutable ref_blk, 0);
+            zero_block128(@mutable new_blk, 0);
+            fill_loop(ws, lanes, lane_len, seg_len, pass, lane, slice, data_independent, input_blk, zero_blk, addr_blk, index + 1);
+        }
+    }
+}
+
+machine run_passes(
+    ws: @mutable [u64],
+    lanes: u64,
+    lane_len: u64,
+    seg_len: u64,
+    m_blocks: u64,
+    passes: u64,
+    pass: u64
+)
+    requires lanes in Lanes && passes in Passes && pass <= passes
+    requires seg_len >= 2 && seg_len <= 262144 && lane_len == seg_len * 4 && m_blocks == lanes * lane_len
+    requires m_blocks * BLOCK_WORDS <= ws.length
+    terminates by passes - pass
+    reaches none
+{
+    transition pass < passes {
+        true -> step_pass(ws, lanes, lane_len, seg_len, m_blocks, passes, pass),
+        false -> {}
+    }
+
+    machine step_pass(
+        ws: @mutable [u64],
+        lanes: u64,
+        lane_len: u64,
+        seg_len: u64,
+        m_blocks: u64,
+        passes: u64,
+        pass: u64
+    )
+        requires lanes in Lanes && passes in Passes && pass < passes
+        requires seg_len >= 2 && seg_len <= 262144 && lane_len == seg_len * 4 && m_blocks == lanes * lane_len
+        requires m_blocks * BLOCK_WORDS <= ws.length
+        terminates by passes - pass
+        reaches none
+    {
+        run_slices(ws, lanes, lane_len, seg_len, m_blocks, passes, pass, 0);
+        run_passes(ws, lanes, lane_len, seg_len, m_blocks, passes, pass + 1);
+    }
+
+    machine run_slices(
+        ws: @mutable [u64],
+        lanes: u64,
+        lane_len: u64,
+        seg_len: u64,
+        m_blocks: u64,
+        passes: u64,
+        pass: u64,
+        slice: u64
+    )
+        requires lanes in Lanes && passes in Passes && pass < passes && slice <= 4
+        requires seg_len >= 2 && seg_len <= 262144 && lane_len == seg_len * 4 && m_blocks == lanes * lane_len
+        requires m_blocks * BLOCK_WORDS <= ws.length
+        terminates by 4 - slice
+        reaches none
+    {
+        transition slice < 4 {
+            true -> step_slice(ws, lanes, lane_len, seg_len, m_blocks, passes, pass, slice),
+            false -> {}
+        }
+    }
+
+    machine step_slice(
+        ws: @mutable [u64],
+        lanes: u64,
+        lane_len: u64,
+        seg_len: u64,
+        m_blocks: u64,
+        passes: u64,
+        pass: u64,
+        slice: u64
+    )
+        requires lanes in Lanes && passes in Passes && pass < passes && slice < 4
+        requires seg_len >= 2 && seg_len <= 262144 && lane_len == seg_len * 4 && m_blocks == lanes * lane_len
+        requires m_blocks * BLOCK_WORDS <= ws.length
+        terminates by 4 - slice
+        reaches none
+    {
+        run_lanes(ws, lanes, lane_len, seg_len, m_blocks, passes, pass, slice, 0);
+        run_slices(ws, lanes, lane_len, seg_len, m_blocks, passes, pass, slice + 1);
+    }
+
+    machine run_lanes(
+        ws: @mutable [u64],
+        lanes: u64,
+        lane_len: u64,
+        seg_len: u64,
+        m_blocks: u64,
+        passes: u64,
+        pass: u64,
+        slice: u64,
+        lane: u64
+    )
+        requires lanes in Lanes && passes in Passes && pass < passes && slice < 4 && lane <= lanes
+        requires seg_len >= 2 && seg_len <= 262144 && lane_len == seg_len * 4 && m_blocks == lanes * lane_len
+        requires m_blocks * BLOCK_WORDS <= ws.length
+        terminates by lanes - lane
+        reaches none
+    {
+        transition lane < lanes {
+            true -> step_lane(ws, lanes, lane_len, seg_len, m_blocks, passes, pass, slice, lane),
+            false -> {}
+        }
+    }
+
+    machine step_lane(
+        ws: @mutable [u64],
+        lanes: u64,
+        lane_len: u64,
+        seg_len: u64,
+        m_blocks: u64,
+        passes: u64,
+        pass: u64,
+        slice: u64,
+        lane: u64
+    )
+        requires lanes in Lanes && passes in Passes && pass < passes && slice < 4 && lane < lanes
+        requires seg_len >= 2 && seg_len <= 262144 && lane_len == seg_len * 4 && m_blocks == lanes * lane_len
+        requires m_blocks * BLOCK_WORDS <= ws.length
+        terminates by lanes - lane
+        reaches none
+    {
+        fill_segment(ws, lanes, lane_len, seg_len, m_blocks, passes, pass, lane, slice);
+        run_lanes(ws, lanes, lane_len, seg_len, m_blocks, passes, pass, slice, lane + 1);
+    }
+}
+
+machine xor_final_lanes(
+    ws: @[u64],
+    lanes: u64,
+    lane_len: u64,
+    final_blk: @mutable [u64; 128],
+    lane: u64
+)
+    requires lanes in Lanes && lane_len >= 8 && lane_len <= 1048576 && lane <= lanes
+    requires lanes * lane_len * BLOCK_WORDS <= ws.length
+    terminates by lanes - lane
+    reaches none
+{
+    transition lane < lanes {
+        true -> step(ws, lanes, lane_len, final_blk, lane),
+        false -> {}
+    }
+
+    machine step(
+        ws: @[u64],
+        lanes: u64,
+        lane_len: u64,
+        final_blk: @mutable [u64; 128],
+        lane: u64
+    )
+        requires lanes in Lanes && lane_len >= 8 && lane_len <= 1048576 && lane < lanes
+        requires lanes * lane_len * BLOCK_WORDS <= ws.length
+        terminates by lanes - lane
+        reaches none
+    {
+        let base: u64 = (lane * lane_len + (lane_len - 1)) * BLOCK_WORDS;
+        mutable lane_last: [u64; 128];
+        load_ws_block(ws, base, @mutable lane_last, 0);
+        block_xor_in_place(final_blk, @lane_last, 0);
+        zero_block128(@mutable lane_last, 0);
+        xor_final_lanes(ws, lanes, lane_len, final_blk, lane + 1);
+    }
+}
+
+machine wipe_u64_slice(
+    ws: @mutable [u64],
+    idx: u64
+)
+    requires idx <= ws.length
+    terminates by ws.length - idx
+    reaches none
+{
+    transition idx < ws.length {
+        true -> step(ws, idx),
+        false -> {}
+    }
+
+    machine step(
+        ws: @mutable [u64],
+        idx: u64
+    )
+        requires idx < ws.length
+        terminates by ws.length - idx
+        reaches none
+    {
+        ws[idx] = 0u64;
+        wipe_u64_slice(ws, idx + 1);
+    }
+}
+
+// RFC 9106 Argon2id derivation with optional secret key `key` and associated data `ad`.
+// Returns `false` (leaving `output` untouched) if any parameter or workspace size is invalid.
+public machine derive(
+    password: @[u8],
+    salt: @[u8],
+    key: @[u8],
+    associated_data: @[u8],
+    passes: u64,
+    memory_kib: u64,
+    lanes: u64,
+    workspace: @mutable [u64],
+    output: @mutable [u8]
+) -> bool8
+    requires password.length <= 0xffffffffu64 && salt.length <= 0xffffffffu64
+    requires key.length <= 0xffffffffu64 && associated_data.length <= 0xffffffffu64
+    reaches none
+{
+    let req_words: u64 = required_workspace_words(memory_kib, lanes);
+    transition passes in Passes && lanes in Lanes && output.length in TagLength && salt.length >= 8 && memory_kib >= 8 * lanes && memory_kib <= 1048576
+            && req_words > 0 && workspace.length >= req_words {
+        false -> false,
+        true -> derive_valid(password, salt, key, associated_data, passes, memory_kib, lanes, workspace, output)
+    }
+
+    machine derive_valid(
+        password: @[u8],
+        salt: @[u8],
+        key: @[u8],
+        associated_data: @[u8],
+        passes: u64,
+        memory_kib: u64,
+        lanes: u64,
+        workspace: @mutable [u64],
+        output: @mutable [u8]
+    ) -> bool8
+        requires password.length <= 0xffffffffu64 && salt.length <= 0xffffffffu64
+        requires key.length <= 0xffffffffu64 && associated_data.length <= 0xffffffffu64
+        requires passes in Passes && lanes in Lanes && output.length in TagLength
+        requires memory_kib >= 8 * lanes && memory_kib <= 1048576
+        reaches none
+    {
+        let sync: u64 = 4 * lanes;
+        let seg_len: u64 = div_u64_nodiv(memory_kib, sync);
+        transition seg_len >= 2 && seg_len <= 262144 {
+            false -> false,
+            true -> check_ws(password, salt, key, associated_data, passes, memory_kib, lanes, seg_len, workspace, output)
+        }
+    }
+
+    machine check_ws(
+        password: @[u8],
+        salt: @[u8],
+        key: @[u8],
+        associated_data: @[u8],
+        passes: u64,
+        memory_kib: u64,
+        lanes: u64,
+        seg_len: u64,
+        workspace: @mutable [u64],
+        output: @mutable [u8]
+    ) -> bool8
+        requires password.length <= 0xffffffffu64 && salt.length <= 0xffffffffu64
+        requires key.length <= 0xffffffffu64 && associated_data.length <= 0xffffffffu64
+        requires passes in Passes && lanes in Lanes && output.length in TagLength
+        requires memory_kib <= 1048576 && seg_len >= 2 && seg_len <= 262144
+        reaches none
+    {
+        let lane_len: u64 = seg_len * 4;
+        let m_blocks: u64 = lanes * lane_len;
+        transition m_blocks * BLOCK_WORDS <= workspace.length {
+            false -> false,
+            true -> run_core(password, salt, key, associated_data, passes, memory_kib, lanes, seg_len, lane_len, m_blocks, workspace, output)
+        }
+    }
+
+    machine run_core(
+        password: @[u8],
+        salt: @[u8],
+        key: @[u8],
+        associated_data: @[u8],
+        passes: u64,
+        memory_kib: u64,
+        lanes: u64,
+        seg_len: u64,
+        lane_len: u64,
+        m_blocks: u64,
+        workspace: @mutable [u64],
+        output: @mutable [u8]
+    ) -> bool8
+        requires password.length <= 0xffffffffu64 && salt.length <= 0xffffffffu64
+        requires key.length <= 0xffffffffu64 && associated_data.length <= 0xffffffffu64
+        requires passes in Passes && lanes in Lanes && output.length in TagLength
+        requires seg_len >= 2 && seg_len <= 262144 && lane_len == seg_len * 4 && m_blocks == lanes * lane_len
+        requires m_blocks * BLOCK_WORDS <= workspace.length && memory_kib <= 1048576
+        reaches none
+    {
+        mutable st: Blake2bState = b2b_init(64);
+        b2b_update_le32(@mutable st, lanes as u32);
+        b2b_update_le32(@mutable st, output.length as u32);
+        b2b_update_le32(@mutable st, memory_kib as u32);
+        b2b_update_le32(@mutable st, passes as u32);
+        b2b_update_le32(@mutable st, VERSION);
+        b2b_update_le32(@mutable st, TYPE_ARGON2ID);
+        b2b_update_le32(@mutable st, password.length as u32);
+        b2b_update(@mutable st, password, 0);
+        b2b_update_le32(@mutable st, salt.length as u32);
+        b2b_update(@mutable st, salt, 0);
+        b2b_update_le32(@mutable st, key.length as u32);
+        b2b_update(@mutable st, key, 0);
+        b2b_update_le32(@mutable st, associated_data.length as u32);
+        b2b_update(@mutable st, associated_data, 0);
+        mutable h0: [u8; 64] = b2b_finalize64(@mutable st);
+
+        init_lanes(@h0, workspace, lanes, lane_len, 0);
+        |wipe|::wipe(@mutable h0[..]);
+        run_passes(workspace, lanes, lane_len, seg_len, m_blocks, passes, 0);
+
+        mutable final_blk: [u64; 128];
+        zero_block128(@mutable final_blk, 0);
+        xor_final_lanes(@$workspace, lanes, lane_len, @mutable final_blk, 0);
+        h_prime_output(@final_blk, output);
+        zero_block128(@mutable final_blk, 0);
+        wipe_u64_slice(workspace, 0);
+        true
+    }
+}
+
+// Opt-in secret-typed Argon2id derivation (`reaches none`) into `@mutable [Secret<u8>]`.
+public machine derive_secret(
+    password: @[u8],
+    salt: @[u8],
+    key: @[u8],
+    associated_data: @[u8],
+    passes: u64,
+    memory_kib: u64,
+    lanes: u64,
+    workspace: @mutable [u64],
+    output: @mutable [|secret|::Secret<u8>]
+) -> bool8
+    requires password.length <= 0xffffffffu64 && salt.length <= 0xffffffffu64
+    requires key.length <= 0xffffffffu64 && associated_data.length <= 0xffffffffu64
+    reaches none
+{
+    transition output.length in TagLength {
+        false -> false,
+        true -> run_secret(password, salt, key, associated_data, passes, memory_kib, lanes, workspace, output)
+    }
+
+    machine run_secret(
+        password: @[u8],
+        salt: @[u8],
+        key: @[u8],
+        associated_data: @[u8],
+        passes: u64,
+        memory_kib: u64,
+        lanes: u64,
+        workspace: @mutable [u64],
+        output: @mutable [|secret|::Secret<u8>]
+    ) -> bool8
+        requires password.length <= 0xffffffffu64 && salt.length <= 0xffffffffu64
+        requires key.length <= 0xffffffffu64 && associated_data.length <= 0xffffffffu64
+        requires output.length in TagLength
+        reaches none
+    {
+        mutable tmp: [u8; 1024];
+        let ok: bool8 = derive(password, salt, key, associated_data, passes, memory_kib, lanes, workspace, @mutable tmp[..output.length]);
+        match ok {
+            true -> classify_slice(@tmp[..output.length], output, 0),
+            false -> {}
+        };
+        |wipe|::wipe(@mutable tmp[..]);
+        ok
+    }
+
+    machine classify_slice(
+        src: @[u8],
+        dst: @mutable [|secret|::Secret<u8>],
+        idx: u64
+    )
+        requires src.length == dst.length && idx <= src.length
+        terminates by src.length - idx
+        reaches none
+    {
+        transition idx < src.length {
+            true -> step(src, dst, idx),
+            false -> {}
+        }
+
+        machine step(
+            src: @[u8],
+            dst: @mutable [|secret|::Secret<u8>],
+            idx: u64
+        )
+            requires src.length == dst.length && idx < src.length
+            terminates by src.length - idx
+            reaches none
+        {
+            dst[idx] = src[idx] as |secret|::Secret<u8>;
+            classify_slice(src, dst, idx + 1);
+        }
+    }
+}

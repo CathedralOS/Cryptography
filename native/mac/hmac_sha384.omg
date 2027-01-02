@@ -1,0 +1,177 @@
+// RFC 2104 with SHA-384. This profile always produces a 48-byte tag.
+use hash/sha512.omg;
+use mac/comparison.omg;
+use mac/hmac_pads.omg as pads;
+use secret.omg as ct_secret;
+use wipe.omg;
+use {omega}/language/core/secret.omg;
+
+public const MAX_MESSAGE: u64 = 0xffffffffffffffffu64 - 128;
+public domain u64::MessageLength requires self <= MAX_MESSAGE;
+
+public data Key<'storage> {
+    bytes: @'storage [u8; 48];
+}
+
+public data Tag [copy] {
+    bytes: [u8; 48];
+}
+
+public machine sign<'s>(
+    key: @Key<'s>,
+    message: @[u8]
+) -> Tag
+    requires message.length in MessageLength
+    reaches none
+{
+    Tag { bytes: authenticate(@key.bytes[..], message) }
+}
+
+public machine accept<'s>(
+    key: @Key<'s>,
+    message: @[u8],
+    tag: @Tag
+) -> bool8
+    requires message.length in MessageLength
+    reaches none
+{
+    verify(@key.bytes[..], message, @tag.bytes)
+}
+
+// Opt-in secret tag acceptance returning a sealed `Secret<bool8>` (`reaches none`).
+public machine accept_secret<'s>(
+    key: @Key<'s>,
+    message: @[u8],
+    tag: @Tag
+) -> |secret|::Secret<bool8>
+    requires message.length in MessageLength
+    reaches none
+{
+    verify_secret(@key.bytes[..], message, @tag.bytes)
+}
+
+machine copy48(
+    source: @[u8; 64],
+    destination: @mutable [u8; 48],
+    index: u64
+)
+    requires index <= 48
+    terminates by 48 - index
+    reaches none
+{
+    transition index < 48 {
+        true -> step(source, destination, index),
+        false -> {}
+    }
+
+    machine step(
+        source: @[u8; 64],
+        destination: @mutable [u8; 48],
+        index: u64
+    )
+        requires index < 48
+        terminates by 48 - index
+        reaches none
+    {
+        destination[index] = source[index];
+        copy48(source, destination, index + 1)
+    }
+}
+
+public machine authenticate(
+    key: @[u8],
+    message: @[u8]
+) -> [u8; 48]
+    requires message.length in MessageLength
+    reaches none
+{
+    let empty: [u8; 0] = [];
+    parts(key, message, @empty[..], @empty[..])
+}
+
+// HKDF supplies T(i-1), info and the counter separately.
+machine parts(
+    key: @[u8],
+    first: @[u8],
+    second: @[u8],
+    third: @[u8]
+) -> [u8; 48]
+    requires embed(first.length) + embed(second.length) + embed(third.length) <= embed(MAX_MESSAGE)
+    reaches none
+{
+    mutable inner_pad: [u8; 128];
+    mutable outer_pad: [u8; 128];
+    match key.length > 128 {
+        true -> {
+            let reduced: |sha512|::Digest = |sha512|::hash(|sha512|::Variant::Sha384, key);
+            |pads|::prepare::<128>(@reduced.bytes[..48], @mutable inner_pad, @mutable outer_pad);
+        },
+        false -> {
+            |pads|::prepare::<128>(key, @mutable inner_pad, @mutable outer_pad);
+        }
+    };
+    mutable inner: [u8; 48] = prefixed_parts(@inner_pad, first, second, third);
+    let empty: [u8; 0] = [];
+    let out: [u8; 48] = prefixed_parts(@outer_pad, @inner[..], @empty[..], @empty[..]);
+    |wipe|::wipe(@mutable inner_pad[..]);
+    |wipe|::wipe(@mutable outer_pad[..]);
+    |wipe|::wipe(@mutable inner[..]);
+    out
+}
+
+machine prefixed_parts(
+    pad: @[u8; 128],
+    first: @[u8],
+    second: @[u8],
+    third: @[u8]
+) -> [u8; 48]
+    requires embed(first.length) + embed(second.length) + embed(third.length) <= embed(MAX_MESSAGE)
+    reaches none
+{
+    mutable stream: |sha512|::Stream = |sha512|::start(|sha512|::Variant::Sha384);
+    |sha512|::update(@mutable stream, @pad[..]);
+    |sha512|::update(@mutable stream, first);
+    |sha512|::update(@mutable stream, second);
+    |sha512|::update(@mutable stream, third);
+    let digest: |sha512|::Digest = |sha512|::finish(move stream);
+    mutable out: [u8; 48];
+    copy48(@digest.bytes, @mutable out, 0);
+    out
+}
+
+public machine equal48(
+    first: @[u8; 48],
+    second: @[u8; 48]
+) -> bool8
+    ensures (result == true) == (|comparison|::matches32::<48>(first, second, 0) && |comparison|::matches16::<48>(first, second, 32))
+    reaches none
+{
+    let low: u8 = |comparison|::difference32::<48, 0>(first, second);
+    let high: u8 = |comparison|::difference16::<48, 32>(first, second);
+    |comparison|::merge(low, high) == 0
+}
+
+public machine verify(
+    key: @[u8],
+    message: @[u8],
+    tag: @[u8; 48]
+) -> bool8
+    requires message.length in MessageLength
+    reaches none
+{
+    let expected: [u8; 48] = authenticate(key, message);
+    equal48(@expected, tag)
+}
+
+// Opt-in secret tag verification returning a sealed `Secret<bool8>` (`reaches none`).
+public machine verify_secret(
+    key: @[u8],
+    message: @[u8],
+    tag: @[u8; 48]
+) -> |secret|::Secret<bool8>
+    requires message.length in MessageLength
+    reaches none
+{
+    let expected: [u8; 48] = authenticate(key, message);
+    |ct_secret|::equal48_secret(@expected, tag)
+}

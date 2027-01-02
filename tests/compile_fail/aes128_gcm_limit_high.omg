@@ -1,0 +1,9 @@
+use {crypto_native}/aead/aes128_gcm_session.omg as session;
+
+machine main()
+    reaches none
+{
+    mutable storage: [u8; 16];
+    let sender: |session|::Sender<'_> = |session|::start(@mutable storage, |session|::MAX_RECORDS + 1);
+    |session|::close(move sender);
+}

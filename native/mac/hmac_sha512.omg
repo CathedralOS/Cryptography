@@ -56,6 +56,20 @@ public machine authenticate(
     requires message.length in MessageLength
     reaches none
 {
+    let empty: [u8; 0] = [];
+    parts(key, message, @empty[..], @empty[..])
+}
+
+// HKDF supplies T(i-1), info and the counter separately.
+machine parts(
+    key: @[u8],
+    first: @[u8],
+    second: @[u8],
+    third: @[u8]
+) -> [u8; 64]
+    requires embed(first.length) + embed(second.length) + embed(third.length) <= embed(MAX_MESSAGE)
+    reaches none
+{
     mutable inner_pad: [u8; 128];
     mutable outer_pad: [u8; 128];
     match key.length > 128 {
@@ -67,20 +81,25 @@ public machine authenticate(
             |pads|::prepare::<128>(key, @mutable inner_pad, @mutable outer_pad);
         }
     };
-    let inner: [u8; 64] = prefixed(@inner_pad, message);
-    prefixed(@outer_pad, @inner[..])
+    let inner: [u8; 64] = prefixed_parts(@inner_pad, first, second, third);
+    let empty: [u8; 0] = [];
+    prefixed_parts(@outer_pad, @inner[..], @empty[..], @empty[..])
 }
 
-machine prefixed(
+machine prefixed_parts(
     pad: @[u8; 128],
-    message: @[u8]
+    first: @[u8],
+    second: @[u8],
+    third: @[u8]
 ) -> [u8; 64]
-    requires message.length in MessageLength
+    requires embed(first.length) + embed(second.length) + embed(third.length) <= embed(MAX_MESSAGE)
     reaches none
 {
     mutable stream: |sha512|::Stream = |sha512|::start(|sha512|::Variant::Sha512);
     |sha512|::update(@mutable stream, @pad[..]);
-    |sha512|::update(@mutable stream, message);
+    |sha512|::update(@mutable stream, first);
+    |sha512|::update(@mutable stream, second);
+    |sha512|::update(@mutable stream, third);
     let digest: |sha512|::Digest = |sha512|::finish(move stream);
     digest.bytes
 }

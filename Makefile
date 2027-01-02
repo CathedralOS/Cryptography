@@ -27,6 +27,8 @@ NATIVE_REJECTIONS := reuse phase forge_reader width wrong_variant wrong_tag read
 	native_aead_limit_zero native_aead_limit_high native_aead_borrow \
 	aes_gcm_forge aes_gcm_reset aes_gcm_read aes_gcm_abandon aes_gcm_double_close \
 	aes_gcm_limit_zero aes_gcm_limit_high aes_gcm_borrow \
+	aes128_gcm_forge aes128_gcm_reset aes128_gcm_read aes128_gcm_abandon aes128_gcm_double_close \
+	aes128_gcm_limit_zero aes128_gcm_limit_high aes128_gcm_borrow \
 	x25519_forge x25519_read x25519_abandon x25519_double_close x25519_borrow \
 	ed25519_forge ed25519_read ed25519_abandon ed25519_double_close ed25519_borrow \
 	p256_ecdh_forge p256_ecdh_read p256_ecdh_abandon p256_ecdh_double_close p256_ecdh_borrow \
@@ -67,16 +69,16 @@ $(HOSTED_REJECTIONS): PLAN = aead
 $(NATIVE_REJECTIONS): PLAN = native
 $(AARCH64_DIT_REJECTIONS): PLAN = aarch64_dit
 $(AARCH64_DIT_REJECTIONS): TARGET_FLAG = --target linux_arm64
-reset blake3_reset sha256_reset sha512_variant sha3_mode shake_rewind shake_suffix native_aead_reset aes_gcm_reset hpke_sender_reset: DIAGNOSTIC = this machine is not authorized to write this field
-read blake3_state native_aead_read aes_gcm_read x25519_read ed25519_read p256_ecdh_read p256_ecdsa_read p384_ecdh_read p384_ecdsa_read ml_kem768_read ml_dsa65_read hybrid_kem_read hpke_sender_read: DIAGNOSTIC = this machine is not authorized to read this field
-forge forge_reader sha224_wrap native_aead_forge aes_gcm_forge x25519_forge ed25519_forge p256_ecdh_forge p256_ecdsa_forge p384_ecdh_forge p384_ecdsa_forge ml_kem768_forge ml_dsa65_forge hybrid_kem_forge hpke_sender_forge hpke_recipient_forge: DIAGNOSTIC = only an authorized issuer in the data declaration's access plan may construct it
+reset blake3_reset sha256_reset sha512_variant sha3_mode shake_rewind shake_suffix native_aead_reset aes_gcm_reset aes128_gcm_reset hpke_sender_reset: DIAGNOSTIC = this machine is not authorized to write this field
+read blake3_state native_aead_read aes_gcm_read aes128_gcm_read x25519_read ed25519_read p256_ecdh_read p256_ecdsa_read p384_ecdh_read p384_ecdsa_read ml_kem768_read ml_dsa65_read hybrid_kem_read hpke_sender_read: DIAGNOSTIC = this machine is not authorized to read this field
+forge forge_reader sha224_wrap native_aead_forge aes_gcm_forge aes128_gcm_forge x25519_forge ed25519_forge p256_ecdh_forge p256_ecdsa_forge p384_ecdh_forge p384_ecdsa_forge ml_kem768_forge ml_dsa65_forge hybrid_kem_forge hpke_sender_forge hpke_recipient_forge: DIAGNOSTIC = only an authorized issuer in the data declaration's access plan may construct it
 sha224_unwrap: DIAGNOSTIC = while checking storage in \`main\`: while checking DecomposeStructuralValue: only an authorized consumer in the carrier's access plan may decompose it
-borrow erase_live native_aead_borrow aes_gcm_borrow x25519_borrow ed25519_borrow p256_ecdh_borrow p256_ecdsa_borrow p384_ecdh_borrow p384_ecdsa_borrow ml_kem768_borrow ml_dsa65_borrow hybrid_kem_borrow hpke_sender_borrow: DIAGNOSTIC = storage is observed outside its live exclusive reference
-abandon native_aead_abandon aes_gcm_abandon x25519_abandon ed25519_abandon ml_kem768_abandon ml_dsa65_abandon hybrid_kem_abandon: DIAGNOSTIC = normal edge cannot implicitly dispose storage without an authorized disposition
+borrow erase_live native_aead_borrow aes_gcm_borrow aes128_gcm_borrow x25519_borrow ed25519_borrow p256_ecdh_borrow p256_ecdsa_borrow p384_ecdh_borrow p384_ecdsa_borrow ml_kem768_borrow ml_dsa65_borrow hybrid_kem_borrow hpke_sender_borrow: DIAGNOSTIC = storage is observed outside its live exclusive reference
+abandon native_aead_abandon aes_gcm_abandon aes128_gcm_abandon x25519_abandon ed25519_abandon ml_kem768_abandon ml_dsa65_abandon hybrid_kem_abandon: DIAGNOSTIC = normal edge cannot implicitly dispose storage without an authorized disposition
 hpke_sender_abandon p256_ecdh_abandon p256_ecdsa_abandon p384_ecdh_abandon p384_ecdsa_abandon: DIAGNOSTIC = a linear value is still held when this path leaves its storage, and nothing consumes it
-limit_zero native_aead_limit_zero aes_gcm_limit_zero: DIAGNOSTIC = cannot prove requires contract for call start from main: 0 in RecordBudget
-limit_high native_aead_limit_high aes_gcm_limit_high: DIAGNOSTIC = cannot prove requires contract for call start from main: |session|::MAX_RECORDS + 1 in RecordBudget
-reuse reader double_close native_aead_double_close aes_gcm_double_close x25519_double_close ed25519_double_close ml_kem768_double_close ml_dsa65_double_close hybrid_kem_double_close hpke_sender_double_close: DIAGNOSTIC = unestablished storage: owned storage is used after its value was transferred or consumed
+limit_zero native_aead_limit_zero aes_gcm_limit_zero aes128_gcm_limit_zero: DIAGNOSTIC = cannot prove requires contract for call start from main: 0 in RecordBudget
+limit_high native_aead_limit_high aes_gcm_limit_high aes128_gcm_limit_high: DIAGNOSTIC = cannot prove requires contract for call start from main: |session|::MAX_RECORDS + 1 in RecordBudget
+reuse reader double_close native_aead_double_close aes_gcm_double_close aes128_gcm_double_close x25519_double_close ed25519_double_close ml_kem768_double_close ml_dsa65_double_close hybrid_kem_double_close hpke_sender_double_close: DIAGNOSTIC = unestablished storage: owned storage is used after its value was transferred or consumed
 p256_ecdh_double_close p256_ecdsa_double_close p384_ecdh_double_close p384_ecdsa_double_close: DIAGNOSTIC = unestablished storage: while checking storage in \`main\`: while checking MoveStructuralValue: owned storage is used after its value was transferred or consumed
 phase width: DIAGNOSTIC = cannot prove requires clause 1 of a data type
 wrong_variant: DIAGNOSTIC = cannot prove ensures contract for exit from wrong_width

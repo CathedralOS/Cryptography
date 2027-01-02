@@ -1,9 +1,11 @@
 // Unkeyed, default-length BLAKE3. The portable Omega core is shared by
 // both targets. It stops accepting input at chunk counter 0xffffffff.
 // Limit messages to that many complete 1024-byte chunks, inclusive.
+use hash/blake3_modes.omg as modes;
 use {omega}/language/core/cryptography/blake3_portable.omg as portable;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/secret.omg;
 use {omega}/language/core/types/reflect.omg;
 use {omega}/language/core/proof/foundation.omg as proof;
 
@@ -93,4 +95,70 @@ public machine hash(
     reaches none
 {
     Digest { bytes: |portable|::hash_slice(input) }
+}
+
+// Re-export BLAKE3 keyed MAC and derive_key modes.
+public data Key<'storage> = |modes|::Key<'storage>;
+public data Tag = |modes|::Tag;
+
+public machine keyed_hash(
+    key: @[u8; 32],
+    message: @[u8]
+) -> [u8; 32]
+    requires message.length in InputLength
+    reaches none
+{
+    |modes|::keyed_hash(key, message)
+}
+
+public machine sign<'s>(
+    key: @Key<'s>,
+    message: @[u8]
+) -> Tag
+    requires message.length in InputLength
+    reaches none
+{
+    |modes|::sign(key, message)
+}
+
+public machine accept<'s>(
+    key: @Key<'s>,
+    message: @[u8],
+    tag: @Tag
+) -> bool8
+    requires message.length in InputLength
+    reaches none
+{
+    |modes|::accept(key, message, tag)
+}
+
+public machine accept_secret<'s>(
+    key: @Key<'s>,
+    message: @[u8],
+    tag: @Tag
+) -> |secret|::Secret<bool8>
+    requires message.length in InputLength
+    reaches none
+{
+    |modes|::accept_secret(key, message, tag)
+}
+
+public machine derive_key(
+    context: @[u8],
+    key_material: @[u8]
+) -> [u8; 32]
+    requires context.length in InputLength && key_material.length in InputLength
+    reaches none
+{
+    |modes|::derive_key(context, key_material)
+}
+
+public machine derive_key_secret(
+    context: @[u8],
+    key_material: @[u8]
+) -> [|secret|::Secret<u8>; 32]
+    requires context.length in InputLength && key_material.length in InputLength
+    reaches none
+{
+    |modes|::derive_key_secret(context, key_material)
 }
