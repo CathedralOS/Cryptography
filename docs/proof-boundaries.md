@@ -326,15 +326,15 @@ encoding is statically proved canonical without runtime range branches or
   `make verify-constant-time` (run inside `make qualify` and CI) builds the
   pure-Omega ELF64/x86-64/ARM64 decoder with `--every-validator` on both
   targets (zero Python, zero `objdump`, zero dynamic linkage) and audits all
-  14 native crypto executables (`comparison`, `native_aead`, `curve25519`,
-  `pq`, `native_vectors`, `hpke`, `secret_vectors`, and `p256` on both `linux_x86_64`
+  18 native crypto executables (`comparison`, `native_aead`, `curve25519`,
+  `pq`, `native_vectors`, `hpke`, `secret_vectors`, `p256`, and `p384` on both `linux_x86_64`
   and `linux_arm64`) for zero whole-binary `div`/`idiv`/`udiv`/`sdiv`, zero
   indirect branches/calls, and zero `msr DIT, #0` clears while enforcing tight
-  per-symbol branch and register-indexed memory budgets across 164 secret and
+  per-symbol branch and register-indexed memory budgets across 182 secret and
   core policy entries — including all 12 4-block bitsliced AES-256 routines,
   `chacha20_simd::block_simd`, 100% of ML-KEM-768 and ML-DSA-65
   NTT/INTT/basemul loops (`ml_kem768::block_loop`, `ml_kem768::pair_loop`,
-  `ml_dsa65::block_loop`), `x25519_mlkem768.omg`, `hpke.omg`, `p256/*.omg`,
+  `ml_dsa65::block_loop`), `x25519_mlkem768.omg`, `hpke.omg`, `p256/*.omg`, `p384/*.omg`,
   `secret.omg`, all opt-in `*_secret` routines (with hardware-enforced AArch64
   `mrs x9, DIT` / `msr DIT, #1` / `sb` / `msr DIT, x9` frames mechanically
   verified across all 37 secret-executing ARM64 routines under guaranteed

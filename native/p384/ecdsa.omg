@@ -1,0 +1,936 @@
+// Pure-Omega (`reaches none`) FIPS 186-5 / RFC 6979 deterministic ECDSA over
+// NIST P-384 (secp384r1) with SHA-384.
+//
+// Security properties:
+// - Linear, non-copyable AccessPlan-enforced SigningKey lifecycle with proved
+//   observable zeroization on close via `wipe.omg`.
+// - Deterministic RFC 6979 §3.2 HMAC-SHA-384 nonce derivation (zero ambient RNG)
+//   with ephemeral K/V/k buffer wiping via `wipe.omg`.
+// - Strict verification: validates SEC 1 uncompressed (97-byte) or compressed
+//   (49-byte) public key on curve, enforces 1 <= r < n and 1 <= s < n, rejects
+//   R == O, and compares x_R mod n == r.
+// - Strict minimal ASN.1 DER `Ecdsa-Sig-Value ::= SEQUENCE { r INTEGER, s INTEGER }`
+//   decoder (rejecting non-minimal lengths, negative/padded integers, and trailing
+//   bytes) and canonical minimal DER encoder for TLS 1.3 and X.509 consumers.
+
+use hash/sha512.omg;
+use mac/hmac_pads.omg as pads;
+use p384/point.omg as pt;
+use p384/scalar.omg as sc;
+use wipe.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+
+public data PublicKey [copy] {
+    bytes: [u8; 97];
+}
+
+// Fixed 96-byte big-endian signature: r (48 bytes) || s (48 bytes).
+public data Signature [copy] {
+    bytes: [u8; 96];
+}
+
+public data SignOutcome [copy] {
+    ok: bool8;
+    signature: Signature;
+}
+
+public data DerDecode [copy] {
+    valid: bool8;
+    signature: Signature;
+}
+
+public data DerEncode [copy] {
+    length: u64;
+    bytes: [u8; 104];
+}
+
+// Linear, non-copyable ECDSA P-384 signing key enforced by AccessPlan.
+public data SigningKey<'storage> [linear]
+    access SigningKeyAccess
+{
+    secret: @'storage mutable [u8; 48];
+}
+
+public data StartOutcome<'storage> [linear] {
+    case Ready(key: SigningKey<'storage>);
+    case InvalidKey;
+}
+
+data DerIntResult [copy] {
+    ok: bool8;
+    next: u64;
+    value: [u8; 48];
+}
+
+SigningKeyAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(start)] });
+        |access|::allow_readers(
+            @mutable plan,
+            schema,
+            [
+                |reflect|::callable(public_key),
+                |reflect|::callable(sign),
+                |reflect|::callable(sign_digest),
+                |reflect|::callable(close)
+            ]
+        );
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
+        plan
+    }
+}
+
+// Admit a 48-byte big-endian private scalar d after verifying 1 <= d < n.
+public machine start<'s>(
+    storage: @'s mutable [u8; 48]
+) -> StartOutcome<'s>
+    reaches none
+{
+    let ok: bool8 = |sc|::is_valid_nonzero_bytes(@$storage);
+    transition ok {
+        true -> StartOutcome::Ready { key: SigningKey { secret: storage } },
+        false -> StartOutcome::InvalidKey
+    }
+}
+
+public machine public_key<'s>(
+    key: @SigningKey<'s>
+) -> PublicKey
+    reaches none
+{
+    let point: |pt|::ProjectivePoint = |pt|::scalar_mul_base(@$key.secret);
+    let enc: |pt|::UncompressedEncode = |pt|::encode_uncompressed(point);
+    PublicKey { bytes: enc.bytes }
+}
+
+// Sign a message with SHA-384 + RFC 6979 deterministic ECDSA P-384.
+public machine sign<'s>(
+    key: @SigningKey<'s>,
+    message: @[u8]
+) -> SignOutcome
+    reaches none
+{
+    let digest: [u8; 48] = sha384_digest(message);
+    sign_digest_raw(@$key.secret, @digest)
+}
+
+// Sign a precomputed 48-byte SHA-384 digest with RFC 6979 deterministic ECDSA P-384.
+public machine sign_digest<'s>(
+    key: @SigningKey<'s>,
+    digest: @[u8; 48]
+) -> SignOutcome
+    reaches none
+{
+    sign_digest_raw(@$key.secret, digest)
+}
+
+// Consume the linear SigningKey and prove every byte of backing storage is zeroed.
+public machine close<'s>(
+    key: SigningKey<'s>
+)
+    reaches none
+{
+    let SigningKey { secret } = move key;
+    erase_key(secret, 0);
+}
+
+// Verify an ECDSA P-384 signature over a message (hashed with SHA-384).
+public machine verify(
+    public_key: @PublicKey,
+    message: @[u8],
+    signature: @Signature
+) -> bool8
+    reaches none
+{
+    let digest: [u8; 48] = sha384_digest(message);
+    verify_digest(@public_key.bytes[..], @digest, signature)
+}
+
+// Verify an ECDSA P-384 fixed 96-byte (r || s) signature over a 48-byte digest.
+// Accepts SEC 1 uncompressed (97-byte) or compressed (49-byte) public keys.
+public machine verify_digest(
+    public_key_sec1: @[u8],
+    digest: @[u8; 48],
+    signature: @Signature
+) -> bool8
+    reaches none
+{
+    let q_dec: |pt|::PointDecode = |pt|::decode_sec1(public_key_sec1);
+    transition q_dec.valid {
+        false -> false,
+        true -> verify_digest_point(q_dec.point, digest, signature)
+    }
+}
+
+// Verify a strict minimal ASN.1 DER ECDSA P-384 signature over a 48-byte digest.
+public machine verify_digest_der(
+    public_key_sec1: @[u8],
+    digest: @[u8; 48],
+    der_sig: @[u8]
+) -> bool8
+    reaches none
+{
+    let decoded: DerDecode = decode_der_signature(der_sig);
+    transition decoded.valid {
+        false -> false,
+        true -> verify_digest(public_key_sec1, digest, @decoded.signature)
+    }
+}
+
+machine verify_digest_point(
+    q_point: |pt|::ProjectivePoint,
+    digest: @[u8; 48],
+    signature: @Signature
+) -> bool8
+    requires |pt|::canonical_point(q_point)
+    reaches none
+{
+    mutable r_bytes: [u8; 48];
+    mutable s_bytes: [u8; 48];
+    copy_from_96(@signature.bytes, 0, @mutable r_bytes, 0);
+    copy_from_96(@signature.bytes, 48, @mutable s_bytes, 0);
+    let r_dec: |sc|::DecodeResult = |sc|::from_bytes_be_nonzero(@r_bytes);
+    let s_dec: |sc|::DecodeResult = |sc|::from_bytes_be_nonzero(@s_bytes);
+    transition r_dec.valid && s_dec.valid {
+        false -> false,
+        true -> verify_point_math(q_point, digest, r_dec.scalar, s_dec.scalar)
+    }
+}
+
+machine verify_point_math(
+    q_point: |pt|::ProjectivePoint,
+    digest: @[u8; 48],
+    r_sc: |sc|::Scalar,
+    s_sc: |sc|::Scalar
+) -> bool8
+    requires |pt|::canonical_point(q_point) && |sc|::canonical_mod_n(r_sc) && |sc|::canonical_mod_n(s_sc)
+    reaches none
+{
+    let z_sc: |sc|::Scalar = |sc|::from_bytes_be_reduce(digest);
+    let w_sc: |sc|::Scalar = |sc|::inv(s_sc);
+    let u1_sc: |sc|::Scalar = |sc|::mul(z_sc, w_sc);
+    let u2_sc: |sc|::Scalar = |sc|::mul(r_sc, w_sc);
+    let u1_bytes: [u8; 48] = |sc|::to_bytes_be(u1_sc);
+    let u2_bytes: [u8; 48] = |sc|::to_bytes_be(u2_sc);
+    let p1: |pt|::ProjectivePoint = |pt|::scalar_mul_base(@u1_bytes);
+    let p2: |pt|::ProjectivePoint = |pt|::scalar_mul(@u2_bytes, q_point);
+    let sum: |pt|::ProjectivePoint = |pt|::point_add(p1, p2);
+    let rx: |pt|::XCoordEncode = |pt|::encode_x(sum);
+    transition rx.valid {
+        false -> false,
+        true -> compare_x_mod_n(@rx.bytes, r_sc)
+    }
+}
+
+machine compare_x_mod_n(
+    rx_bytes: @[u8; 48],
+    r_sc: |sc|::Scalar
+) -> bool8
+    requires |sc|::canonical_mod_n(r_sc)
+    reaches none
+{
+    let v_sc: |sc|::Scalar = |sc|::from_bytes_be_reduce(rx_bytes);
+    |sc|::ct_eq(v_sc, r_sc) == 1
+}
+
+// Compute FIPS 180-4 SHA-384 digest (48 bytes).
+machine sha384_digest(
+    message: @[u8]
+) -> [u8; 48]
+    reaches none
+{
+    let d: |sha512|::Digest = |sha512|::hash(|sha512|::Variant::Sha384, message);
+    mutable out: [u8; 48];
+    copy_from_64(@d.bytes, @mutable out, 0);
+    out
+}
+
+// RFC 2104 HMAC-SHA-384 for 48-byte keys (used by RFC 6979 nonce derivation).
+machine hmac_sha384(
+    key: @[u8; 48],
+    message: @[u8]
+) -> [u8; 48]
+    requires message.length <= 256
+    reaches none
+{
+    mutable inner_pad: [u8; 128];
+    mutable outer_pad: [u8; 128];
+    |pads|::prepare::<128>(@key[..], @mutable inner_pad, @mutable outer_pad);
+    mutable inner_stream: |sha512|::Stream = |sha512|::start(|sha512|::Variant::Sha384);
+    |sha512|::update(@mutable inner_stream, @inner_pad[..]);
+    |sha512|::update(@mutable inner_stream, message);
+    let inner_d: |sha512|::Digest = |sha512|::finish(move inner_stream);
+    mutable inner_48: [u8; 48];
+    copy_from_64(@inner_d.bytes, @mutable inner_48, 0);
+    mutable outer_stream: |sha512|::Stream = |sha512|::start(|sha512|::Variant::Sha384);
+    |sha512|::update(@mutable outer_stream, @outer_pad[..]);
+    |sha512|::update(@mutable outer_stream, @inner_48[..]);
+    let outer_d: |sha512|::Digest = |sha512|::finish(move outer_stream);
+    mutable out: [u8; 48];
+    copy_from_64(@outer_d.bytes, @mutable out, 0);
+    |wipe|::wipe(@mutable inner_pad[..]);
+    |wipe|::wipe(@mutable outer_pad[..]);
+    |wipe|::wipe(@mutable inner_48[..]);
+    out
+}
+
+// Pure low-level deterministic RFC 6979 ECDSA P-384 signing over a 48-byte digest.
+public machine sign_digest_raw(
+    secret: @[u8; 48],
+    digest: @[u8; 48]
+) -> SignOutcome
+    reaches none
+{
+    let d_dec: |sc|::DecodeResult = |sc|::from_bytes_be_nonzero(secret);
+    transition d_dec.valid {
+        false -> zero_sign_outcome(),
+        true -> sign_rfc6979(secret, d_dec.scalar, digest)
+    }
+}
+
+machine zero_sign_outcome(
+) -> SignOutcome
+    reaches none
+{
+    mutable z: [u8; 96];
+    SignOutcome { ok: false, signature: Signature { bytes: z } }
+}
+
+machine sign_rfc6979(
+    secret: @[u8; 48],
+    d_sc: |sc|::Scalar,
+    digest: @[u8; 48]
+) -> SignOutcome
+    requires |sc|::canonical_mod_n(d_sc)
+    reaches none
+{
+    // RFC 6979 §3.2(a): h1 -> bits2octets(h1) = (h1 mod n) as 48 big-endian bytes.
+    let z_sc: |sc|::Scalar = |sc|::from_bytes_be_reduce(digest);
+    mutable h1_octets: [u8; 48] = |sc|::to_bytes_be(z_sc);
+    mutable k_mac: [u8; 48];
+    mutable v_mac: [u8; 48];
+    fill48(@mutable k_mac, 0u8, 0);
+    fill48(@mutable v_mac, 1u8, 0);
+
+    // Step d: K = HMAC(K, V || 0x00 || int2octets(d) || bits2octets(h1))
+    mutable msg145: [u8; 145];
+    copy_into_145(@v_mac, @mutable msg145, 0, 0);
+    msg145[48] = 0u8;
+    copy_into_145(secret, @mutable msg145, 49, 0);
+    copy_into_145(@h1_octets, @mutable msg145, 97, 0);
+    k_mac = hmac_sha384(@k_mac, @msg145[..]);
+    // Step e: V = HMAC(K, V)
+    v_mac = hmac_sha384(@k_mac, @v_mac[..]);
+    // Step f: K = HMAC(K, V || 0x01 || int2octets(d) || bits2octets(h1))
+    copy_into_145(@v_mac, @mutable msg145, 0, 0);
+    msg145[48] = 1u8;
+    k_mac = hmac_sha384(@k_mac, @msg145[..]);
+    // Step g: V = HMAC(K, V)
+    v_mac = hmac_sha384(@k_mac, @v_mac[..]);
+    |wipe|::wipe(@mutable msg145[..]);
+    |wipe|::wipe(@mutable h1_octets[..]);
+
+    let outcome: SignOutcome = rfc6979_loop(@mutable k_mac, @mutable v_mac, d_sc, z_sc, 64);
+    |wipe|::wipe(@mutable k_mac[..]);
+    |wipe|::wipe(@mutable v_mac[..]);
+    outcome
+}
+
+machine rfc6979_loop(
+    k_mac: @mutable [u8; 48],
+    v_mac: @mutable [u8; 48],
+    d_sc: |sc|::Scalar,
+    z_sc: |sc|::Scalar,
+    remaining: u64
+) -> SignOutcome
+    requires |sc|::canonical_mod_n(d_sc) && |sc|::canonical_mod_n(z_sc) && remaining <= 64
+    terminates by remaining
+    reaches none
+{
+    transition remaining == 0 {
+        true -> zero_sign_outcome(),
+        false -> rfc6979_try(k_mac, v_mac, d_sc, z_sc, remaining)
+    }
+}
+
+machine rfc6979_try(
+    k_mac: @mutable [u8; 48],
+    v_mac: @mutable [u8; 48],
+    d_sc: |sc|::Scalar,
+    z_sc: |sc|::Scalar,
+    remaining: u64
+) -> SignOutcome
+    requires |sc|::canonical_mod_n(d_sc) && |sc|::canonical_mod_n(z_sc) && remaining > 0 && remaining <= 64
+    terminates by remaining
+    reaches none
+{
+    let next_v: [u8; 48] = hmac_sha384(k_mac, @v_mac[..]);
+    $v_mac = next_v;
+    let k_dec: |sc|::DecodeResult = |sc|::from_bytes_be_nonzero(@$v_mac);
+    transition k_dec.valid {
+        true -> try_compute_sig(k_mac, v_mac, d_sc, z_sc, k_dec.scalar, remaining),
+        false -> rfc6979_retry(k_mac, v_mac, d_sc, z_sc, remaining)
+    }
+}
+
+machine try_compute_sig(
+    k_mac: @mutable [u8; 48],
+    v_mac: @mutable [u8; 48],
+    d_sc: |sc|::Scalar,
+    z_sc: |sc|::Scalar,
+    k_sc: |sc|::Scalar,
+    remaining: u64
+) -> SignOutcome
+    requires |sc|::canonical_mod_n(d_sc) && |sc|::canonical_mod_n(z_sc) && |sc|::canonical_mod_n(k_sc) && remaining > 0 && remaining <= 64
+    terminates by remaining
+    reaches none
+{
+    let r_pt: |pt|::ProjectivePoint = |pt|::scalar_mul_base(@$v_mac);
+    let rx: |pt|::XCoordEncode = |pt|::encode_x(r_pt);
+    let r_sc: |sc|::Scalar = |sc|::from_bytes_be_reduce(@rx.bytes);
+    let r_ok: bool8 = rx.valid && |sc|::ct_is_zero(r_sc) == 0;
+    let rd: |sc|::Scalar = |sc|::mul(r_sc, d_sc);
+    let z_plus_rd: |sc|::Scalar = |sc|::add(z_sc, rd);
+    let k_inv: |sc|::Scalar = |sc|::inv(k_sc);
+    let s_sc: |sc|::Scalar = |sc|::mul(k_inv, z_plus_rd);
+    let s_ok: bool8 = |sc|::ct_is_zero(s_sc) == 0;
+    transition r_ok && s_ok {
+        true -> pack_signature(r_sc, s_sc),
+        false -> rfc6979_retry(k_mac, v_mac, d_sc, z_sc, remaining)
+    }
+}
+
+machine rfc6979_retry(
+    k_mac: @mutable [u8; 48],
+    v_mac: @mutable [u8; 48],
+    d_sc: |sc|::Scalar,
+    z_sc: |sc|::Scalar,
+    remaining: u64
+) -> SignOutcome
+    requires |sc|::canonical_mod_n(d_sc) && |sc|::canonical_mod_n(z_sc) && remaining > 0 && remaining <= 64
+    terminates by remaining
+    reaches none
+{
+    mutable msg49: [u8; 49];
+    copy_into_49(@$v_mac, @mutable msg49, 0);
+    msg49[48] = 0u8;
+    let next_k: [u8; 48] = hmac_sha384(k_mac, @msg49[..]);
+    $k_mac = next_k;
+    let next_v: [u8; 48] = hmac_sha384(k_mac, @v_mac[..]);
+    $v_mac = next_v;
+    |wipe|::wipe(@mutable msg49[..]);
+    rfc6979_loop(k_mac, v_mac, d_sc, z_sc, remaining - 1)
+}
+
+machine pack_signature(
+    r_sc: |sc|::Scalar,
+    s_sc: |sc|::Scalar
+) -> SignOutcome
+    requires |sc|::canonical_mod_n(r_sc) && |sc|::canonical_mod_n(s_sc)
+    reaches none
+{
+    let r_bytes: [u8; 48] = |sc|::to_bytes_be(r_sc);
+    let s_bytes: [u8; 48] = |sc|::to_bytes_be(s_sc);
+    mutable sig: [u8; 96];
+    copy_into_96(@r_bytes, @mutable sig, 0, 0);
+    copy_into_96(@s_bytes, @mutable sig, 48, 0);
+    SignOutcome { ok: true, signature: Signature { bytes: sig } }
+}
+
+// Strict minimal ASN.1 DER decoder for `SEQUENCE { INTEGER r, INTEGER s }`.
+// Rejects non-minimal lengths, negative/over-padded integers, trailing bytes,
+// and values outside [1, n - 1].
+public machine decode_der_signature(
+    der: @[u8]
+) -> DerDecode
+    reaches none
+{
+    let ok_outer: bool8 = der.length >= 8 && der.length <= 104 && der[0] == 48u8 && (der[1] as u64) + 2 == der.length && der[1] < 128u8;
+    transition ok_outer {
+        false -> zero_der_decode(),
+        true -> decode_der_pair(der)
+    }
+}
+
+machine zero_der_decode(
+) -> DerDecode
+    reaches none
+{
+    mutable z: [u8; 96];
+    DerDecode { valid: false, signature: Signature { bytes: z } }
+}
+
+machine decode_der_pair(
+    der: @[u8]
+) -> DerDecode
+    requires der.length >= 8 && der.length <= 104
+    reaches none
+{
+    let r_res: DerIntResult = decode_der_uint48(der, 2);
+    transition r_res.ok && r_res.next < der.length {
+        false -> zero_der_decode(),
+        true -> decode_der_second(der, @r_res.value, r_res.next)
+    }
+}
+
+machine decode_der_second(
+    der: @[u8],
+    r_val: @[u8; 48],
+    pos: u64
+) -> DerDecode
+    requires pos < der.length && der.length <= 104
+    reaches none
+{
+    let s_res: DerIntResult = decode_der_uint48(der, pos);
+    let exact_end: bool8 = s_res.ok && s_res.next == der.length;
+    let range_ok: bool8 = exact_end && |sc|::is_valid_nonzero_bytes(r_val) && |sc|::is_valid_nonzero_bytes(@s_res.value);
+    transition range_ok {
+        false -> zero_der_decode(),
+        true -> pack_der_sig(r_val, @s_res.value)
+    }
+}
+
+machine pack_der_sig(
+    r_val: @[u8; 48],
+    s_val: @[u8; 48]
+) -> DerDecode
+    reaches none
+{
+    mutable sig: [u8; 96];
+    copy_into_96(r_val, @mutable sig, 0, 0);
+    copy_into_96(s_val, @mutable sig, 48, 0);
+    DerDecode { valid: true, signature: Signature { bytes: sig } }
+}
+
+// Parse one strictly minimal positive ASN.1 DER INTEGER (<= 48 magnitude bytes)
+// into a right-aligned 48-byte big-endian buffer.
+machine decode_der_uint48(
+    der: @[u8],
+    pos: u64
+) -> DerIntResult
+    requires pos <= der.length && der.length <= 104
+    ensures !result.ok || (result.next > pos && result.next <= der.length)
+    reaches none
+{
+    let has_hdr: bool8 = pos + 2 <= der.length && der[pos] == 2u8;
+    transition has_hdr {
+        false -> zero_der_int(pos),
+        true -> decode_der_uint48_len(der, pos)
+    }
+}
+
+machine zero_der_int(
+    pos: u64
+) -> DerIntResult
+    ensures !result.ok
+    reaches none
+{
+    mutable z: [u8; 48];
+    DerIntResult { ok: false, next: pos, value: z }
+}
+
+machine decode_der_uint48_len(
+    der: @[u8],
+    pos: u64
+) -> DerIntResult
+    requires der.length <= 104 && pos <= der.length && pos + 2 <= der.length
+    ensures !result.ok || (result.next > pos && result.next <= der.length)
+    reaches none
+{
+    let raw_len: u64 = der[pos + 1] as u64;
+    let len_ok: bool8 = raw_len >= 1 && raw_len <= 49 && pos + 2 + raw_len <= der.length;
+    transition len_ok {
+        false -> zero_der_int(pos),
+        true -> decode_der_uint48_body(der, pos + 2, raw_len)
+    }
+}
+
+machine decode_der_uint48_body(
+    der: @[u8],
+    start: u64,
+    raw_len: u64
+) -> DerIntResult
+    requires der.length <= 104 && raw_len >= 1 && raw_len <= 49 && start >= 2 && start <= der.length && start + raw_len <= der.length
+    ensures !result.ok || (result.next == start + raw_len && result.next <= der.length)
+    reaches none
+{
+    let b0: u8 = der[start];
+    let neg: bool8 = b0 >= 128u8;
+    let lead_zero: bool8 = b0 == 0u8;
+    let valid_pad: bool8 = !lead_zero || (raw_len >= 2 && der[start + 1] >= 128u8);
+    let mag_start: u64 = match lead_zero {
+        true -> start + 1,
+        false -> start
+    };
+    let mag_len: u64 = match lead_zero {
+        true -> raw_len - 1,
+        false -> raw_len
+    };
+    let fits48: bool8 = !neg && valid_pad && mag_len >= 1 && mag_len <= 48;
+    transition fits48 {
+        false -> zero_der_int(start),
+        true -> pack_der_uint(der, mag_start, mag_len, start + raw_len)
+    }
+}
+
+machine pack_der_uint(
+    der: @[u8],
+    mag_start: u64,
+    mag_len: u64,
+    next_pos: u64
+) -> DerIntResult
+    requires der.length <= 104 && mag_len >= 1 && mag_len <= 48 && mag_start <= der.length && mag_start + mag_len <= der.length && next_pos <= der.length
+    ensures result.ok && result.next == next_pos
+    reaches none
+{
+    mutable out: [u8; 48];
+    copy_der_mag(der, mag_start, @mutable out, 48 - mag_len, mag_len);
+    DerIntResult { ok: true, next: next_pos, value: out }
+}
+
+// Canonical minimal ASN.1 DER encoder for a 96-byte (r || s) ECDSA P-384 signature.
+public machine encode_der_signature(
+    signature: @Signature
+) -> DerEncode
+    ensures result.length >= 8 && result.length <= 104
+    reaches none
+{
+    mutable out: [u8; 104];
+    let r_skip: u64 = leading_zeros_48(@signature.bytes, 0, 0);
+    let s_skip: u64 = leading_zeros_48(@signature.bytes, 48, 0);
+    let r_pad: u64 = match signature.bytes[r_skip] >= 128u8 {
+        true -> 1,
+        false -> 0
+    };
+    let s_pad: u64 = match signature.bytes[48 + s_skip] >= 128u8 {
+        true -> 1,
+        false -> 0
+    };
+    let r_mag: u64 = 48 - r_skip;
+    let s_mag: u64 = 48 - s_skip;
+    let r_len: u64 = r_mag + r_pad;
+    let s_len: u64 = s_mag + s_pad;
+    let seq_len: u64 = 2 + r_len + 2 + s_len;
+    out[0] = 48u8;
+    out[1] = seq_len as u8;
+    out[2] = 2u8;
+    out[3] = r_len as u8;
+    let r_dst: u64 = 4 + r_pad;
+    copy_sig_into_104(@signature.bytes, r_skip, @mutable out, r_dst, r_mag);
+    let s_hdr: u64 = 4 + r_len;
+    out[s_hdr] = 2u8;
+    out[s_hdr + 1] = s_len as u8;
+    let s_dst: u64 = s_hdr + 2 + s_pad;
+    copy_sig_into_104(@signature.bytes, 48 + s_skip, @mutable out, s_dst, s_mag);
+    DerEncode { length: 2 + seq_len, bytes: out }
+}
+
+machine leading_zeros_48(
+    buf: @[u8; 96],
+    base: u64,
+    idx: u64
+) -> u64
+    requires (base == 0 || base == 48) && idx <= 47
+    ensures result >= idx && result <= 47
+    terminates by 47 - idx
+    reaches none
+{
+    transition idx == 47 || buf[base + idx] != 0u8 {
+        true -> idx,
+        false -> leading_zeros_48(buf, base, idx + 1)
+    }
+}
+
+machine copy_der_mag(
+    src: @[u8],
+    src_pos: u64,
+    dst: @mutable [u8; 48],
+    dst_pos: u64,
+    remaining: u64
+)
+    requires src.length <= 104 && remaining <= 48 && src_pos <= src.length && src_pos + remaining <= src.length && dst_pos <= 48 && dst_pos + remaining <= 48
+    terminates by remaining
+    reaches none
+{
+    transition remaining == 0 {
+        true -> {},
+        false -> copy_der_mag_step(src, src_pos, dst, dst_pos, remaining)
+    }
+}
+
+machine copy_der_mag_step(
+    src: @[u8],
+    src_pos: u64,
+    dst: @mutable [u8; 48],
+    dst_pos: u64,
+    remaining: u64
+)
+    requires src.length <= 104
+        && remaining > 0
+        && remaining <= 48
+        && src_pos <= src.length
+        && src_pos + remaining <= src.length
+        && dst_pos <= 48
+        && dst_pos + remaining <= 48
+    terminates by remaining
+    reaches none
+{
+    dst[dst_pos] = src[src_pos];
+    copy_der_mag(src, src_pos + 1, dst, dst_pos + 1, remaining - 1)
+}
+
+machine copy_sig_into_104(
+    src: @[u8; 96],
+    src_pos: u64,
+    dst: @mutable [u8; 104],
+    dst_pos: u64,
+    remaining: u64
+)
+    requires remaining <= 48 && src_pos <= 96 && src_pos + remaining <= 96 && dst_pos <= 104 && dst_pos + remaining <= 104
+    terminates by remaining
+    reaches none
+{
+    transition remaining == 0 {
+        true -> {},
+        false -> copy_sig_into_104_step(src, src_pos, dst, dst_pos, remaining)
+    }
+}
+
+machine copy_sig_into_104_step(
+    src: @[u8; 96],
+    src_pos: u64,
+    dst: @mutable [u8; 104],
+    dst_pos: u64,
+    remaining: u64
+)
+    requires remaining > 0 && remaining <= 48 && src_pos <= 96 && src_pos + remaining <= 96 && dst_pos <= 104 && dst_pos + remaining <= 104
+    terminates by remaining
+    reaches none
+{
+    dst[dst_pos] = src[src_pos];
+    copy_sig_into_104(src, src_pos + 1, dst, dst_pos + 1, remaining - 1)
+}
+
+machine copy_from_64(
+    src: @[u8; 64],
+    dst: @mutable [u8; 48],
+    idx: u64
+)
+    requires idx <= 48
+    terminates by 48 - idx
+    reaches none
+{
+    transition idx == 48 {
+        true -> {},
+        false -> copy_from_64_step(src, dst, idx)
+    }
+}
+
+machine copy_from_64_step(
+    src: @[u8; 64],
+    dst: @mutable [u8; 48],
+    idx: u64
+)
+    requires idx < 48
+    terminates by 48 - idx
+    reaches none
+{
+    dst[idx] = src[idx];
+    copy_from_64(src, dst, idx + 1)
+}
+
+machine copy_from_96(
+    src: @[u8; 96],
+    src_off: u64,
+    dst: @mutable [u8; 48],
+    idx: u64
+)
+    requires src_off <= 48 && idx <= 48
+    terminates by 48 - idx
+    reaches none
+{
+    transition idx == 48 {
+        true -> {},
+        false -> copy_from_96_step(src, src_off, dst, idx)
+    }
+}
+
+machine copy_from_96_step(
+    src: @[u8; 96],
+    src_off: u64,
+    dst: @mutable [u8; 48],
+    idx: u64
+)
+    requires src_off <= 48 && idx < 48
+    terminates by 48 - idx
+    reaches none
+{
+    dst[idx] = src[src_off + idx];
+    copy_from_96(src, src_off, dst, idx + 1)
+}
+
+machine copy_into_96(
+    src: @[u8; 48],
+    dst: @mutable [u8; 96],
+    dst_off: u64,
+    idx: u64
+)
+    requires dst_off <= 48 && idx <= 48
+    terminates by 48 - idx
+    reaches none
+{
+    transition idx == 48 {
+        true -> {},
+        false -> copy_into_96_step(src, dst, dst_off, idx)
+    }
+}
+
+machine copy_into_96_step(
+    src: @[u8; 48],
+    dst: @mutable [u8; 96],
+    dst_off: u64,
+    idx: u64
+)
+    requires dst_off <= 48 && idx < 48
+    terminates by 48 - idx
+    reaches none
+{
+    dst[dst_off + idx] = src[idx];
+    copy_into_96(src, dst, dst_off, idx + 1)
+}
+
+machine copy_into_145(
+    src: @[u8; 48],
+    dst: @mutable [u8; 145],
+    dst_off: u64,
+    idx: u64
+)
+    requires dst_off <= 97 && idx <= 48
+    terminates by 48 - idx
+    reaches none
+{
+    transition idx == 48 {
+        true -> {},
+        false -> copy_into_145_step(src, dst, dst_off, idx)
+    }
+}
+
+machine copy_into_145_step(
+    src: @[u8; 48],
+    dst: @mutable [u8; 145],
+    dst_off: u64,
+    idx: u64
+)
+    requires dst_off <= 97 && idx < 48
+    terminates by 48 - idx
+    reaches none
+{
+    dst[dst_off + idx] = src[idx];
+    copy_into_145(src, dst, dst_off, idx + 1)
+}
+
+machine copy_into_49(
+    src: @[u8; 48],
+    dst: @mutable [u8; 49],
+    idx: u64
+)
+    requires idx <= 48
+    terminates by 48 - idx
+    reaches none
+{
+    transition idx == 48 {
+        true -> {},
+        false -> copy_into_49_step(src, dst, idx)
+    }
+}
+
+machine copy_into_49_step(
+    src: @[u8; 48],
+    dst: @mutable [u8; 49],
+    idx: u64
+)
+    requires idx < 48
+    terminates by 48 - idx
+    reaches none
+{
+    dst[idx] = src[idx];
+    copy_into_49(src, dst, idx + 1)
+}
+
+machine fill48(
+    dst: @mutable [u8; 48],
+    val: u8,
+    idx: u64
+)
+    requires idx <= 48
+    terminates by 48 - idx
+    reaches none
+{
+    transition idx == 48 {
+        true -> {},
+        false -> fill48_step(dst, val, idx)
+    }
+}
+
+machine fill48_step(
+    dst: @mutable [u8; 48],
+    val: u8,
+    idx: u64
+)
+    requires idx < 48
+    terminates by 48 - idx
+    reaches none
+{
+    dst[idx] = val;
+    fill48(dst, val, idx + 1)
+}
+
+machine erase_key(
+    storage: @mutable [u8; 48],
+    target [erased]: u64
+)
+    requires target < 48
+    ensures storage[target] == 0
+    reaches none
+{
+    |wipe|::wipe(@mutable storage[..]);
+    clear48(storage, 0, target);
+}
+
+machine clear48(
+    buffer: @mutable [u8; 48],
+    index: u64,
+    target [erased]: u64
+)
+    requires index <= 48 && target < 48
+    requires target >= index || buffer[target] == 0
+    ensures buffer[target] == 0
+    terminates by 48 - index
+    reaches none
+{
+    transition index == 48 {
+        true -> {},
+        false -> clear48_step(buffer, index, target)
+    }
+}
+
+machine clear48_step(
+    buffer: @mutable [u8; 48],
+    index: u64,
+    target [erased]: u64
+)
+    requires index < 48 && target < 48
+    requires target >= index || buffer[target] == 0
+    ensures buffer[target] == 0
+    terminates by 48 - index
+    reaches none
+{
+    buffer[index] = 0u8;
+    clear48(buffer, index + 1, target)
+}

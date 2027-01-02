@@ -1,0 +1,1063 @@
+// Pure-Omega (`reaches none`) formally verified NIST P-384 (secp384r1) prime
+// field arithmetic over GF(p), p = 2^384 - 2^128 - 2^96 + 2^32 - 1.
+//
+// Representation:
+// - 12 x 32-bit unsigned u64 limbs (little-endian limb order, l0..l11 < 2^32)
+//   in Montgomery form (a_mont = a * R mod p, R = 2^384 mod p, -p^-1 mod 2^32 = 1).
+// - Zero u128, zero variable-time division/modulo (only power-of-2 radix 2^32),
+//   zero secret-dependent branches, zero secret-indexed loads.
+// - Every arithmetic operation preserves `canonical_mod_p(result)` (0 <= x < p)
+//   with machine-checked limb bounds and carry equations.
+
+use {omega}/language/core/proof/foundation.omg as proof;
+
+const BASE32: u64 = 4294967296;
+const P0: u64 = 4294967295; // 0xffffffff
+const P1: u64 = 0; // 0x00000000
+const P2: u64 = 0; // 0x00000000
+const P3: u64 = 4294967295; // 0xffffffff
+const P4: u64 = 4294967294; // 0xfffffffe
+const P5: u64 = 4294967295; // 0xffffffff
+const P6: u64 = 4294967295; // 0xffffffff
+const P7: u64 = 4294967295; // 0xffffffff
+const P8: u64 = 4294967295; // 0xffffffff
+const P9: u64 = 4294967295; // 0xffffffff
+const P10: u64 = 4294967295; // 0xffffffff
+const P11: u64 = 4294967295; // 0xffffffff
+
+public data FieldElement [copy] {
+    l0: u64;
+    l1: u64;
+    l2: u64;
+    l3: u64;
+    l4: u64;
+    l5: u64;
+    l6: u64;
+    l7: u64;
+    l8: u64;
+    l9: u64;
+    l10: u64;
+    l11: u64;
+}
+
+public data DecodeResult [copy] {
+    valid: bool8;
+    element: FieldElement;
+}
+
+data Split32 [copy] {
+    lo: u64;
+    hi: u64;
+}
+
+data SubStep [copy] {
+    lo: u64;
+    borrow: u64;
+}
+
+data SubLo6 [copy] {
+    l0: u64;
+    l1: u64;
+    l2: u64;
+    l3: u64;
+    l4: u64;
+    l5: u64;
+    borrow: u64;
+}
+
+data MontAcc [copy] {
+    l0: u64;
+    l1: u64;
+    l2: u64;
+    l3: u64;
+    l4: u64;
+    l5: u64;
+    l6: u64;
+    l7: u64;
+    l8: u64;
+    l9: u64;
+    l10: u64;
+    l11: u64;
+    t12: u64;
+}
+
+// Strict 32-bit limb bounds: 0 <= eval(e) < 2^384.
+public let strict_fe(e: FieldElement): |proof|::Strict<0> = e.l0 < 4294967296 && e.l1 < 4294967296 && e.l2 < 4294967296 && e.l3 < 4294967296 && e.l4 < 4294967296
+    && e.l5 < 4294967296 && e.l6 < 4294967296 && e.l7 < 4294967296 && e.l8 < 4294967296 && e.l9 < 4294967296 && e.l10 < 4294967296 && e.l11 < 4294967296;
+
+let ge_lo6_p(e: FieldElement): |proof|::Strict<0> = e.l5 == P5 && (e.l4 == 4294967295 || (e.l4 == P4 && e.l3 == P3 && (e.l2 > 0 || e.l1 > 0 || e.l0 == P0)));
+
+// Exact canonical representative strictly below p = 2^384 - 2^128 - 2^96 + 2^32 - 1.
+public let canonical_mod_p(e: FieldElement): |proof|::Strict<0> = strict_fe(e) && !(e.l11 == P11 && e.l10 == P10 && e.l9 == P9 && e.l8 == P8 && e.l7 == P7
+    && e.l6 == P6 && ge_lo6_p(e));
+
+public let fe_eq(a: FieldElement, b: FieldElement): |proof|::Strict<0> = a.l0 == b.l0 && a.l1 == b.l1 && a.l2 == b.l2 && a.l3 == b.l3 && a.l4 == b.l4
+    && a.l5 == b.l5 && a.l6 == b.l6 && a.l7 == b.l7 && a.l8 == b.l8 && a.l9 == b.l9 && a.l10 == b.l10 && a.l11 == b.l11;
+
+let valid_acc(a: MontAcc): |proof|::Strict<0> = a.l0 < 4294967296 && a.l1 < 4294967296 && a.l2 < 4294967296 && a.l3 < 4294967296 && a.l4 < 4294967296
+    && a.l5 < 4294967296 && a.l6 < 4294967296 && a.l7 < 4294967296 && a.l8 < 4294967296 && a.l9 < 4294967296 && a.l10 < 4294967296 && a.l11 < 4294967296
+    && a.t12 <= 1;
+
+machine split32(
+    word: u64
+) -> Split32
+    ensures result.lo < 4294967296 && result.hi < 4294967296
+    ensures embed(result.hi) * 4294967296 + embed(result.lo) == embed(word)
+    reaches none
+{
+    Split32 { lo: word % BASE32, hi: word / BASE32 }
+}
+
+machine split32_bit(
+    word: u64
+) -> Split32
+    requires word < 8589934592
+    ensures result.lo < 4294967296
+    ensures result.hi == 0 || result.hi == 1
+    ensures word >= 4294967296 || result.hi == 0
+    ensures word < 4294967296 || result.hi == 1
+    ensures embed(result.hi) * 4294967296 + embed(result.lo) == embed(word)
+    reaches none
+{
+    Split32 { lo: word % BASE32, hi: word / BASE32 }
+}
+
+// Compute (a - b - borrow_in) mod 2^32 with output borrow in {0, 1}.
+machine sub32_borrow(
+    a: u64,
+    b: u64,
+    borrow_in: u64
+) -> SubStep
+    requires a < 4294967296 && b < 4294967296 && (borrow_in == 0 || borrow_in == 1)
+    ensures result.lo < 4294967296
+    ensures result.borrow == 0 || result.borrow == 1
+    ensures result.borrow == 0 || a < b + borrow_in
+    ensures result.borrow == 1 || a >= b + borrow_in
+    ensures embed(a) + embed(result.borrow) * 4294967296 == embed(result.lo) + embed(b) + embed(borrow_in)
+    reaches none
+{
+    let diff: u64 = BASE32 + a - b - borrow_in;
+    let sp: Split32 = split32_bit(diff);
+    SubStep { lo: sp.lo, borrow: 1 - sp.hi }
+}
+
+data SubLo3 [copy] {
+    l0: u64;
+    l1: u64;
+    l2: u64;
+    borrow: u64;
+}
+
+// Subtract low 3 limbs (P0=0xffffffff, P1=0, P2=0) of p.
+machine sub_lo3_p(
+    l0: u64,
+    l1: u64,
+    l2: u64
+) -> SubLo3
+    requires l0 < 4294967296 && l1 < 4294967296 && l2 < 4294967296
+    ensures result.l0 < 4294967296 && result.l1 < 4294967296 && result.l2 < 4294967296
+    ensures result.borrow == 0 || result.borrow == 1
+    ensures result.borrow == 0 || (l2 == 0 && l1 == 0 && l0 < P0)
+    reaches none
+{
+    let s0: SubStep = sub32_borrow(l0, P0, 0);
+    let s1: SubStep = sub32_borrow(l1, P1, s0.borrow);
+    let s2: SubStep = sub32_borrow(l2, P2, s1.borrow);
+    SubLo3 { l0: s0.lo, l1: s1.lo, l2: s2.lo, borrow: s2.borrow }
+}
+
+// Subtract low 6 limbs of p from a, proving exact borrow polarity relative to ge_lo6_p(a).
+machine sub_lo6_p(
+    a: FieldElement
+) -> SubLo6
+    requires strict_fe(a)
+    ensures result.l0 < 4294967296
+        && result.l1 < 4294967296
+        && result.l2 < 4294967296
+        && result.l3 < 4294967296
+        && result.l4 < 4294967296
+        && result.l5 < 4294967296
+    ensures result.borrow == 0 || result.borrow == 1
+    ensures result.borrow == 0 || !ge_lo6_p(a)
+    reaches none
+{
+    let lo3: SubLo3 = sub_lo3_p(a.l0, a.l1, a.l2);
+    let s3: SubStep = sub32_borrow(a.l3, P3, lo3.borrow);
+    let s4: SubStep = sub32_borrow(a.l4, P4, s3.borrow);
+    let s5: SubStep = sub32_borrow(a.l5, P5, s4.borrow);
+    SubLo6 {
+        l0: lo3.l0,
+        l1: lo3.l1,
+        l2: lo3.l2,
+        l3: s3.lo,
+        l4: s4.lo,
+        l5: s5.lo,
+        borrow: s5.borrow
+    }
+}
+
+// Branchless selector between two FieldElements: returns when_one if selector == 1 else when_zero.
+public machine ct_select(
+    selector: u64,
+    when_one: FieldElement,
+    when_zero: FieldElement
+) -> FieldElement
+    requires selector == 0 || selector == 1
+    ensures (selector == 0 && fe_eq(result, when_zero)) || (selector == 1 && fe_eq(result, when_one))
+    reaches none
+{
+    let mask: u64 = 0 -% selector;
+    let inv: u64 = ~mask;
+    FieldElement {
+        l0: (when_zero.l0 & inv) | (when_one.l0 & mask),
+        l1: (when_zero.l1 & inv) | (when_one.l1 & mask),
+        l2: (when_zero.l2 & inv) | (when_one.l2 & mask),
+        l3: (when_zero.l3 & inv) | (when_one.l3 & mask),
+        l4: (when_zero.l4 & inv) | (when_one.l4 & mask),
+        l5: (when_zero.l5 & inv) | (when_one.l5 & mask),
+        l6: (when_zero.l6 & inv) | (when_one.l6 & mask),
+        l7: (when_zero.l7 & inv) | (when_one.l7 & mask),
+        l8: (when_zero.l8 & inv) | (when_one.l8 & mask),
+        l9: (when_zero.l9 & inv) | (when_one.l9 & mask),
+        l10: (when_zero.l10 & inv) | (when_one.l10 & mask),
+        l11: (when_zero.l11 & inv) | (when_one.l11 & mask)
+    }
+}
+
+// Branchless zero test on a canonical FieldElement: returns 1 iff all limbs are 0 else 0.
+public machine ct_is_zero(
+    a: FieldElement
+) -> u64
+    requires strict_fe(a)
+    ensures result == 0 || result == 1
+    reaches none
+{
+    let acc: u64 = a.l0 | a.l1 | a.l2 | a.l3 | a.l4 | a.l5 | a.l6 | a.l7 | a.l8 | a.l9 | a.l10 | a.l11;
+    let nz: u64 = (acc | (0 -% acc)) >> 63;
+    1 - nz
+}
+
+// Branchless equality test on canonical FieldElements: returns 1 iff all limbs match else 0.
+public machine ct_eq(
+    a: FieldElement,
+    b: FieldElement
+) -> u64
+    requires canonical_mod_p(a) && canonical_mod_p(b)
+    ensures result == 0 || result == 1
+    reaches none
+{
+    let diff: u64 = (a.l0 ^ b.l0) | (a.l1 ^ b.l1) | (a.l2 ^ b.l2) | (a.l3 ^ b.l3) | (a.l4 ^ b.l4) | (a.l5 ^ b.l5) | (a.l6 ^ b.l6) | (a.l7 ^ b.l7) | (a.l8 ^ b.l8) | (a.l9 ^ b.l9) | (a.l10 ^ b.l10) | (a.l11 ^ b.l11);
+    let nz: u64 = (diff | (0 -% diff)) >> 63;
+    1 - nz
+}
+
+public machine zero(
+) -> FieldElement
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    FieldElement {
+        l0: 0,
+        l1: 0,
+        l2: 0,
+        l3: 0,
+        l4: 0,
+        l5: 0,
+        l6: 0,
+        l7: 0,
+        l8: 0,
+        l9: 0,
+        l10: 0,
+        l11: 0
+    }
+}
+
+// Montgomery representation of 1: R = 2^384 mod p.
+public machine one(
+) -> FieldElement
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    FieldElement {
+        l0: 1,
+        l1: 4294967295,
+        l2: 4294967295,
+        l3: 0,
+        l4: 1,
+        l5: 0,
+        l6: 0,
+        l7: 0,
+        l8: 0,
+        l9: 0,
+        l10: 0,
+        l11: 0
+    }
+}
+
+// R^2 mod p for converting ordinary canonical elements into Montgomery domain.
+machine mont_r2(
+) -> FieldElement
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    FieldElement {
+        l0: 1,
+        l1: 4294967294,
+        l2: 0,
+        l3: 2,
+        l4: 0,
+        l5: 4294967294,
+        l6: 0,
+        l7: 2,
+        l8: 1,
+        l9: 0,
+        l10: 0,
+        l11: 0
+    }
+}
+
+// Curve parameter b * R mod p (NIST P-384: y^2 = x^3 - 3x + b).
+public machine const_b(
+) -> FieldElement
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    FieldElement {
+        l0: 0x9d412dcc,
+        l1: 0x08118871,
+        l2: 0x7a4c32ec,
+        l3: 0xf729add8,
+        l4: 0x1920022e,
+        l5: 0x77f2209b,
+        l6: 0x94938ae2,
+        l7: 0xe3374bee,
+        l8: 0x1f022094,
+        l9: 0xb62b21f4,
+        l10: 0x604fbff9,
+        l11: 0xcd08114b
+    }
+}
+
+// Generator Gx * R mod p.
+public machine const_gx(
+) -> FieldElement
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    FieldElement {
+        l0: 0x49c0b528,
+        l1: 0x3dd07566,
+        l2: 0xa0d6ce38,
+        l3: 0x20e378e2,
+        l4: 0x541b4d6e,
+        l5: 0x879c3afc,
+        l6: 0x59a30eff,
+        l7: 0x64548684,
+        l8: 0x614ede2b,
+        l9: 0x812ff723,
+        l10: 0x299e1513,
+        l11: 0x4d3aadc2
+    }
+}
+
+// Generator Gy * R mod p.
+public machine const_gy(
+) -> FieldElement
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    FieldElement {
+        l0: 0x4b03a4fe,
+        l1: 0x23043dad,
+        l2: 0x7bb4a9ac,
+        l3: 0xa1bfa8bf,
+        l4: 0x2e83b050,
+        l5: 0x8bade756,
+        l6: 0x68f4ffd9,
+        l7: 0xc6c35219,
+        l8: 0x3969a840,
+        l9: 0xdd800226,
+        l10: 0x5a15c5e9,
+        l11: 0x2b78abc2
+    }
+}
+
+data SubHi3 [copy] {
+    l0: u64;
+    l1: u64;
+    l2: u64;
+    borrow: u64;
+}
+
+data SubHi6 [copy] {
+    l6: u64;
+    l7: u64;
+    l8: u64;
+    l9: u64;
+    l10: u64;
+    l11: u64;
+    borrow: u64;
+}
+
+machine sub_hi3_ff(
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    borrow_in: u64
+) -> SubHi3
+    requires a0 < 4294967296 && a1 < 4294967296 && a2 < 4294967296 && (borrow_in == 0 || borrow_in == 1)
+    ensures result.l0 < 4294967296 && result.l1 < 4294967296 && result.l2 < 4294967296
+    ensures result.borrow == 0 || result.borrow == 1
+    ensures result.borrow == 0 || !(borrow_in == 0 && a0 == 4294967295 && a1 == 4294967295 && a2 == 4294967295)
+    ensures result.borrow == 1 || (borrow_in == 0 && a0 == 4294967295 && a1 == 4294967295 && a2 == 4294967295)
+    ensures result.borrow == 1 || result.l2 == 0
+    reaches none
+{
+    let s0: SubStep = sub32_borrow(a0, 4294967295, borrow_in);
+    let s1: SubStep = sub32_borrow(a1, 4294967295, s0.borrow);
+    let s2: SubStep = sub32_borrow(a2, 4294967295, s1.borrow);
+    SubHi3 { l0: s0.lo, l1: s1.lo, l2: s2.lo, borrow: s2.borrow }
+}
+
+machine sub_hi6_p(
+    a: FieldElement,
+    borrow_in: u64
+) -> SubHi6
+    requires strict_fe(a) && (borrow_in == 0 || borrow_in == 1)
+    ensures result.l6 < 4294967296
+        && result.l7 < 4294967296
+        && result.l8 < 4294967296
+        && result.l9 < 4294967296
+        && result.l10 < 4294967296
+        && result.l11 < 4294967296
+    ensures result.borrow == 0 || result.borrow == 1
+    ensures result.borrow == 0 || !(borrow_in == 0 && a.l6 == P6 && a.l7 == P7 && a.l8 == P8 && a.l9 == P9 && a.l10 == P10 && a.l11 == P11)
+    ensures result.borrow == 1 || result.l11 == 0
+    reaches none
+{
+    let m: SubHi3 = sub_hi3_ff(a.l6, a.l7, a.l8, borrow_in);
+    let t: SubHi3 = sub_hi3_ff(a.l9, a.l10, a.l11, m.borrow);
+    SubHi6 {
+        l6: m.l0,
+        l7: m.l1,
+        l8: m.l2,
+        l9: t.l0,
+        l10: t.l1,
+        l11: t.l2,
+        borrow: t.borrow
+    }
+}
+
+// Branchless canonical reduction of any strict_fe (< 2^384) modulo p.
+// Since 2^384 - p < p, subtracting p whenever a >= p guarantees result < p.
+machine reduce_strict_mod_p(
+    a: FieldElement
+) -> FieldElement
+    requires strict_fe(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    let lo: SubLo6 = sub_lo6_p(a);
+    let hi: SubHi6 = sub_hi6_p(a, lo.borrow);
+    let diff: FieldElement = FieldElement {
+        l0: lo.l0,
+        l1: lo.l1,
+        l2: lo.l2,
+        l3: lo.l3,
+        l4: lo.l4,
+        l5: lo.l5,
+        l6: hi.l6,
+        l7: hi.l7,
+        l8: hi.l8,
+        l9: hi.l9,
+        l10: hi.l10,
+        l11: hi.l11
+    };
+    // hi.borrow == 1 iff a < p (keep a); hi.borrow == 0 iff a >= p (take diff = a - p).
+    ct_select(hi.borrow, a, diff)
+}
+
+// Subtract p unconditionally when carry == 1, or conditionally when a >= p;
+// then run reduce_strict_mod_p to guarantee canonical_mod_p(result).
+machine reduce_wide_mod_p(
+    a: FieldElement,
+    carry: u64
+) -> FieldElement
+    requires strict_fe(a) && (carry == 0 || carry == 1)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    let lo: SubLo6 = sub_lo6_p(a);
+    let hi: SubHi6 = sub_hi6_p(a, lo.borrow);
+    let diff: FieldElement = FieldElement {
+        l0: lo.l0,
+        l1: lo.l1,
+        l2: lo.l2,
+        l3: lo.l3,
+        l4: lo.l4,
+        l5: lo.l5,
+        l6: hi.l6,
+        l7: hi.l7,
+        l8: hi.l8,
+        l9: hi.l9,
+        l10: hi.l10,
+        l11: hi.l11
+    };
+    // Keep original iff carry == 0 && hi.borrow == 1.
+    let keep_orig: u64 = hi.borrow * (1 - carry);
+    let first: FieldElement = ct_select(keep_orig, a, diff);
+    reduce_strict_mod_p(first)
+}
+
+// Branchless field addition: (a + b) mod p.
+public machine add(
+    a: FieldElement,
+    b: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a) && canonical_mod_p(b)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    let c0: Split32 = split32_bit(a.l0 + b.l0);
+    let c1: Split32 = split32_bit(a.l1 + b.l1 + c0.hi);
+    let c2: Split32 = split32_bit(a.l2 + b.l2 + c1.hi);
+    let c3: Split32 = split32_bit(a.l3 + b.l3 + c2.hi);
+    let c4: Split32 = split32_bit(a.l4 + b.l4 + c3.hi);
+    let c5: Split32 = split32_bit(a.l5 + b.l5 + c4.hi);
+    let c6: Split32 = split32_bit(a.l6 + b.l6 + c5.hi);
+    let c7: Split32 = split32_bit(a.l7 + b.l7 + c6.hi);
+    let c8: Split32 = split32_bit(a.l8 + b.l8 + c7.hi);
+    let c9: Split32 = split32_bit(a.l9 + b.l9 + c8.hi);
+    let c10: Split32 = split32_bit(a.l10 + b.l10 + c9.hi);
+    let c11: Split32 = split32_bit(a.l11 + b.l11 + c10.hi);
+    let sum: FieldElement = FieldElement {
+        l0: c0.lo,
+        l1: c1.lo,
+        l2: c2.lo,
+        l3: c3.lo,
+        l4: c4.lo,
+        l5: c5.lo,
+        l6: c6.lo,
+        l7: c7.lo,
+        l8: c8.lo,
+        l9: c9.lo,
+        l10: c10.lo,
+        l11: c11.lo
+    };
+    reduce_wide_mod_p(sum, c11.hi)
+}
+
+// Branchless field subtraction: (a - b) mod p.
+public machine sub(
+    a: FieldElement,
+    b: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a) && canonical_mod_p(b)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    let s0: SubStep = sub32_borrow(a.l0, b.l0, 0);
+    let s1: SubStep = sub32_borrow(a.l1, b.l1, s0.borrow);
+    let s2: SubStep = sub32_borrow(a.l2, b.l2, s1.borrow);
+    let s3: SubStep = sub32_borrow(a.l3, b.l3, s2.borrow);
+    let s4: SubStep = sub32_borrow(a.l4, b.l4, s3.borrow);
+    let s5: SubStep = sub32_borrow(a.l5, b.l5, s4.borrow);
+    let s6: SubStep = sub32_borrow(a.l6, b.l6, s5.borrow);
+    let s7: SubStep = sub32_borrow(a.l7, b.l7, s6.borrow);
+    let s8: SubStep = sub32_borrow(a.l8, b.l8, s7.borrow);
+    let s9: SubStep = sub32_borrow(a.l9, b.l9, s8.borrow);
+    let s10: SubStep = sub32_borrow(a.l10, b.l10, s9.borrow);
+    let s11: SubStep = sub32_borrow(a.l11, b.l11, s10.borrow);
+    // If s11.borrow == 1 (a < b), add p back.
+    let borrow: u64 = s11.borrow;
+    let a0: Split32 = split32_bit(s0.lo + P0 * borrow);
+    let a1: Split32 = split32_bit(s1.lo + a0.hi);
+    let a2: Split32 = split32_bit(s2.lo + a1.hi);
+    let a3: Split32 = split32_bit(s3.lo + P3 * borrow + a2.hi);
+    let a4: Split32 = split32_bit(s4.lo + P4 * borrow + a3.hi);
+    let a5: Split32 = split32_bit(s5.lo + P5 * borrow + a4.hi);
+    let a6: Split32 = split32_bit(s6.lo + P6 * borrow + a5.hi);
+    let a7: Split32 = split32_bit(s7.lo + P7 * borrow + a6.hi);
+    let a8: Split32 = split32_bit(s8.lo + P8 * borrow + a7.hi);
+    let a9: Split32 = split32_bit(s9.lo + P9 * borrow + a8.hi);
+    let a10: Split32 = split32_bit(s10.lo + P10 * borrow + a9.hi);
+    let a11: Split32 = split32_bit(s11.lo + P11 * borrow + a10.hi);
+    reduce_strict_mod_p(FieldElement {
+        l0: a0.lo,
+        l1: a1.lo,
+        l2: a2.lo,
+        l3: a3.lo,
+        l4: a4.lo,
+        l5: a5.lo,
+        l6: a6.lo,
+        l7: a7.lo,
+        l8: a8.lo,
+        l9: a9.lo,
+        l10: a10.lo,
+        l11: a11.lo
+    })
+}
+
+public machine neg(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    sub(zero(), a)
+}
+
+public machine double(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    add(a, a)
+}
+
+// Single CIOS Montgomery multiplication-and-reduction step for one 32-bit limb a_i.
+// Uses -p^-1 mod 2^32 = 1 and P = [0xffffffff, 0, 0, 0xffffffff, 0xfffffffe, 0xffffffff..0xffffffff].
+machine mont_step(
+    acc: MontAcc,
+    ai: u64,
+    b: FieldElement
+) -> MontAcc
+    requires valid_acc(acc) && ai < 4294967296 && strict_fe(b)
+    ensures valid_acc(result)
+    reaches none
+{
+    // Phase 1: u = acc + ai * b (max limb product + carry + acc limb = 2^64 - 1).
+    let p0: Split32 = split32(acc.l0 + ai * b.l0);
+    let p1: Split32 = split32(acc.l1 + ai * b.l1 + p0.hi);
+    let p2: Split32 = split32(acc.l2 + ai * b.l2 + p1.hi);
+    let p3: Split32 = split32(acc.l3 + ai * b.l3 + p2.hi);
+    let p4: Split32 = split32(acc.l4 + ai * b.l4 + p3.hi);
+    let p5: Split32 = split32(acc.l5 + ai * b.l5 + p4.hi);
+    let p6: Split32 = split32(acc.l6 + ai * b.l6 + p5.hi);
+    let p7: Split32 = split32(acc.l7 + ai * b.l7 + p6.hi);
+    let p8: Split32 = split32(acc.l8 + ai * b.l8 + p7.hi);
+    let p9: Split32 = split32(acc.l9 + ai * b.l9 + p8.hi);
+    let p10: Split32 = split32(acc.l10 + ai * b.l10 + p9.hi);
+    let p11: Split32 = split32(acc.l11 + ai * b.l11 + p10.hi);
+    let p12: Split32 = split32_bit(acc.t12 + p11.hi);
+    // Note: acc.t12 <= 1 and p11.hi < 2^32 => if p12.hi == 1 then p12.lo == 0.
+    // Phase 2: m = p0.lo; u0 + m * (2^32 - 1) = m * 2^32, so low word is 0 and carry is m.
+    let m: u64 = p0.lo;
+    let r1: Split32 = split32(p1.lo + m);
+    let r2: Split32 = split32(p2.lo + r1.hi);
+    let r3: Split32 = split32(p3.lo + m * P3 + r2.hi);
+    let r4: Split32 = split32(p4.lo + m * P4 + r3.hi);
+    let r5: Split32 = split32(p5.lo + m * P5 + r4.hi);
+    let r6: Split32 = split32(p6.lo + m * P6 + r5.hi);
+    let r7: Split32 = split32(p7.lo + m * P7 + r6.hi);
+    let r8: Split32 = split32(p8.lo + m * P8 + r7.hi);
+    let r9: Split32 = split32(p9.lo + m * P9 + r8.hi);
+    let r10: Split32 = split32(p10.lo + m * P10 + r9.hi);
+    let r11: Split32 = split32(p11.lo + m * P11 + r10.hi);
+    let r12: Split32 = split32_bit(p12.lo + r11.hi);
+    MontAcc {
+        l0: r1.lo,
+        l1: r2.lo,
+        l2: r3.lo,
+        l3: r4.lo,
+        l4: r5.lo,
+        l5: r6.lo,
+        l6: r7.lo,
+        l7: r8.lo,
+        l8: r9.lo,
+        l9: r10.lo,
+        l10: r11.lo,
+        l11: r12.lo,
+        t12: p12.hi + r12.hi
+    }
+}
+
+// Branchless Montgomery multiplication: (a * b * R^-1) mod p.
+public machine mul(
+    a: FieldElement,
+    b: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a) && canonical_mod_p(b)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    let t0: MontAcc = MontAcc {
+        l0: 0,
+        l1: 0,
+        l2: 0,
+        l3: 0,
+        l4: 0,
+        l5: 0,
+        l6: 0,
+        l7: 0,
+        l8: 0,
+        l9: 0,
+        l10: 0,
+        l11: 0,
+        t12: 0
+    };
+    let t1: MontAcc = mont_step(t0, a.l0, b);
+    let t2: MontAcc = mont_step(t1, a.l1, b);
+    let t3: MontAcc = mont_step(t2, a.l2, b);
+    let t4: MontAcc = mont_step(t3, a.l3, b);
+    let t5: MontAcc = mont_step(t4, a.l4, b);
+    let t6: MontAcc = mont_step(t5, a.l5, b);
+    let t7: MontAcc = mont_step(t6, a.l6, b);
+    let t8: MontAcc = mont_step(t7, a.l7, b);
+    let t9: MontAcc = mont_step(t8, a.l8, b);
+    let t10: MontAcc = mont_step(t9, a.l9, b);
+    let t11: MontAcc = mont_step(t10, a.l10, b);
+    let t12: MontAcc = mont_step(t11, a.l11, b);
+    reduce_wide_mod_p(
+        FieldElement {
+            l0: t12.l0,
+            l1: t12.l1,
+            l2: t12.l2,
+            l3: t12.l3,
+            l4: t12.l4,
+            l5: t12.l5,
+            l6: t12.l6,
+            l7: t12.l7,
+            l8: t12.l8,
+            l9: t12.l9,
+            l10: t12.l10,
+            l11: t12.l11
+        },
+        t12.t12
+    )
+}
+
+public machine sq(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    mul(a, a)
+}
+
+// Straight-line repeated squaring helpers (zero loop branches).
+machine sq2(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    sq(sq(a))
+}
+
+machine sq3(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    sq(sq2(a))
+}
+
+machine sq4(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    sq2(sq2(a))
+}
+
+machine sq6(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    sq3(sq3(a))
+}
+
+machine sq8(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    sq4(sq4(a))
+}
+
+machine sq15(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    sq3(sq6(sq6(a)))
+}
+
+machine sq16(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    sq8(sq8(a))
+}
+
+machine sq30(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    sq15(sq15(a))
+}
+
+machine sq31(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    sq(sq30(a))
+}
+
+machine sq32(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    sq16(sq16(a))
+}
+
+machine sq64(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    sq32(sq32(a))
+}
+
+machine sq94(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    sq30(sq64(a))
+}
+
+// Convert a canonical raw element (0 <= raw < p) into Montgomery form (raw * R mod p).
+public machine to_mont(
+    raw: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(raw)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    mul(raw, mont_r2())
+}
+
+// Convert a Montgomery element (a * R mod p) back to canonical raw form (0 <= a < p).
+public machine from_mont(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    let raw_one: FieldElement = FieldElement {
+        l0: 1,
+        l1: 0,
+        l2: 0,
+        l3: 0,
+        l4: 0,
+        l5: 0,
+        l6: 0,
+        l7: 0,
+        l8: 0,
+        l9: 0,
+        l10: 0,
+        l11: 0
+    };
+    mul(a, raw_one)
+}
+
+// Constant-time modular inversion via Fermat's Little Theorem: a^(p - 2) mod p.
+// Returns 0 when a == 0.
+// p - 2 = 0xffffffff_ffffffff_ffffffff_ffffffff_ffffffff_ffffffff_ffffffff_fffffffe_ffffffff_00000000_00000000_fffffffd.
+public machine inv(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    let x2: FieldElement = mul(sq(a), a);
+    let x3: FieldElement = mul(sq(x2), a);
+    let x6: FieldElement = mul(sq3(x3), x3);
+    let x12: FieldElement = mul(sq6(x6), x6);
+    let x15: FieldElement = mul(sq3(x12), x3);
+    let x30: FieldElement = mul(sq15(x15), x15);
+    let x31: FieldElement = mul(sq(x30), a);
+    let x32: FieldElement = mul(sq(x31), a);
+    let x64: FieldElement = mul(sq32(x32), x32);
+    let x128: FieldElement = mul(sq64(x64), x64);
+    let t0: FieldElement = mul(sq64(x128), x64);
+    let t1: FieldElement = mul(sq32(t0), x32);
+    let t2: FieldElement = mul(sq31(t1), x31);
+    let t3: FieldElement = sq(t2);
+    let t4: FieldElement = mul(sq32(t3), x32);
+    let t5: FieldElement = mul(sq94(t4), x30);
+    mul(sq2(t5), a)
+}
+
+// Constant-time modular square root candidate: a^((p + 1) / 4) mod p.
+// Caller must check sq(result) == a to verify quadratic residuosity.
+// (p + 1) / 4 = 2^382 - 2^126 - 2^94 + 2^30.
+public machine sqrt_candidate(
+    a: FieldElement
+) -> FieldElement
+    requires canonical_mod_p(a)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    let x2: FieldElement = mul(sq(a), a);
+    let x3: FieldElement = mul(sq(x2), a);
+    let x6: FieldElement = mul(sq3(x3), x3);
+    let x12: FieldElement = mul(sq6(x6), x6);
+    let x15: FieldElement = mul(sq3(x12), x3);
+    let x30: FieldElement = mul(sq15(x15), x15);
+    let x31: FieldElement = mul(sq(x30), a);
+    let x32: FieldElement = mul(sq(x31), a);
+    let x64: FieldElement = mul(sq32(x32), x32);
+    let x128: FieldElement = mul(sq64(x64), x64);
+    let t0: FieldElement = mul(sq64(x128), x64);
+    let t1: FieldElement = mul(sq32(t0), x32);
+    let t2: FieldElement = mul(sq31(t1), x31);
+    let s0: FieldElement = sq(t2);
+    let s1: FieldElement = mul(sq32(s0), x32);
+    let s2: FieldElement = mul(sq64(s1), a);
+    sq30(s2)
+}
+
+machine load_be32(
+    bytes: @[u8; 48],
+    offset: u64
+) -> u64
+    requires offset <= 44
+    ensures result < 4294967296
+    reaches none
+{
+    ((bytes[offset] as u64) * 16777216) + ((bytes[offset + 1] as u64) * 65536) + ((bytes[offset + 2] as u64) * 256) + (bytes[offset + 3] as u64)
+}
+
+machine store_be32(
+    dst: @mutable [u8; 48],
+    offset: u64,
+    word: u64
+)
+    requires offset <= 44 && word < 4294967296
+    reaches none
+{
+    dst[offset] = ((word / 16777216) % 256) as u8;
+    dst[offset + 1] = ((word / 65536) % 256) as u8;
+    dst[offset + 2] = ((word / 256) % 256) as u8;
+    dst[offset + 3] = (word % 256) as u8;
+}
+
+// Branchless canonical check: returns 1 iff raw < p else 0.
+machine is_less_than_p(
+    raw: FieldElement
+) -> u64
+    requires strict_fe(raw)
+    ensures result == 0 || result == 1
+    reaches none
+{
+    let lo: SubLo6 = sub_lo6_p(raw);
+    let s6: SubStep = sub32_borrow(raw.l6, P6, lo.borrow);
+    let s7: SubStep = sub32_borrow(raw.l7, P7, s6.borrow);
+    let s8: SubStep = sub32_borrow(raw.l8, P8, s7.borrow);
+    let s9: SubStep = sub32_borrow(raw.l9, P9, s8.borrow);
+    let s10: SubStep = sub32_borrow(raw.l10, P10, s9.borrow);
+    let s11: SubStep = sub32_borrow(raw.l11, P11, s10.borrow);
+    s11.borrow
+}
+
+// Branchless selector preserving canonical_mod_p directly for callers.
+public machine ct_select_canon(
+    selector: u64,
+    when_one: FieldElement,
+    when_zero: FieldElement
+) -> FieldElement
+    requires (selector == 0 || selector == 1) && canonical_mod_p(when_one) && canonical_mod_p(when_zero)
+    ensures canonical_mod_p(result)
+    reaches none
+{
+    ct_select(selector, when_one, when_zero)
+}
+
+// Strict big-endian 48-byte decoder: rejects any value >= p and converts to Montgomery form.
+public machine from_bytes_be(
+    bytes: @[u8; 48]
+) -> DecodeResult
+    ensures canonical_mod_p(result.element)
+    reaches none
+{
+    let raw: FieldElement = FieldElement {
+        l11: load_be32(bytes, 0),
+        l10: load_be32(bytes, 4),
+        l9: load_be32(bytes, 8),
+        l8: load_be32(bytes, 12),
+        l7: load_be32(bytes, 16),
+        l6: load_be32(bytes, 20),
+        l5: load_be32(bytes, 24),
+        l4: load_be32(bytes, 28),
+        l3: load_be32(bytes, 32),
+        l2: load_be32(bytes, 36),
+        l1: load_be32(bytes, 40),
+        l0: load_be32(bytes, 44)
+    };
+    let lt_p: u64 = is_less_than_p(raw);
+    let safe_raw: FieldElement = reduce_strict_mod_p(raw);
+    let elem: FieldElement = ct_select_canon(lt_p, to_mont(safe_raw), zero());
+    DecodeResult { valid: lt_p == 1, element: elem }
+}
+
+// Unique canonical big-endian 48-byte encoding (converts out of Montgomery form).
+public machine to_bytes_be(
+    a: FieldElement
+) -> [u8; 48]
+    requires canonical_mod_p(a)
+    reaches none
+{
+    let raw: FieldElement = from_mont(a);
+    mutable out: [u8; 48];
+    store_be32(@mutable out, 0, raw.l11);
+    store_be32(@mutable out, 4, raw.l10);
+    store_be32(@mutable out, 8, raw.l9);
+    store_be32(@mutable out, 12, raw.l8);
+    store_be32(@mutable out, 16, raw.l7);
+    store_be32(@mutable out, 20, raw.l6);
+    store_be32(@mutable out, 24, raw.l5);
+    store_be32(@mutable out, 28, raw.l4);
+    store_be32(@mutable out, 32, raw.l3);
+    store_be32(@mutable out, 36, raw.l2);
+    store_be32(@mutable out, 40, raw.l1);
+    store_be32(@mutable out, 44, raw.l0);
+    out
+}

@@ -1,0 +1,249 @@
+// Pure-Omega (`reaches none`) NIST P-384 (secp384r1) Elliptic-Curve
+// Diffie-Hellman (NIST SP 800-56A / SEC 1 / RFC 8446 §4.2.8.2).
+//
+// Security properties:
+// - Rejects invalid secret keys outside [1, n - 1].
+// - Rejects malformed, non-canonical (>= p), off-curve, or infinity peer points.
+// - Constant-time fixed-window scalar multiplication (zero secret branches,
+//   zero secret-indexed loads).
+// - Linear, non-copyable AccessPlan-enforced SecretKey handle with proved
+//   observable zeroization on close via `wipe.omg`.
+// - Zeroes shared_out on any exchange failure.
+
+use p384/point.omg as pt;
+use p384/scalar.omg as sc;
+use wipe.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+
+public data Status [copy] {
+    case Success;
+    case InvalidKey;
+    case InvalidPeerPoint;
+}
+
+public data PublicKey [copy] {
+    bytes: [u8; 97];
+}
+
+public data SharedSecret [copy] {
+    bytes: [u8; 48];
+}
+
+// Linear, non-copyable P-384 ECDH secret key handle enforced by AccessPlan.
+public data SecretKey<'storage> [linear]
+    access SecretKeyAccess
+{
+    secret: @'storage mutable [u8; 48];
+}
+
+public data StartOutcome<'storage> [linear] {
+    case Ready(key: SecretKey<'storage>);
+    case InvalidKey;
+}
+
+SecretKeyAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(start)] });
+        |access|::allow_readers(@mutable plan, schema, [|reflect|::callable(public_key), |reflect|::callable(exchange), |reflect|::callable(close)]);
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
+        plan
+    }
+}
+
+// Admit a 48-byte big-endian private scalar d after verifying 1 <= d < n.
+public machine start<'s>(
+    storage: @'s mutable [u8; 48]
+) -> StartOutcome<'s>
+    reaches none
+{
+    let ok: bool8 = |sc|::is_valid_nonzero_bytes(@$storage);
+    transition ok {
+        true -> StartOutcome::Ready { key: SecretKey { secret: storage } },
+        false -> StartOutcome::InvalidKey
+    }
+}
+
+// Derive the SEC 1 uncompressed public key (0x04 || X || Y) for a valid SecretKey.
+public machine public_key<'s>(
+    key: @SecretKey<'s>
+) -> PublicKey
+    reaches none
+{
+    let point: |pt|::ProjectivePoint = |pt|::scalar_mul_base(@$key.secret);
+    let enc: |pt|::UncompressedEncode = |pt|::encode_uncompressed(point);
+    PublicKey { bytes: enc.bytes }
+}
+
+// Perform NIST SP 800-56A ECDH key agreement with a SEC 1 uncompressed peer public key.
+// Rejects any non-canonical, off-curve, or infinity peer key and clears shared_out on failure.
+public machine exchange<'s>(
+    key: @SecretKey<'s>,
+    peer: @PublicKey,
+    shared_out: @mutable SharedSecret
+) -> Status
+    ensures (result in Status::Success) || shared_out.bytes[0] == 0
+    reaches none
+{
+    diffie_hellman(@$key.secret, @peer.bytes, shared_out)
+}
+
+// Consume the linear SecretKey and prove every byte of backing storage is zeroed.
+public machine close<'s>(
+    key: SecretKey<'s>
+)
+    reaches none
+{
+    let SecretKey { secret } = move key;
+    erase_key(secret, 0);
+}
+
+// Pure low-level public-key derivation from a validated 48-byte big-endian scalar.
+public machine public_key_from_secret(
+    secret: @[u8; 48]
+) -> |pt|::UncompressedEncode
+    reaches none
+{
+    let valid: bool8 = |sc|::is_valid_nonzero_bytes(secret);
+    transition valid {
+        false -> zero_pubkey(),
+        true -> derive_pubkey_valid(secret)
+    }
+}
+
+machine derive_pubkey_valid(
+    secret: @[u8; 48]
+) -> |pt|::UncompressedEncode
+    reaches none
+{
+    let point: |pt|::ProjectivePoint = |pt|::scalar_mul_base(secret);
+    |pt|::encode_uncompressed(point)
+}
+
+machine zero_pubkey(
+) -> |pt|::UncompressedEncode
+    reaches none
+{
+    mutable out: [u8; 97];
+    |pt|::UncompressedEncode { valid: false, bytes: out }
+}
+
+// Pure low-level ECDH P-384 over a 48-byte big-endian secret and 97-byte uncompressed peer key.
+public machine diffie_hellman(
+    secret: @[u8; 48],
+    peer: @[u8; 97],
+    shared_out: @mutable SharedSecret
+) -> Status
+    ensures (result in Status::Success) || shared_out.bytes[0] == 0
+    reaches none
+{
+    let sk_ok: bool8 = |sc|::is_valid_nonzero_bytes(secret);
+    transition sk_ok {
+        false -> fail_exchange(shared_out, Status::InvalidKey),
+        true -> exchange_checked(secret, peer, shared_out)
+    }
+}
+
+machine exchange_checked(
+    secret: @[u8; 48],
+    peer: @[u8; 97],
+    shared_out: @mutable SharedSecret
+) -> Status
+    ensures (result in Status::Success) || shared_out.bytes[0] == 0
+    reaches none
+{
+    let decoded: |pt|::PointDecode = |pt|::decode_uncompressed(peer);
+    transition decoded.valid {
+        false -> fail_exchange(shared_out, Status::InvalidPeerPoint),
+        true -> finish_exchange(secret, decoded.point, shared_out)
+    }
+}
+
+machine finish_exchange(
+    secret: @[u8; 48],
+    peer_point: |pt|::ProjectivePoint,
+    shared_out: @mutable SharedSecret
+) -> Status
+    requires |pt|::canonical_point(peer_point)
+    ensures (result in Status::Success) || shared_out.bytes[0] == 0
+    reaches none
+{
+    let product: |pt|::ProjectivePoint = |pt|::scalar_mul(secret, peer_point);
+    let x_out: |pt|::XCoordEncode = |pt|::encode_x(product);
+    transition x_out.valid {
+        false -> fail_exchange(shared_out, Status::InvalidPeerPoint),
+        true -> store_shared_secret(@x_out.bytes, shared_out)
+    }
+}
+
+machine store_shared_secret(
+    src: @[u8; 48],
+    shared_out: @mutable SharedSecret
+) -> Status
+    ensures result in Status::Success
+    reaches none
+{
+    shared_out.bytes = $src;
+    Status::Success
+}
+
+machine fail_exchange(
+    shared_out: @mutable SharedSecret,
+    status: Status
+) -> Status
+    requires !(status in Status::Success)
+    ensures !(result in Status::Success) && shared_out.bytes[0] == 0
+    reaches none
+{
+    erase_key(@mutable shared_out.bytes, 0);
+    status
+}
+
+machine erase_key(
+    storage: @mutable [u8; 48],
+    target [erased]: u64
+)
+    requires target < 48
+    ensures storage[target] == 0
+    reaches none
+{
+    |wipe|::wipe(@mutable storage[..]);
+    clear48(storage, 0, target);
+}
+
+machine clear48(
+    buffer: @mutable [u8; 48],
+    index: u64,
+    target [erased]: u64
+)
+    requires index <= 48 && target < 48
+    requires target >= index || buffer[target] == 0
+    ensures buffer[target] == 0
+    terminates by 48 - index
+    reaches none
+{
+    transition index == 48 {
+        true -> {},
+        false -> clear48_step(buffer, index, target)
+    }
+}
+
+machine clear48_step(
+    buffer: @mutable [u8; 48],
+    index: u64,
+    target [erased]: u64
+)
+    requires index < 48 && target < 48
+    requires target >= index || buffer[target] == 0
+    ensures buffer[target] == 0
+    terminates by 48 - index
+    reaches none
+{
+    buffer[index] = 0u8;
+    clear48(buffer, index + 1, target)
+}

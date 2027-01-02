@@ -8,9 +8,13 @@ use {crypto_native}/aead/chacha20_poly1305.omg as native_aead;
 use {crypto_native}/aead/aes256_gcm.omg as native_gcm;
 use {crypto_native}/curve25519/x25519.omg;
 use {crypto_native}/curve25519/ed25519.omg;
+use {crypto_native}/hash/sha512.omg;
 use {crypto_native}/p256/point.omg as p256_point;
 use {crypto_native}/p256/ecdh.omg as p256_ecdh;
 use {crypto_native}/p256/ecdsa.omg as p256_ecdsa;
+use {crypto_native}/p384/point.omg as p384_point;
+use {crypto_native}/p384/ecdh.omg as p384_ecdh;
+use {crypto_native}/p384/ecdsa.omg as p384_ecdsa;
 use {omega}/language/core/collections/slice.omg;
 use oracle.omg;
 use corpus.omg;
@@ -26,6 +30,7 @@ machine main()
     check_aead_case(@data, 4096, 65);
     sweep_curve25519(@data, 0);
     sweep_p256(@data, 0);
+    sweep_p384(@data, 0);
     // Offset the start as well as crossing the EVP staging boundary.
     hash(@data[1..4096]);
     hash(@data[1..4097]);
@@ -114,6 +119,53 @@ machine sweep_p256(
 
     transition {
         case_index < 15 -> sweep_p256(data, case_index + 1),
+        _ -> {}
+    }
+}
+
+machine sweep_p384(
+    data: @[u8; 16386],
+    case_index: u64
+)
+    requires case_index <= 15
+    crashes? Trap
+    terminates by 15 - case_index
+{
+    let priv_off: u64 = case_index * 56 + 10;
+    let peer_off: u64 = case_index * 56 + 1200;
+    mutable priv: [u8; 48];
+    mutable peer_priv: [u8; 48];
+    copy_bytes(@data[priv_off..priv_off + 48], @mutable priv[..], 0);
+    copy_bytes(@data[peer_off..peer_off + 48], @mutable peer_priv[..], 0);
+    // Keep top byte < 0xff so scalar is strictly in [1, n - 1].
+    priv[0] = (case_index + 1) as u8;
+    peer_priv[0] = (case_index + 17) as u8;
+
+    // P-384 ECDH differential against OpenSSL 3.
+    let pub_a: |p384_point|::UncompressedEncode = |p384_ecdh|::public_key_from_secret(@priv);
+    let pub_b: |p384_point|::UncompressedEncode = |p384_ecdh|::public_key_from_secret(@peer_priv);
+    |oracle|::check(pub_a.valid && pub_b.valid);
+    mutable shared: |p384_ecdh|::SharedSecret;
+    |oracle|::check(|p384_ecdh|::diffie_hellman(@priv, @pub_b.bytes, @mutable shared) in |p384_ecdh|::Status::Success);
+    |oracle|::check_p384_ecdh(@priv, @pub_a.bytes, @pub_b.bytes, @shared.bytes);
+
+    // P-384 ECDSA (SHA-384) bidirectional differential against OpenSSL 3 (lengths 0..480).
+    let msg_len: u64 = case_index * 32;
+    let msg: @[u8] = @data[2000..2000 + msg_len];
+    let full_d: |sha512|::Digest = |sha512|::hash(|sha512|::Variant::Sha384, msg);
+    mutable digest: [u8; 48];
+    copy_bytes(@full_d.bytes[..48], @mutable digest[..], 0);
+    let sign_out: |p384_ecdsa|::SignOutcome = |p384_ecdsa|::sign_digest_raw(@priv, @digest);
+    |oracle|::check(sign_out.ok);
+    let der_enc: |p384_ecdsa|::DerEncode = |p384_ecdsa|::encode_der_signature(@sign_out.signature);
+    |oracle|::check(der_enc.length >= 8 && der_enc.length <= 104);
+    let pk_obj: |p384_ecdsa|::PublicKey = |p384_ecdsa|::PublicKey { bytes: pub_a.bytes };
+    |oracle|::check(|p384_ecdsa|::verify(@pk_obj, msg, @sign_out.signature));
+    let ossl_sig: |oracle|::P384OpenSslSig = |oracle|::check_p384_ecdsa(@priv, @pub_a.bytes, msg, @der_enc.bytes, der_enc.length);
+    |oracle|::check(|p384_ecdsa|::verify_digest_der(@pub_a.bytes[..], @digest, @ossl_sig.bytes[..ossl_sig.length]));
+
+    transition {
+        case_index < 15 -> sweep_p384(data, case_index + 1),
         _ -> {}
     }
 }

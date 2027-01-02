@@ -1,0 +1,1077 @@
+// Pure-Omega (`reaches none`) formally verified NIST P-384 (secp384r1) scalar
+// field arithmetic over Z/nZ, where:
+//   n = 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973.
+//
+// Representation:
+// - 12 x 32-bit unsigned u64 limbs (l0..l11 < 2^32) in Montgomery form
+//   (s_mont = s * R mod n, R = 2^384 mod n, -n^-1 mod 2^32 = 0xe88fdc45).
+// - Zero u128, zero variable-time division/modulo, zero secret-dependent
+//   branches, zero secret-indexed loads (including straight-line Fermat
+//   inversion s^(n - 2) mod n).
+// - Every arithmetic operation preserves `canonical_mod_n(result)` (0 <= s < n).
+
+use {omega}/language/core/proof/foundation.omg as proof;
+
+const BASE32: u64 = 4294967296;
+const N0: u64 = 3435473267; // 0xccc52973
+const N1: u64 = 3974895978; // 0xecec196a
+const N2: u64 = 1219536762; // 0x48b0a77a
+const N3: u64 = 1478102450; // 0x581a0db2
+const N4: u64 = 4097256927; // 0xf4372ddf
+const N5: u64 = 3345173889; // 0xc7634d81
+const N6: u64 = 4294967295; // 0xffffffff
+const N7: u64 = 4294967295; // 0xffffffff
+const N8: u64 = 4294967295; // 0xffffffff
+const N9: u64 = 4294967295; // 0xffffffff
+const N10: u64 = 4294967295; // 0xffffffff
+const N11: u64 = 4294967295; // 0xffffffff
+const N0_INV: u64 = 3901742149; // 0xe88fdc45 = -n^-1 mod 2^32
+
+public data Scalar [copy] {
+    l0: u64;
+    l1: u64;
+    l2: u64;
+    l3: u64;
+    l4: u64;
+    l5: u64;
+    l6: u64;
+    l7: u64;
+    l8: u64;
+    l9: u64;
+    l10: u64;
+    l11: u64;
+}
+
+public data DecodeResult [copy] {
+    valid: bool8;
+    scalar: Scalar;
+}
+
+data Split32 [copy] {
+    lo: u64;
+    hi: u64;
+}
+
+data SubStep [copy] {
+    lo: u64;
+    borrow: u64;
+}
+
+data SubLo2 [copy] {
+    l0: u64;
+    l1: u64;
+    borrow: u64;
+}
+
+data SubLo4 [copy] {
+    l0: u64;
+    l1: u64;
+    l2: u64;
+    l3: u64;
+    borrow: u64;
+}
+
+data SubLo6 [copy] {
+    l0: u64;
+    l1: u64;
+    l2: u64;
+    l3: u64;
+    l4: u64;
+    l5: u64;
+    borrow: u64;
+}
+
+data MontAcc [copy] {
+    l0: u64;
+    l1: u64;
+    l2: u64;
+    l3: u64;
+    l4: u64;
+    l5: u64;
+    l6: u64;
+    l7: u64;
+    l8: u64;
+    l9: u64;
+    l10: u64;
+    l11: u64;
+    t12: u64;
+}
+
+public let strict_sc(s: Scalar): |proof|::Strict<0> = s.l0 < 4294967296 && s.l1 < 4294967296 && s.l2 < 4294967296 && s.l3 < 4294967296 && s.l4 < 4294967296
+    && s.l5 < 4294967296 && s.l6 < 4294967296 && s.l7 < 4294967296 && s.l8 < 4294967296 && s.l9 < 4294967296 && s.l10 < 4294967296 && s.l11 < 4294967296;
+
+let lo2_lt_n(l0: u64, l1: u64): |proof|::Strict<0> = !(l1 > N1 || (l1 == N1 && l0 >= N0));
+
+let lo4_lt_n(l0: u64, l1: u64, l2: u64, l3: u64): |proof|::Strict<0> = !(l3 > N3 || (l3 == N3 && (l2 > N2 || (l2 == N2 && !lo2_lt_n(l0, l1)))));
+
+let lo6_lt_n(s: Scalar): |proof|::Strict<0> = !(s.l5 > N5 || (s.l5 == N5 && (s.l4 > N4 || (s.l4 == N4 && !lo4_lt_n(s.l0, s.l1, s.l2, s.l3)))));
+
+// Exact canonical representative strictly below n.
+public let canonical_mod_n(s: Scalar): |proof|::Strict<0> = strict_sc(s) && !(s.l11 == N11 && s.l10 == N10 && s.l9 == N9 && s.l8 == N8 && s.l7 == N7
+    && s.l6 == N6 && !lo6_lt_n(s));
+
+public let sc_eq(a: Scalar, b: Scalar): |proof|::Strict<0> = a.l0 == b.l0 && a.l1 == b.l1 && a.l2 == b.l2 && a.l3 == b.l3 && a.l4 == b.l4 && a.l5 == b.l5
+    && a.l6 == b.l6 && a.l7 == b.l7 && a.l8 == b.l8 && a.l9 == b.l9 && a.l10 == b.l10 && a.l11 == b.l11;
+
+let valid_acc(a: MontAcc): |proof|::Strict<0> = a.l0 < 4294967296 && a.l1 < 4294967296 && a.l2 < 4294967296 && a.l3 < 4294967296 && a.l4 < 4294967296
+    && a.l5 < 4294967296 && a.l6 < 4294967296 && a.l7 < 4294967296 && a.l8 < 4294967296 && a.l9 < 4294967296 && a.l10 < 4294967296 && a.l11 < 4294967296
+    && a.t12 <= 1;
+
+machine split32(
+    word: u64
+) -> Split32
+    ensures result.lo < 4294967296 && result.hi < 4294967296
+    ensures embed(result.hi) * 4294967296 + embed(result.lo) == embed(word)
+    reaches none
+{
+    Split32 { lo: word % BASE32, hi: word / BASE32 }
+}
+
+machine split32_bit(
+    word: u64
+) -> Split32
+    requires word < 8589934592
+    ensures result.lo < 4294967296
+    ensures result.hi == 0 || result.hi == 1
+    ensures word >= 4294967296 || result.hi == 0
+    ensures word < 4294967296 || result.hi == 1
+    ensures embed(result.hi) * 4294967296 + embed(result.lo) == embed(word)
+    reaches none
+{
+    Split32 { lo: word % BASE32, hi: word / BASE32 }
+}
+
+machine sub32_borrow(
+    a: u64,
+    b: u64,
+    borrow_in: u64
+) -> SubStep
+    requires a < 4294967296 && b < 4294967296 && (borrow_in == 0 || borrow_in == 1)
+    ensures result.lo < 4294967296
+    ensures result.borrow == 0 || result.borrow == 1
+    ensures result.borrow == 0 || a < b + borrow_in
+    ensures result.borrow == 1 || a >= b + borrow_in
+    ensures embed(a) + embed(result.borrow) * 4294967296 == embed(result.lo) + embed(b) + embed(borrow_in)
+    reaches none
+{
+    let diff: u64 = BASE32 + a - b - borrow_in;
+    let sp: Split32 = split32_bit(diff);
+    SubStep { lo: sp.lo, borrow: 1 - sp.hi }
+}
+
+public machine ct_select(
+    selector: u64,
+    when_one: Scalar,
+    when_zero: Scalar
+) -> Scalar
+    requires selector == 0 || selector == 1
+    ensures (selector == 0 && sc_eq(result, when_zero)) || (selector == 1 && sc_eq(result, when_one))
+    reaches none
+{
+    let mask: u64 = 0 -% selector;
+    let inv: u64 = ~mask;
+    Scalar {
+        l0: (when_zero.l0 & inv) | (when_one.l0 & mask),
+        l1: (when_zero.l1 & inv) | (when_one.l1 & mask),
+        l2: (when_zero.l2 & inv) | (when_one.l2 & mask),
+        l3: (when_zero.l3 & inv) | (when_one.l3 & mask),
+        l4: (when_zero.l4 & inv) | (when_one.l4 & mask),
+        l5: (when_zero.l5 & inv) | (when_one.l5 & mask),
+        l6: (when_zero.l6 & inv) | (when_one.l6 & mask),
+        l7: (when_zero.l7 & inv) | (when_one.l7 & mask),
+        l8: (when_zero.l8 & inv) | (when_one.l8 & mask),
+        l9: (when_zero.l9 & inv) | (when_one.l9 & mask),
+        l10: (when_zero.l10 & inv) | (when_one.l10 & mask),
+        l11: (when_zero.l11 & inv) | (when_one.l11 & mask)
+    }
+}
+
+public machine ct_is_zero(
+    s: Scalar
+) -> u64
+    requires strict_sc(s)
+    ensures result == 0 || result == 1
+    reaches none
+{
+    let acc: u64 = s.l0 | s.l1 | s.l2 | s.l3 | s.l4 | s.l5 | s.l6 | s.l7 | s.l8 | s.l9 | s.l10 | s.l11;
+    let nz: u64 = (acc | (0 -% acc)) >> 63;
+    1 - nz
+}
+
+public machine ct_eq(
+    a: Scalar,
+    b: Scalar
+) -> u64
+    requires canonical_mod_n(a) && canonical_mod_n(b)
+    ensures result == 0 || result == 1
+    reaches none
+{
+    let diff: u64 = (a.l0 ^ b.l0) | (a.l1 ^ b.l1) | (a.l2 ^ b.l2) | (a.l3 ^ b.l3) | (a.l4 ^ b.l4) | (a.l5 ^ b.l5) | (a.l6 ^ b.l6) | (a.l7 ^ b.l7) | (a.l8 ^ b.l8) | (a.l9 ^ b.l9) | (a.l10 ^ b.l10) | (a.l11 ^ b.l11);
+    let nz: u64 = (diff | (0 -% diff)) >> 63;
+    1 - nz
+}
+
+public machine zero(
+) -> Scalar
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    Scalar {
+        l0: 0,
+        l1: 0,
+        l2: 0,
+        l3: 0,
+        l4: 0,
+        l5: 0,
+        l6: 0,
+        l7: 0,
+        l8: 0,
+        l9: 0,
+        l10: 0,
+        l11: 0
+    }
+}
+
+// Montgomery representation of 1 mod n: R = 2^384 mod n.
+public machine one(
+) -> Scalar
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    Scalar {
+        l0: 0x333ad68d,
+        l1: 0x1313e695,
+        l2: 0xb74f5885,
+        l3: 0xa7e5f24d,
+        l4: 0x0bc8d220,
+        l5: 0x389cb27e,
+        l6: 0,
+        l7: 0,
+        l8: 0,
+        l9: 0,
+        l10: 0,
+        l11: 0
+    }
+}
+
+// R^2 mod n for converting canonical raw scalars into Montgomery form.
+machine mont_r2(
+) -> Scalar
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    Scalar {
+        l0: 0x19b409a9,
+        l1: 0x2d319b24,
+        l2: 0xdf1aa419,
+        l3: 0xff3d81e5,
+        l4: 0xfcb82947,
+        l5: 0xbc3e483a,
+        l6: 0x4aab1cc5,
+        l7: 0xd40d4917,
+        l8: 0x28266895,
+        l9: 0x3fb05b7a,
+        l10: 0x2b39bf21,
+        l11: 0x0c84ee01
+    }
+}
+
+machine sub_lo2_n(
+    l0: u64,
+    l1: u64
+) -> SubLo2
+    requires l0 < 4294967296 && l1 < 4294967296
+    ensures result.l0 < 4294967296 && result.l1 < 4294967296
+    ensures result.borrow == 0 || result.borrow == 1
+    ensures result.borrow == 0 || lo2_lt_n(l0, l1)
+    reaches none
+{
+    let s0: SubStep = sub32_borrow(l0, N0, 0);
+    let s1: SubStep = sub32_borrow(l1, N1, s0.borrow);
+    SubLo2 { l0: s0.lo, l1: s1.lo, borrow: s1.borrow }
+}
+
+machine sub_lo4_n(
+    l0: u64,
+    l1: u64,
+    l2: u64,
+    l3: u64
+) -> SubLo4
+    requires l0 < 4294967296 && l1 < 4294967296 && l2 < 4294967296 && l3 < 4294967296
+    ensures result.l0 < 4294967296 && result.l1 < 4294967296 && result.l2 < 4294967296 && result.l3 < 4294967296
+    ensures result.borrow == 0 || result.borrow == 1
+    ensures result.borrow == 0 || lo4_lt_n(l0, l1, l2, l3)
+    reaches none
+{
+    let lo2: SubLo2 = sub_lo2_n(l0, l1);
+    let s2: SubStep = sub32_borrow(l2, N2, lo2.borrow);
+    let s3: SubStep = sub32_borrow(l3, N3, s2.borrow);
+    SubLo4 {
+        l0: lo2.l0,
+        l1: lo2.l1,
+        l2: s2.lo,
+        l3: s3.lo,
+        borrow: s3.borrow
+    }
+}
+
+machine sub_lo6_n(
+    s: Scalar
+) -> SubLo6
+    requires strict_sc(s)
+    ensures result.l0 < 4294967296
+        && result.l1 < 4294967296
+        && result.l2 < 4294967296
+        && result.l3 < 4294967296
+        && result.l4 < 4294967296
+        && result.l5 < 4294967296
+    ensures result.borrow == 0 || result.borrow == 1
+    ensures result.borrow == 0 || lo6_lt_n(s)
+    reaches none
+{
+    let lo4: SubLo4 = sub_lo4_n(s.l0, s.l1, s.l2, s.l3);
+    let s4: SubStep = sub32_borrow(s.l4, N4, lo4.borrow);
+    let s5: SubStep = sub32_borrow(s.l5, N5, s4.borrow);
+    SubLo6 {
+        l0: lo4.l0,
+        l1: lo4.l1,
+        l2: lo4.l2,
+        l3: lo4.l3,
+        l4: s4.lo,
+        l5: s5.lo,
+        borrow: s5.borrow
+    }
+}
+
+// Branchless selector preserving canonical_mod_n directly for callers.
+public machine ct_select_canon(
+    selector: u64,
+    when_one: Scalar,
+    when_zero: Scalar
+) -> Scalar
+    requires (selector == 0 || selector == 1) && canonical_mod_n(when_one) && canonical_mod_n(when_zero)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    ct_select(selector, when_one, when_zero)
+}
+
+data SubHi3 [copy] {
+    l0: u64;
+    l1: u64;
+    l2: u64;
+    borrow: u64;
+}
+
+data SubHi6 [copy] {
+    l6: u64;
+    l7: u64;
+    l8: u64;
+    l9: u64;
+    l10: u64;
+    l11: u64;
+    borrow: u64;
+}
+
+machine sub_hi3_ff(
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    borrow_in: u64
+) -> SubHi3
+    requires a0 < 4294967296 && a1 < 4294967296 && a2 < 4294967296 && (borrow_in == 0 || borrow_in == 1)
+    ensures result.l0 < 4294967296 && result.l1 < 4294967296 && result.l2 < 4294967296
+    ensures result.borrow == 0 || result.borrow == 1
+    ensures result.borrow == 0 || !(borrow_in == 0 && a0 == 4294967295 && a1 == 4294967295 && a2 == 4294967295)
+    ensures result.borrow == 1 || (borrow_in == 0 && a0 == 4294967295 && a1 == 4294967295 && a2 == 4294967295)
+    ensures result.borrow == 1 || result.l2 == 0
+    reaches none
+{
+    let s0: SubStep = sub32_borrow(a0, 4294967295, borrow_in);
+    let s1: SubStep = sub32_borrow(a1, 4294967295, s0.borrow);
+    let s2: SubStep = sub32_borrow(a2, 4294967295, s1.borrow);
+    SubHi3 { l0: s0.lo, l1: s1.lo, l2: s2.lo, borrow: s2.borrow }
+}
+
+machine sub_hi6_n(
+    s: Scalar,
+    borrow_in: u64
+) -> SubHi6
+    requires strict_sc(s) && (borrow_in == 0 || borrow_in == 1)
+    ensures result.l6 < 4294967296
+        && result.l7 < 4294967296
+        && result.l8 < 4294967296
+        && result.l9 < 4294967296
+        && result.l10 < 4294967296
+        && result.l11 < 4294967296
+    ensures result.borrow == 0 || result.borrow == 1
+    ensures result.borrow == 0 || !(borrow_in == 0 && s.l6 == N6 && s.l7 == N7 && s.l8 == N8 && s.l9 == N9 && s.l10 == N10 && s.l11 == N11)
+    ensures result.borrow == 1 || result.l11 == 0
+    reaches none
+{
+    let m: SubHi3 = sub_hi3_ff(s.l6, s.l7, s.l8, borrow_in);
+    let t: SubHi3 = sub_hi3_ff(s.l9, s.l10, s.l11, m.borrow);
+    SubHi6 {
+        l6: m.l0,
+        l7: m.l1,
+        l8: m.l2,
+        l9: t.l0,
+        l10: t.l1,
+        l11: t.l2,
+        borrow: t.borrow
+    }
+}
+
+machine reduce_strict_mod_n(
+    s: Scalar
+) -> Scalar
+    requires strict_sc(s)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    let lo: SubLo6 = sub_lo6_n(s);
+    let hi: SubHi6 = sub_hi6_n(s, lo.borrow);
+    let diff: Scalar = Scalar {
+        l0: lo.l0,
+        l1: lo.l1,
+        l2: lo.l2,
+        l3: lo.l3,
+        l4: lo.l4,
+        l5: lo.l5,
+        l6: hi.l6,
+        l7: hi.l7,
+        l8: hi.l8,
+        l9: hi.l9,
+        l10: hi.l10,
+        l11: hi.l11
+    };
+    ct_select(hi.borrow, s, diff)
+}
+
+machine reduce_wide_mod_n(
+    s: Scalar,
+    carry: u64
+) -> Scalar
+    requires strict_sc(s) && (carry == 0 || carry == 1)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    let lo: SubLo6 = sub_lo6_n(s);
+    let hi: SubHi6 = sub_hi6_n(s, lo.borrow);
+    let diff: Scalar = Scalar {
+        l0: lo.l0,
+        l1: lo.l1,
+        l2: lo.l2,
+        l3: lo.l3,
+        l4: lo.l4,
+        l5: lo.l5,
+        l6: hi.l6,
+        l7: hi.l7,
+        l8: hi.l8,
+        l9: hi.l9,
+        l10: hi.l10,
+        l11: hi.l11
+    };
+    let keep_orig: u64 = hi.borrow * (1 - carry);
+    let first: Scalar = ct_select(keep_orig, s, diff);
+    reduce_strict_mod_n(first)
+}
+
+public machine add(
+    a: Scalar,
+    b: Scalar
+) -> Scalar
+    requires canonical_mod_n(a) && canonical_mod_n(b)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    let c0: Split32 = split32_bit(a.l0 + b.l0);
+    let c1: Split32 = split32_bit(a.l1 + b.l1 + c0.hi);
+    let c2: Split32 = split32_bit(a.l2 + b.l2 + c1.hi);
+    let c3: Split32 = split32_bit(a.l3 + b.l3 + c2.hi);
+    let c4: Split32 = split32_bit(a.l4 + b.l4 + c3.hi);
+    let c5: Split32 = split32_bit(a.l5 + b.l5 + c4.hi);
+    let c6: Split32 = split32_bit(a.l6 + b.l6 + c5.hi);
+    let c7: Split32 = split32_bit(a.l7 + b.l7 + c6.hi);
+    let c8: Split32 = split32_bit(a.l8 + b.l8 + c7.hi);
+    let c9: Split32 = split32_bit(a.l9 + b.l9 + c8.hi);
+    let c10: Split32 = split32_bit(a.l10 + b.l10 + c9.hi);
+    let c11: Split32 = split32_bit(a.l11 + b.l11 + c10.hi);
+    reduce_wide_mod_n(
+        Scalar {
+            l0: c0.lo,
+            l1: c1.lo,
+            l2: c2.lo,
+            l3: c3.lo,
+            l4: c4.lo,
+            l5: c5.lo,
+            l6: c6.lo,
+            l7: c7.lo,
+            l8: c8.lo,
+            l9: c9.lo,
+            l10: c10.lo,
+            l11: c11.lo
+        },
+        c11.hi
+    )
+}
+
+public machine sub(
+    a: Scalar,
+    b: Scalar
+) -> Scalar
+    requires canonical_mod_n(a) && canonical_mod_n(b)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    let s0: SubStep = sub32_borrow(a.l0, b.l0, 0);
+    let s1: SubStep = sub32_borrow(a.l1, b.l1, s0.borrow);
+    let s2: SubStep = sub32_borrow(a.l2, b.l2, s1.borrow);
+    let s3: SubStep = sub32_borrow(a.l3, b.l3, s2.borrow);
+    let s4: SubStep = sub32_borrow(a.l4, b.l4, s3.borrow);
+    let s5: SubStep = sub32_borrow(a.l5, b.l5, s4.borrow);
+    let s6: SubStep = sub32_borrow(a.l6, b.l6, s5.borrow);
+    let s7: SubStep = sub32_borrow(a.l7, b.l7, s6.borrow);
+    let s8: SubStep = sub32_borrow(a.l8, b.l8, s7.borrow);
+    let s9: SubStep = sub32_borrow(a.l9, b.l9, s8.borrow);
+    let s10: SubStep = sub32_borrow(a.l10, b.l10, s9.borrow);
+    let s11: SubStep = sub32_borrow(a.l11, b.l11, s10.borrow);
+    let borrow: u64 = s11.borrow;
+    let a0: Split32 = split32_bit(s0.lo + N0 * borrow);
+    let a1: Split32 = split32_bit(s1.lo + N1 * borrow + a0.hi);
+    let a2: Split32 = split32_bit(s2.lo + N2 * borrow + a1.hi);
+    let a3: Split32 = split32_bit(s3.lo + N3 * borrow + a2.hi);
+    let a4: Split32 = split32_bit(s4.lo + N4 * borrow + a3.hi);
+    let a5: Split32 = split32_bit(s5.lo + N5 * borrow + a4.hi);
+    let a6: Split32 = split32_bit(s6.lo + N6 * borrow + a5.hi);
+    let a7: Split32 = split32_bit(s7.lo + N7 * borrow + a6.hi);
+    let a8: Split32 = split32_bit(s8.lo + N8 * borrow + a7.hi);
+    let a9: Split32 = split32_bit(s9.lo + N9 * borrow + a8.hi);
+    let a10: Split32 = split32_bit(s10.lo + N10 * borrow + a9.hi);
+    let a11: Split32 = split32_bit(s11.lo + N11 * borrow + a10.hi);
+    reduce_strict_mod_n(Scalar {
+        l0: a0.lo,
+        l1: a1.lo,
+        l2: a2.lo,
+        l3: a3.lo,
+        l4: a4.lo,
+        l5: a5.lo,
+        l6: a6.lo,
+        l7: a7.lo,
+        l8: a8.lo,
+        l9: a9.lo,
+        l10: a10.lo,
+        l11: a11.lo
+    })
+}
+
+// Single CIOS Montgomery multiplication-and-reduction step modulo n.
+machine mont_step(
+    acc: MontAcc,
+    ai: u64,
+    b: Scalar
+) -> MontAcc
+    requires valid_acc(acc) && ai < 4294967296 && strict_sc(b)
+    ensures valid_acc(result)
+    reaches none
+{
+    let p0: Split32 = split32(acc.l0 + ai * b.l0);
+    let p1: Split32 = split32(acc.l1 + ai * b.l1 + p0.hi);
+    let p2: Split32 = split32(acc.l2 + ai * b.l2 + p1.hi);
+    let p3: Split32 = split32(acc.l3 + ai * b.l3 + p2.hi);
+    let p4: Split32 = split32(acc.l4 + ai * b.l4 + p3.hi);
+    let p5: Split32 = split32(acc.l5 + ai * b.l5 + p4.hi);
+    let p6: Split32 = split32(acc.l6 + ai * b.l6 + p5.hi);
+    let p7: Split32 = split32(acc.l7 + ai * b.l7 + p6.hi);
+    let p8: Split32 = split32(acc.l8 + ai * b.l8 + p7.hi);
+    let p9: Split32 = split32(acc.l9 + ai * b.l9 + p8.hi);
+    let p10: Split32 = split32(acc.l10 + ai * b.l10 + p9.hi);
+    let p11: Split32 = split32(acc.l11 + ai * b.l11 + p10.hi);
+    let p12: Split32 = split32_bit(acc.t12 + p11.hi);
+    let m: u64 = (p0.lo * N0_INV) % BASE32;
+    let r0: Split32 = split32(p0.lo + m * N0);
+    let r1: Split32 = split32(p1.lo + m * N1 + r0.hi);
+    let r2: Split32 = split32(p2.lo + m * N2 + r1.hi);
+    let r3: Split32 = split32(p3.lo + m * N3 + r2.hi);
+    let r4: Split32 = split32(p4.lo + m * N4 + r3.hi);
+    let r5: Split32 = split32(p5.lo + m * N5 + r4.hi);
+    let r6: Split32 = split32(p6.lo + m * N6 + r5.hi);
+    let r7: Split32 = split32(p7.lo + m * N7 + r6.hi);
+    let r8: Split32 = split32(p8.lo + m * N8 + r7.hi);
+    let r9: Split32 = split32(p9.lo + m * N9 + r8.hi);
+    let r10: Split32 = split32(p10.lo + m * N10 + r9.hi);
+    let r11: Split32 = split32(p11.lo + m * N11 + r10.hi);
+    let r12: Split32 = split32_bit(p12.lo + r11.hi);
+    MontAcc {
+        l0: r1.lo,
+        l1: r2.lo,
+        l2: r3.lo,
+        l3: r4.lo,
+        l4: r5.lo,
+        l5: r6.lo,
+        l6: r7.lo,
+        l7: r8.lo,
+        l8: r9.lo,
+        l9: r10.lo,
+        l10: r11.lo,
+        l11: r12.lo,
+        t12: p12.hi + r12.hi
+    }
+}
+
+public machine mul(
+    a: Scalar,
+    b: Scalar
+) -> Scalar
+    requires canonical_mod_n(a) && canonical_mod_n(b)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    let t0: MontAcc = MontAcc {
+        l0: 0,
+        l1: 0,
+        l2: 0,
+        l3: 0,
+        l4: 0,
+        l5: 0,
+        l6: 0,
+        l7: 0,
+        l8: 0,
+        l9: 0,
+        l10: 0,
+        l11: 0,
+        t12: 0
+    };
+    let t1: MontAcc = mont_step(t0, a.l0, b);
+    let t2: MontAcc = mont_step(t1, a.l1, b);
+    let t3: MontAcc = mont_step(t2, a.l2, b);
+    let t4: MontAcc = mont_step(t3, a.l3, b);
+    let t5: MontAcc = mont_step(t4, a.l4, b);
+    let t6: MontAcc = mont_step(t5, a.l5, b);
+    let t7: MontAcc = mont_step(t6, a.l6, b);
+    let t8: MontAcc = mont_step(t7, a.l7, b);
+    let t9: MontAcc = mont_step(t8, a.l8, b);
+    let t10: MontAcc = mont_step(t9, a.l9, b);
+    let t11: MontAcc = mont_step(t10, a.l10, b);
+    let t12: MontAcc = mont_step(t11, a.l11, b);
+    reduce_wide_mod_n(
+        Scalar {
+            l0: t12.l0,
+            l1: t12.l1,
+            l2: t12.l2,
+            l3: t12.l3,
+            l4: t12.l4,
+            l5: t12.l5,
+            l6: t12.l6,
+            l7: t12.l7,
+            l8: t12.l8,
+            l9: t12.l9,
+            l10: t12.l10,
+            l11: t12.l11
+        },
+        t12.t12
+    )
+}
+
+public machine sq(
+    a: Scalar
+) -> Scalar
+    requires canonical_mod_n(a)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    mul(a, a)
+}
+
+// Straight-line repeated squaring helpers (zero loop branches).
+machine sq2(
+    a: Scalar
+) -> Scalar
+    requires canonical_mod_n(a)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    sq(sq(a))
+}
+
+machine sq4(
+    a: Scalar
+) -> Scalar
+    requires canonical_mod_n(a)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    sq2(sq2(a))
+}
+
+machine sq8(
+    a: Scalar
+) -> Scalar
+    requires canonical_mod_n(a)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    sq4(sq4(a))
+}
+
+machine sq16(
+    a: Scalar
+) -> Scalar
+    requires canonical_mod_n(a)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    sq8(sq8(a))
+}
+
+machine sq32(
+    a: Scalar
+) -> Scalar
+    requires canonical_mod_n(a)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    sq16(sq16(a))
+}
+
+machine sq64(
+    a: Scalar
+) -> Scalar
+    requires canonical_mod_n(a)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    sq32(sq32(a))
+}
+
+public machine to_mont(
+    raw: Scalar
+) -> Scalar
+    requires canonical_mod_n(raw)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    mul(raw, mont_r2())
+}
+
+public machine from_mont(
+    s: Scalar
+) -> Scalar
+    requires canonical_mod_n(s)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    let raw_one: Scalar = Scalar {
+        l0: 1,
+        l1: 0,
+        l2: 0,
+        l3: 0,
+        l4: 0,
+        l5: 0,
+        l6: 0,
+        l7: 0,
+        l8: 0,
+        l9: 0,
+        l10: 0,
+        l11: 0
+    };
+    mul(s, raw_one)
+}
+
+data InvTable [copy] {
+    p1: Scalar;
+    p2: Scalar;
+    p3: Scalar;
+    p4: Scalar;
+    p5: Scalar;
+    p6: Scalar;
+    p7: Scalar;
+    p8: Scalar;
+    p9: Scalar;
+    p10: Scalar;
+    p11: Scalar;
+    p12: Scalar;
+    p13: Scalar;
+    p14: Scalar;
+    p15: Scalar;
+}
+
+let valid_inv_table(t: InvTable): |proof|::Strict<0> = canonical_mod_n(t.p1) && canonical_mod_n(t.p2) && canonical_mod_n(t.p3) && canonical_mod_n(t.p4)
+    && canonical_mod_n(t.p5) && canonical_mod_n(t.p6) && canonical_mod_n(t.p7) && canonical_mod_n(t.p8) && canonical_mod_n(t.p9) && canonical_mod_n(t.p10)
+    && canonical_mod_n(t.p11) && canonical_mod_n(t.p12) && canonical_mod_n(t.p13) && canonical_mod_n(t.p14) && canonical_mod_n(t.p15);
+
+machine inv_nibble(
+    acc: Scalar,
+    digit: Scalar
+) -> Scalar
+    requires canonical_mod_n(acc) && canonical_mod_n(digit)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    mul(sq4(acc), digit)
+}
+
+// Low 192 bits chunk 1 (64 bits): c7634d81 f4372ddf
+machine inv_lo_hi64(
+    acc: Scalar,
+    t: @InvTable
+) -> Scalar
+    requires canonical_mod_n(acc) && valid_inv_table($t)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    mutable r: Scalar = inv_nibble(acc, t.p12); // c
+    r = inv_nibble(r, t.p7); // 7
+    r = inv_nibble(r, t.p6); // 6
+    r = inv_nibble(r, t.p3); // 3
+    r = inv_nibble(r, t.p4); // 4
+    r = inv_nibble(r, t.p13); // d
+    r = inv_nibble(r, t.p8); // 8
+    r = inv_nibble(r, t.p1); // 1
+    r = inv_nibble(r, t.p15); // f
+    r = inv_nibble(r, t.p4); // 4
+    r = inv_nibble(r, t.p3); // 3
+    r = inv_nibble(r, t.p7); // 7
+    r = inv_nibble(r, t.p2); // 2
+    r = inv_nibble(r, t.p13); // d
+    r = inv_nibble(r, t.p13); // d
+    inv_nibble(r, t.p15) // f
+}
+
+// Low 192 bits chunk 2 (64 bits): 581a0db2 48b0a77a
+machine inv_lo_mid64(
+    acc: Scalar,
+    t: @InvTable
+) -> Scalar
+    requires canonical_mod_n(acc) && valid_inv_table($t)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    mutable r: Scalar = inv_nibble(acc, t.p5); // 5
+    r = inv_nibble(r, t.p8); // 8
+    r = inv_nibble(r, t.p1); // 1
+    r = inv_nibble(r, t.p10); // a
+    r = sq4(r); // 0
+    r = inv_nibble(r, t.p13); // d
+    r = inv_nibble(r, t.p11); // b
+    r = inv_nibble(r, t.p2); // 2
+    r = inv_nibble(r, t.p4); // 4
+    r = inv_nibble(r, t.p8); // 8
+    r = inv_nibble(r, t.p11); // b
+    r = sq4(r); // 0
+    r = inv_nibble(r, t.p10); // a
+    r = inv_nibble(r, t.p7); // 7
+    r = inv_nibble(r, t.p7); // 7
+    inv_nibble(r, t.p10) // a
+}
+
+// Low 192 bits chunk 3 (64 bits): ecec196a ccc52971
+machine inv_lo_lo64(
+    acc: Scalar,
+    t: @InvTable
+) -> Scalar
+    requires canonical_mod_n(acc) && valid_inv_table($t)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    mutable r: Scalar = inv_nibble(acc, t.p14); // e
+    r = inv_nibble(r, t.p12); // c
+    r = inv_nibble(r, t.p14); // e
+    r = inv_nibble(r, t.p12); // c
+    r = inv_nibble(r, t.p1); // 1
+    r = inv_nibble(r, t.p9); // 9
+    r = inv_nibble(r, t.p6); // 6
+    r = inv_nibble(r, t.p10); // a
+    r = inv_nibble(r, t.p12); // c
+    r = inv_nibble(r, t.p12); // c
+    r = inv_nibble(r, t.p12); // c
+    r = inv_nibble(r, t.p5); // 5
+    r = inv_nibble(r, t.p2); // 2
+    r = inv_nibble(r, t.p9); // 9
+    r = inv_nibble(r, t.p7); // 7
+    inv_nibble(r, t.p1) // 1
+}
+
+// Constant-time modular inversion mod n via straight-line Fermat addition chain:
+//   n - 2 = 0xffffffff_ffffffff_ffffffff_ffffffff_ffffffff_ffffffff_c7634d81_f4372ddf_581a0db2_48b0a77a_ecec196a_ccc52971.
+// Zero branches and zero indexed loads.
+public machine inv(
+    a: Scalar
+) -> Scalar
+    requires canonical_mod_n(a)
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    let p2: Scalar = sq(a);
+    let p3: Scalar = mul(p2, a);
+    let p4: Scalar = sq(p2);
+    let p5: Scalar = mul(p4, a);
+    let p6: Scalar = sq(p3);
+    let p7: Scalar = mul(p6, a);
+    let p8: Scalar = sq(p4);
+    let p9: Scalar = mul(p8, a);
+    let p10: Scalar = sq(p5);
+    let p11: Scalar = mul(p10, a);
+    let p12: Scalar = sq(p6);
+    let p13: Scalar = mul(p12, a);
+    let p14: Scalar = sq(p7);
+    let p15: Scalar = mul(p14, a);
+
+    let tbl: InvTable = InvTable {
+        p1: a,
+        p2: p2,
+        p3: p3,
+        p4: p4,
+        p5: p5,
+        p6: p6,
+        p7: p7,
+        p8: p8,
+        p9: p9,
+        p10: p10,
+        p11: p11,
+        p12: p12,
+        p13: p13,
+        p14: p14,
+        p15: p15
+    };
+
+    let x8: Scalar = mul(sq4(p15), p15);
+    let x16: Scalar = mul(sq8(x8), x8);
+    let x32: Scalar = mul(sq16(x16), x16);
+    let x64: Scalar = mul(sq32(x32), x32);
+    let x128: Scalar = mul(sq64(x64), x64);
+    // Top 192 bits: all 1s.
+    let h: Scalar = mul(sq64(x128), x64);
+    let m1: Scalar = inv_lo_hi64(h, @tbl);
+    let m2: Scalar = inv_lo_mid64(m1, @tbl);
+    inv_lo_lo64(m2, @tbl)
+}
+
+machine load_be32(
+    bytes: @[u8; 48],
+    offset: u64
+) -> u64
+    requires offset <= 44
+    ensures result < 4294967296
+    reaches none
+{
+    ((bytes[offset] as u64) * 16777216) + ((bytes[offset + 1] as u64) * 65536) + ((bytes[offset + 2] as u64) * 256) + (bytes[offset + 3] as u64)
+}
+
+machine store_be32(
+    dst: @mutable [u8; 48],
+    offset: u64,
+    word: u64
+)
+    requires offset <= 44 && word < 4294967296
+    reaches none
+{
+    dst[offset] = ((word / 16777216) % 256) as u8;
+    dst[offset + 1] = ((word / 65536) % 256) as u8;
+    dst[offset + 2] = ((word / 256) % 256) as u8;
+    dst[offset + 3] = (word % 256) as u8;
+}
+
+machine is_less_than_n(
+    raw: Scalar
+) -> u64
+    requires strict_sc(raw)
+    ensures result == 0 || result == 1
+    reaches none
+{
+    let lo: SubLo6 = sub_lo6_n(raw);
+    let s6: SubStep = sub32_borrow(raw.l6, N6, lo.borrow);
+    let s7: SubStep = sub32_borrow(raw.l7, N7, s6.borrow);
+    let s8: SubStep = sub32_borrow(raw.l8, N8, s7.borrow);
+    let s9: SubStep = sub32_borrow(raw.l9, N9, s8.borrow);
+    let s10: SubStep = sub32_borrow(raw.l10, N10, s9.borrow);
+    let s11: SubStep = sub32_borrow(raw.l11, N11, s10.borrow);
+    s11.borrow
+}
+
+// Strict big-endian 48-byte scalar decoder: requires 1 <= val < n (returns Montgomery form).
+public machine from_bytes_be_nonzero(
+    bytes: @[u8; 48]
+) -> DecodeResult
+    ensures canonical_mod_n(result.scalar)
+    reaches none
+{
+    let raw: Scalar = Scalar {
+        l11: load_be32(bytes, 0),
+        l10: load_be32(bytes, 4),
+        l9: load_be32(bytes, 8),
+        l8: load_be32(bytes, 12),
+        l7: load_be32(bytes, 16),
+        l6: load_be32(bytes, 20),
+        l5: load_be32(bytes, 24),
+        l4: load_be32(bytes, 28),
+        l3: load_be32(bytes, 32),
+        l2: load_be32(bytes, 36),
+        l1: load_be32(bytes, 40),
+        l0: load_be32(bytes, 44)
+    };
+    let lt_n: u64 = is_less_than_n(raw);
+    let nz: u64 = 1 - ct_is_zero(raw);
+    let ok_bit: u64 = lt_n * nz;
+    let safe_raw: Scalar = reduce_strict_mod_n(raw);
+    let mont: Scalar = ct_select_canon(ok_bit, to_mont(safe_raw), zero());
+    DecodeResult { valid: ok_bit == 1, scalar: mont }
+}
+
+// Check if big-endian 48-byte value satisfies 1 <= val < n (branchless).
+public machine is_valid_nonzero_bytes(
+    bytes: @[u8; 48]
+) -> bool8
+    reaches none
+{
+    let decoded: DecodeResult = from_bytes_be_nonzero(bytes);
+    decoded.valid
+}
+
+// Reduce an arbitrary 48-byte big-endian digest modulo n into Montgomery form.
+// Since 2^384 < 2*n, one branchless subtraction suffices.
+public machine from_bytes_be_reduce(
+    bytes: @[u8; 48]
+) -> Scalar
+    ensures canonical_mod_n(result)
+    reaches none
+{
+    let raw: Scalar = Scalar {
+        l11: load_be32(bytes, 0),
+        l10: load_be32(bytes, 4),
+        l9: load_be32(bytes, 8),
+        l8: load_be32(bytes, 12),
+        l7: load_be32(bytes, 16),
+        l6: load_be32(bytes, 20),
+        l5: load_be32(bytes, 24),
+        l4: load_be32(bytes, 28),
+        l3: load_be32(bytes, 32),
+        l2: load_be32(bytes, 36),
+        l1: load_be32(bytes, 40),
+        l0: load_be32(bytes, 44)
+    };
+    to_mont(reduce_strict_mod_n(raw))
+}
+
+public machine to_bytes_be(
+    s: Scalar
+) -> [u8; 48]
+    requires canonical_mod_n(s)
+    reaches none
+{
+    let raw: Scalar = from_mont(s);
+    mutable out: [u8; 48];
+    store_be32(@mutable out, 0, raw.l11);
+    store_be32(@mutable out, 4, raw.l10);
+    store_be32(@mutable out, 8, raw.l9);
+    store_be32(@mutable out, 12, raw.l8);
+    store_be32(@mutable out, 16, raw.l7);
+    store_be32(@mutable out, 20, raw.l6);
+    store_be32(@mutable out, 24, raw.l5);
+    store_be32(@mutable out, 28, raw.l4);
+    store_be32(@mutable out, 32, raw.l3);
+    store_be32(@mutable out, 36, raw.l2);
+    store_be32(@mutable out, 40, raw.l1);
+    store_be32(@mutable out, 44, raw.l0);
+    out
+}
