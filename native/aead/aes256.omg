@@ -17,8 +17,10 @@ use {omega}/language/core/secret.omg;
 use {omega}/language/core/types/reflect.omg;
 
 public const KEY_BYTES: u64 = 32;
+public const KEY128_BYTES: u64 = 16;
 public const BLOCK_BYTES: u64 = 16;
 public const ROUND_KEYS_BYTES: u64 = 240;
+public const ROUND_KEYS128_BYTES: u64 = 176;
 // NIST SP 800-38D §5.2.1.1 maximum plaintext length: (2^32 - 2) * 16 bytes.
 public const MAX_GCTR_BYTES: u64 = 68719476704;
 
@@ -1746,4 +1748,488 @@ public machine encrypt_block_secret(
     let f2: SecretBitPlanes64 = shift_rows64_secret(f1);
     let out: SecretBitPlanes64 = xor_planes64_secret(f2, planes_to_secret(pack_rk_broadcast(rk, 224u64)));
     unpack_block16_secret(@out)
+}
+
+// ---------------------------------------------------------------------------
+// FIPS 197 AES-128 (10 rounds, 176-byte round-key schedule) sharing the exact
+// 4-block bitsliced Boyar-Peralta S-box, ShiftRows, MixColumns, and SWAR
+// transpose cores above.
+// ---------------------------------------------------------------------------
+
+data RoundKeys128_64 [copy] {
+    r0: BitPlanes64;
+    r1: BitPlanes64;
+    r2: BitPlanes64;
+    r3: BitPlanes64;
+    r4: BitPlanes64;
+    r5: BitPlanes64;
+    r6: BitPlanes64;
+    r7: BitPlanes64;
+    r8: BitPlanes64;
+    r9: BitPlanes64;
+    r10: BitPlanes64;
+}
+
+machine pack_rk128_broadcast(
+    rk: @[u8; 176],
+    offset: u64
+) -> BitPlanes64
+    requires offset <= 160
+    reaches none
+{
+    let c0: u64 = transpose8x8(load_le64_8(
+        rk[offset],
+        rk[offset + 1],
+        rk[offset + 2],
+        rk[offset + 3],
+        rk[offset + 4],
+        rk[offset + 5],
+        rk[offset + 6],
+        rk[offset + 7]
+    ));
+    let c1: u64 = transpose8x8(load_le64_8(
+        rk[offset + 8],
+        rk[offset + 9],
+        rk[offset + 10],
+        rk[offset + 11],
+        rk[offset + 12],
+        rk[offset + 13],
+        rk[offset + 14],
+        rk[offset + 15]
+    ));
+    let bcast: u64 = 0x0001000100010001u64;
+    BitPlanes64 {
+        b0: ((c0 & 0xFFu64) | ((c1 & 0xFFu64) <<% 8u64)) *% bcast,
+        b1: (((c0 >> 8u64) & 0xFFu64) | (((c1 >> 8u64) & 0xFFu64) <<% 8u64)) *% bcast,
+        b2: (((c0 >> 16u64) & 0xFFu64) | (((c1 >> 16u64) & 0xFFu64) <<% 8u64)) *% bcast,
+        b3: (((c0 >> 24u64) & 0xFFu64) | (((c1 >> 24u64) & 0xFFu64) <<% 8u64)) *% bcast,
+        b4: (((c0 >> 32u64) & 0xFFu64) | (((c1 >> 32u64) & 0xFFu64) <<% 8u64)) *% bcast,
+        b5: (((c0 >> 40u64) & 0xFFu64) | (((c1 >> 40u64) & 0xFFu64) <<% 8u64)) *% bcast,
+        b6: (((c0 >> 48u64) & 0xFFu64) | (((c1 >> 48u64) & 0xFFu64) <<% 8u64)) *% bcast,
+        b7: (((c0 >> 56u64) & 0xFFu64) | (((c1 >> 56u64) & 0xFFu64) <<% 8u64)) *% bcast
+    }
+}
+
+machine pack_all_round_keys128(
+    rk: @[u8; 176]
+) -> RoundKeys128_64
+    reaches none
+{
+    RoundKeys128_64 {
+        r0: pack_rk128_broadcast(rk, 0u64),
+        r1: pack_rk128_broadcast(rk, 16u64),
+        r2: pack_rk128_broadcast(rk, 32u64),
+        r3: pack_rk128_broadcast(rk, 48u64),
+        r4: pack_rk128_broadcast(rk, 64u64),
+        r5: pack_rk128_broadcast(rk, 80u64),
+        r6: pack_rk128_broadcast(rk, 96u64),
+        r7: pack_rk128_broadcast(rk, 112u64),
+        r8: pack_rk128_broadcast(rk, 128u64),
+        r9: pack_rk128_broadcast(rk, 144u64),
+        r10: pack_rk128_broadcast(rk, 160u64)
+    }
+}
+
+machine wipe_round_keys128_64(
+    keys: @mutable RoundKeys128_64
+)
+    reaches none
+{
+    wipe_planes64(@mutable keys.r0);
+    wipe_planes64(@mutable keys.r1);
+    wipe_planes64(@mutable keys.r2);
+    wipe_planes64(@mutable keys.r3);
+    wipe_planes64(@mutable keys.r4);
+    wipe_planes64(@mutable keys.r5);
+    wipe_planes64(@mutable keys.r6);
+    wipe_planes64(@mutable keys.r7);
+    wipe_planes64(@mutable keys.r8);
+    wipe_planes64(@mutable keys.r9);
+    wipe_planes64(@mutable keys.r10);
+}
+
+machine encrypt_planes128_64(
+    rk: @RoundKeys128_64,
+    initial: BitPlanes64
+) -> BitPlanes64
+    reaches none
+{
+    let s0: BitPlanes64 = xor_planes64(initial, rk.r0);
+    let s1: BitPlanes64 = full_round64(s0, rk.r1);
+    let s2: BitPlanes64 = full_round64(s1, rk.r2);
+    let s3: BitPlanes64 = full_round64(s2, rk.r3);
+    let s4: BitPlanes64 = full_round64(s3, rk.r4);
+    let s5: BitPlanes64 = full_round64(s4, rk.r5);
+    let s6: BitPlanes64 = full_round64(s5, rk.r6);
+    let s7: BitPlanes64 = full_round64(s6, rk.r7);
+    let s8: BitPlanes64 = full_round64(s7, rk.r8);
+    let s9: BitPlanes64 = full_round64(s8, rk.r9);
+    let f1: BitPlanes64 = sbox_planes64(s9);
+    let f2: BitPlanes64 = shift_rows64(f1);
+    xor_planes64(f2, rk.r10)
+}
+
+machine expand_round128(
+    rk: @mutable [u8; 176],
+    dst_off: u64,
+    rcon: u8
+)
+    requires dst_off >= 16 && dst_off <= 160
+    reaches none
+{
+    let sw: [u8; 4] = sub_word4(rk[dst_off - 3], rk[dst_off - 2], rk[dst_off - 1], rk[dst_off - 4]);
+    let w0_0: u8 = rk[dst_off - 16] ^ sw[0] ^ rcon;
+    let w0_1: u8 = rk[dst_off - 15] ^ sw[1];
+    let w0_2: u8 = rk[dst_off - 14] ^ sw[2];
+    let w0_3: u8 = rk[dst_off - 13] ^ sw[3];
+    rk[dst_off] = w0_0;
+    rk[dst_off + 1] = w0_1;
+    rk[dst_off + 2] = w0_2;
+    rk[dst_off + 3] = w0_3;
+
+    let w1_0: u8 = rk[dst_off - 12] ^ w0_0;
+    let w1_1: u8 = rk[dst_off - 11] ^ w0_1;
+    let w1_2: u8 = rk[dst_off - 10] ^ w0_2;
+    let w1_3: u8 = rk[dst_off - 9] ^ w0_3;
+    rk[dst_off + 4] = w1_0;
+    rk[dst_off + 5] = w1_1;
+    rk[dst_off + 6] = w1_2;
+    rk[dst_off + 7] = w1_3;
+
+    let w2_0: u8 = rk[dst_off - 8] ^ w1_0;
+    let w2_1: u8 = rk[dst_off - 7] ^ w1_1;
+    let w2_2: u8 = rk[dst_off - 6] ^ w1_2;
+    let w2_3: u8 = rk[dst_off - 5] ^ w1_3;
+    rk[dst_off + 8] = w2_0;
+    rk[dst_off + 9] = w2_1;
+    rk[dst_off + 10] = w2_2;
+    rk[dst_off + 11] = w2_3;
+
+    rk[dst_off + 12] = rk[dst_off - 4] ^ w2_0;
+    rk[dst_off + 13] = rk[dst_off - 3] ^ w2_1;
+    rk[dst_off + 14] = rk[dst_off - 2] ^ w2_2;
+    rk[dst_off + 15] = rk[dst_off - 1] ^ w2_3;
+}
+
+machine copy_key128_bytes(
+    key: @[u8; 16],
+    rk: @mutable [u8; 176],
+    index: u64
+)
+    requires index <= 16
+    terminates by 16 - index
+    reaches none
+{
+    transition index == 16 {
+        true -> {},
+        false -> step(key, rk, index)
+    }
+
+    machine step(
+        key: @[u8; 16],
+        rk: @mutable [u8; 176],
+        index: u64
+    )
+        requires index < 16
+        terminates by 16 - index
+        reaches none
+    {
+        rk[index] = key[index];
+        copy_key128_bytes(key, rk, index + 1)
+    }
+}
+
+// FIPS 197 §5.2 AES-128 key expansion (11 round keys = 176 bytes).
+public machine expand_key128(
+    key: @[u8; 16],
+    rk: @mutable [u8; 176]
+)
+    reaches none
+{
+    copy_key128_bytes(key, rk, 0);
+    let rc1: u8 = 0x01u8;
+    let rc2: u8 = xtime_u8(rc1);
+    let rc3: u8 = xtime_u8(rc2);
+    let rc4: u8 = xtime_u8(rc3);
+    let rc5: u8 = xtime_u8(rc4);
+    let rc6: u8 = xtime_u8(rc5);
+    let rc7: u8 = xtime_u8(rc6);
+    let rc8: u8 = xtime_u8(rc7);
+    let rc9: u8 = xtime_u8(rc8);
+    let rc10: u8 = xtime_u8(rc9);
+    expand_round128(rk, 16, rc1);
+    expand_round128(rk, 32, rc2);
+    expand_round128(rk, 48, rc3);
+    expand_round128(rk, 64, rc4);
+    expand_round128(rk, 80, rc5);
+    expand_round128(rk, 96, rc6);
+    expand_round128(rk, 112, rc7);
+    expand_round128(rk, 128, rc8);
+    expand_round128(rk, 144, rc9);
+    expand_round128(rk, 160, rc10);
+}
+
+public machine clear_round_keys128(
+    rk: @mutable [u8; 176],
+    index: u64
+)
+    requires index <= 176
+    terminates by 176 - index
+    reaches none
+{
+    transition index == 176 {
+        true -> {},
+        false -> step(rk, index)
+    }
+
+    machine step(
+        rk: @mutable [u8; 176],
+        index: u64
+    )
+        requires index < 176
+        terminates by 176 - index
+        reaches none
+    {
+        rk[index] = 0;
+        clear_round_keys128(rk, index + 1)
+    }
+}
+
+public machine encrypt_block128(
+    rk: @[u8; 176],
+    input: @[u8; 16]
+) -> [u8; 16]
+    reaches none
+{
+    let keys: RoundKeys128_64 = pack_all_round_keys128(rk);
+    let initial: BitPlanes64 = pack_block16(input);
+    let final_state: BitPlanes64 = encrypt_planes128_64(@keys, initial);
+    unpack_block16(@final_state)
+}
+
+public machine encrypt_block128_secret(
+    rk: @[u8; 176],
+    block: @[u8; 16]
+) -> [|secret|::Secret<u8>; 16]
+    reaches none
+{
+    let init: SecretBitPlanes64 = planes_to_secret(pack_block16(block));
+    let s0: SecretBitPlanes64 = xor_planes64_secret(init, planes_to_secret(pack_rk128_broadcast(rk, 0u64)));
+    let s1: SecretBitPlanes64 = full_round64_secret(s0, planes_to_secret(pack_rk128_broadcast(rk, 16u64)));
+    let s2: SecretBitPlanes64 = full_round64_secret(s1, planes_to_secret(pack_rk128_broadcast(rk, 32u64)));
+    let s3: SecretBitPlanes64 = full_round64_secret(s2, planes_to_secret(pack_rk128_broadcast(rk, 48u64)));
+    let s4: SecretBitPlanes64 = full_round64_secret(s3, planes_to_secret(pack_rk128_broadcast(rk, 64u64)));
+    let s5: SecretBitPlanes64 = full_round64_secret(s4, planes_to_secret(pack_rk128_broadcast(rk, 80u64)));
+    let s6: SecretBitPlanes64 = full_round64_secret(s5, planes_to_secret(pack_rk128_broadcast(rk, 96u64)));
+    let s7: SecretBitPlanes64 = full_round64_secret(s6, planes_to_secret(pack_rk128_broadcast(rk, 112u64)));
+    let s8: SecretBitPlanes64 = full_round64_secret(s7, planes_to_secret(pack_rk128_broadcast(rk, 128u64)));
+    let s9: SecretBitPlanes64 = full_round64_secret(s8, planes_to_secret(pack_rk128_broadcast(rk, 144u64)));
+    let f1: SecretBitPlanes64 = sbox_planes64_secret(s9);
+    let f2: SecretBitPlanes64 = shift_rows64_secret(f1);
+    let out: SecretBitPlanes64 = xor_planes64_secret(f2, planes_to_secret(pack_rk128_broadcast(rk, 160u64)));
+    unpack_block16_secret(@out)
+}
+
+machine encrypt_4counter_blocks128(
+    keys: @RoundKeys128_64,
+    nonce: @[u8; 12],
+    c0: u32,
+    c1: u32,
+    c2: u32,
+    c3: u32
+) -> [u8; 64]
+    reaches none
+{
+    let b0: [u8; 16] = make_counter_block(nonce, c0);
+    let b1: [u8; 16] = make_counter_block(nonce, c1);
+    let b2: [u8; 16] = make_counter_block(nonce, c2);
+    let b3: [u8; 16] = make_counter_block(nonce, c3);
+    let packed: BitPlanes64 = pack_4blocks(@b0, @b1, @b2, @b3);
+    let encrypted: BitPlanes64 = encrypt_planes128_64(keys, packed);
+    unpack_4blocks(@encrypted)
+}
+
+public machine gctr128_stream(
+    rk: @[u8; 176],
+    nonce: @[u8; 12],
+    input: @[u8],
+    output: @mutable [u8]
+)
+    requires input.length in GctrLength && output.length == input.length
+    reaches none
+{
+    transition input.length == 0u64 {
+        true -> {},
+        false -> gctr128_start(rk, nonce, input, output)
+    }
+
+    machine gctr128_start(
+        rk: @[u8; 176],
+        nonce: @[u8; 12],
+        input: @[u8],
+        output: @mutable [u8]
+    )
+        requires input.length in GctrLength && input.length > 0u64 && output.length == input.length
+        reaches none
+    {
+        mutable keys: RoundKeys128_64 = pack_all_round_keys128(rk);
+        gctr128_quad_loop(@keys, nonce, 0u64, input, output);
+        wipe_round_keys128_64(@mutable keys);
+    }
+}
+
+machine gctr128_quad_loop(
+    keys: @RoundKeys128_64,
+    nonce: @[u8; 12],
+    quad: u64,
+    input: @[u8],
+    output: @mutable [u8]
+)
+    requires input.length in GctrLength && input.length > 0u64 && output.length == input.length
+    requires quad <= 1073741823u64 && quad * 64u64 < input.length
+    terminates by input.length - quad * 64u64
+    reaches none
+{
+    let offset: u64 = quad * 64u64;
+    let remaining: u64 = input.length - offset;
+    transition {
+        quad < 1073741823u64 && remaining > 64u64 -> gctr128_quad_step(keys, nonce, quad, input, output),
+        _ -> gctr128_tail_step(keys, nonce, quad, input, output)
+    }
+
+    machine gctr128_quad_step(
+        keys: @RoundKeys128_64,
+        nonce: @[u8; 12],
+        quad: u64,
+        input: @[u8],
+        output: @mutable [u8]
+    )
+        requires input.length in GctrLength && input.length > 0u64 && output.length == input.length
+        requires quad <= 1073741822u64 && quad * 64u64 + 64u64 < input.length
+        terminates by input.length - quad * 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let counter: u64 = 2u64 + quad * 4u64;
+        let c0: u32 = counter as u32;
+        let c1: u32 = (counter + 1u64) as u32;
+        let c2: u32 = (counter + 2u64) as u32;
+        let c3: u32 = (counter + 3u64) as u32;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks128(keys, nonce, c0, c1, c2, c3);
+        xor_bytes64(@ks, input, output, offset, 64u64, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+        gctr128_quad_loop(keys, nonce, quad + 1u64, input, output)
+    }
+
+    machine gctr128_tail_step(
+        keys: @RoundKeys128_64,
+        nonce: @[u8; 12],
+        quad: u64,
+        input: @[u8],
+        output: @mutable [u8]
+    )
+        requires input.length in GctrLength && input.length > 0u64 && output.length == input.length
+        requires quad <= 1073741823u64 && quad * 64u64 < input.length && input.length - quad * 64u64 <= 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let remaining: u64 = input.length - offset;
+        let c0: u32 = (2u64 + quad * 4u64) as u32;
+        let c1: u32 = c0 +% 1u32;
+        let c2: u32 = c0 +% 2u32;
+        let c3: u32 = c0 +% 3u32;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks128(keys, nonce, c0, c1, c2, c3);
+        xor_bytes64(@ks, input, output, offset, remaining, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+    }
+}
+
+public machine gctr128_stream_in_place(
+    rk: @[u8; 176],
+    nonce: @[u8; 12],
+    buffer: @mutable [u8]
+)
+    requires buffer.length in GctrLength
+    reaches none
+{
+    transition buffer.length == 0u64 {
+        true -> {},
+        false -> gctr128_start_in_place(rk, nonce, buffer)
+    }
+
+    machine gctr128_start_in_place(
+        rk: @[u8; 176],
+        nonce: @[u8; 12],
+        buffer: @mutable [u8]
+    )
+        requires buffer.length in GctrLength && buffer.length > 0u64
+        reaches none
+    {
+        mutable keys: RoundKeys128_64 = pack_all_round_keys128(rk);
+        gctr128_quad_loop_in_place(@keys, nonce, 0u64, buffer);
+        wipe_round_keys128_64(@mutable keys);
+    }
+}
+
+machine gctr128_quad_loop_in_place(
+    keys: @RoundKeys128_64,
+    nonce: @[u8; 12],
+    quad: u64,
+    buffer: @mutable [u8]
+)
+    requires buffer.length in GctrLength && buffer.length > 0u64
+    requires quad <= 1073741823u64 && quad * 64u64 < buffer.length
+    terminates by buffer.length - quad * 64u64
+    reaches none
+{
+    let offset: u64 = quad * 64u64;
+    let remaining: u64 = buffer.length - offset;
+    transition {
+        quad < 1073741823u64 && remaining > 64u64 -> gctr128_quad_step_ip(keys, nonce, quad, buffer),
+        _ -> gctr128_tail_step_ip(keys, nonce, quad, buffer)
+    }
+
+    machine gctr128_quad_step_ip(
+        keys: @RoundKeys128_64,
+        nonce: @[u8; 12],
+        quad: u64,
+        buffer: @mutable [u8]
+    )
+        requires buffer.length in GctrLength && buffer.length > 0u64
+        requires quad <= 1073741822u64 && quad * 64u64 + 64u64 < buffer.length
+        terminates by buffer.length - quad * 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let counter: u64 = 2u64 + quad * 4u64;
+        let c0: u32 = counter as u32;
+        let c1: u32 = (counter + 1u64) as u32;
+        let c2: u32 = (counter + 2u64) as u32;
+        let c3: u32 = (counter + 3u64) as u32;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks128(keys, nonce, c0, c1, c2, c3);
+        xor_bytes64_in_place(@ks, buffer, offset, 64u64, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+        gctr128_quad_loop_in_place(keys, nonce, quad + 1u64, buffer)
+    }
+
+    machine gctr128_tail_step_ip(
+        keys: @RoundKeys128_64,
+        nonce: @[u8; 12],
+        quad: u64,
+        buffer: @mutable [u8]
+    )
+        requires buffer.length in GctrLength && buffer.length > 0u64
+        requires quad <= 1073741823u64 && quad * 64u64 < buffer.length && buffer.length - quad * 64u64 <= 64u64
+        reaches none
+    {
+        let offset: u64 = quad * 64u64;
+        let remaining: u64 = buffer.length - offset;
+        let c0: u32 = (2u64 + quad * 4u64) as u32;
+        let c1: u32 = c0 +% 1u32;
+        let c2: u32 = c0 +% 2u32;
+        let c3: u32 = c0 +% 3u32;
+        mutable ks: [u8; 64] = encrypt_4counter_blocks128(keys, nonce, c0, c1, c2, c3);
+        xor_bytes64_in_place(@ks, buffer, offset, remaining, 0u64);
+        |wipe|::wipe(@mutable ks[..]);
+    }
 }

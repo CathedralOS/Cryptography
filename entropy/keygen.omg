@@ -49,6 +49,17 @@ public machine generate_aead_key(
     blocks? |csprng|::fill_secret::<32>(key_storage)
 }
 
+// Draw a fresh 16-byte OS-random AES-128-GCM key (for `aes128_gcm_session::start`).
+// Fails closed with full zeroization on error.
+public machine generate_aes128_key(
+    key_storage: @mutable [u8; 16]
+) -> bool8
+    blocks?
+    reaches |random|::Random
+{
+    blocks? |csprng|::fill_secret::<16>(key_storage)
+}
+
 // Draw a fresh 32-byte OS-random X25519 secret scalar and compute its public key.
 // Pass `secret_storage` to `|x25519|::start` to bind a linear `SecretKey`.
 public machine generate_x25519_keypair(

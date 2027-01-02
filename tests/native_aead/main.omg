@@ -8,6 +8,7 @@ use {crypto_native}/aead/chacha20_poly1305.omg as aead;
 use {crypto_native}/aead/xchacha20_poly1305.omg as xaead;
 use {crypto_native}/aead/session.omg;
 use {crypto_native}/wipe.omg;
+use aes128_gcm_tests.omg;
 use aes256_gcm_tests.omg;
 
 machine main()
@@ -23,6 +24,7 @@ machine main()
     check_linear_session();
     check_wipe();
     check_xchacha20_poly1305_and_in_place();
+    |aes128_gcm_tests|::run_all();
     |aes256_gcm_tests|::run_all();
 }
 

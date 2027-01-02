@@ -1,0 +1,319 @@
+// Pure-Omega (`reaches none`) linear AEAD session for AES-128-GCM.
+// AccessPlan prevents forging senders, reading raw key bytes, resetting the
+// nonce counter, abandoning a live sender, or closing it twice.
+use aead/aes128_gcm.omg as gcm;
+use aead/ghash.omg;
+use wipe.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/secret.omg;
+use {omega}/language/core/types/reflect.omg;
+
+public const MAX_RECORDS: u64 = 16777216;
+public const MAX_RECORD_BYTES: u64 = 4096;
+
+public domain u64::RecordBudget requires self > 0 && self <= MAX_RECORDS;
+
+public data Sender<'storage> [linear]
+    requires self.limit in RecordBudget && self.next <= self.limit
+    access SenderAccess
+{
+    secret: @'storage mutable [u8; 16];
+    next: u64;
+    limit: u64;
+}
+
+SenderAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(start)] });
+        |access|::allow_readers(
+            @mutable plan,
+            schema,
+            [
+                |reflect|::callable(seal),
+                |reflect|::callable(reject_oversized),
+                |reflect|::callable(seal_next),
+                |reflect|::callable(seal_secret),
+                |reflect|::callable(reject_oversized_secret),
+                |reflect|::callable(seal_secret_next),
+                |reflect|::callable(open),
+                |reflect|::callable(open_witnessed),
+                |reflect|::callable(open_secret),
+                |reflect|::callable(close)
+            ]
+        );
+        |access|::allow_writers(
+            @mutable plan,
+            schema,
+            [
+                |reflect|::callable(seal),
+                |reflect|::callable(reject_oversized),
+                |reflect|::callable(seal_next),
+                |reflect|::callable(seal_secret),
+                |reflect|::callable(reject_oversized_secret),
+                |reflect|::callable(seal_secret_next)
+            ]
+        );
+        |access|::allow_consumers(@mutable plan, [|reflect|::callable(close)]);
+        plan
+    }
+}
+
+public machine start<'s>(
+    storage: @'s mutable [u8; 16],
+    limit: u64
+) -> Sender<'s>
+    requires limit in RecordBudget
+    ensures result.next == 0 && result.limit == limit
+    reaches none
+{
+    Sender { secret: storage, next: 0, limit: limit }
+}
+
+public machine close<'s>(
+    sender: Sender<'s>
+)
+    reaches none
+{
+    let Sender { secret, next, limit } = move sender;
+    erase_key(secret, 0);
+}
+
+machine erase_key(
+    storage: @mutable [u8; 16],
+    target [erased]: u64
+)
+    requires target < 16
+    ensures storage[target] == 0
+    reaches none
+{
+    |wipe|::wipe(@mutable storage[..]);
+    |gcm|::clear_array::<16>(storage, 0, target);
+}
+
+public machine seal<'s>(
+    sender: @mutable Sender<'s>,
+    aad: @[u8],
+    plaintext: @[u8],
+    ciphertext: @mutable [u8; 4096],
+    nonce: @mutable |gcm|::Nonce,
+    tag: @mutable |gcm|::Tag
+) -> |gcm|::Status
+    requires aad.length in |ghash|::GhashLength
+    reaches none
+{
+    $nonce = |gcm|::Nonce { .. };
+    transition {
+        sender.next >= sender.limit -> exhausted(ciphertext, tag),
+        plaintext.length > MAX_RECORD_BYTES -> reject_oversized(sender, ciphertext, tag),
+        _ -> seal_next(sender, aad, plaintext, ciphertext, nonce, tag)
+    }
+}
+
+machine exhausted(
+    ciphertext: @mutable [u8; 4096],
+    tag: @mutable |gcm|::Tag
+) -> |gcm|::Status
+    ensures result in |gcm|::Status::Exhausted
+    reaches none
+{
+    |gcm|::clear_array::<4096>(ciphertext, 0, 0);
+    $tag = |gcm|::Tag { .. };
+    |gcm|::Status::Exhausted
+}
+
+machine reject_oversized<'s>(
+    sender: @mutable Sender<'s>,
+    ciphertext: @mutable [u8; 4096],
+    tag: @mutable |gcm|::Tag
+) -> |gcm|::Status
+    requires sender.next < sender.limit
+    ensures sender.next == old(sender.next) + 1 && sender.next <= sender.limit
+    ensures result in |gcm|::Status::InvalidInput
+    reaches none
+{
+    let count: u64 = sender.next;
+    sender.next = count + 1;
+    |gcm|::clear_array::<4096>(ciphertext, 0, 0);
+    $tag = |gcm|::Tag { .. };
+    |gcm|::Status::InvalidInput
+}
+
+machine seal_next<'s>(
+    sender: @mutable Sender<'s>,
+    aad: @[u8],
+    plaintext: @[u8],
+    ciphertext: @mutable [u8; 4096],
+    nonce: @mutable |gcm|::Nonce,
+    tag: @mutable |gcm|::Tag
+) -> |gcm|::Status
+    requires aad.length in |ghash|::GhashLength && sender.next < sender.limit && plaintext.length <= MAX_RECORD_BYTES
+    ensures sender.next == old(sender.next) + 1 && sender.next <= sender.limit
+    reaches none
+{
+    let count: u64 = sender.next;
+    sender.next = count + 1;
+    let candidate: |gcm|::Nonce = record_nonce(count);
+    |gcm|::clear_array::<4096>(ciphertext, 0, 0);
+    let key: |gcm|::Key<'_> = |gcm|::Key { bytes: @$sender.secret };
+    let outcome: |gcm|::Status = |gcm|::seal(@key, @candidate, aad, plaintext, @mutable ciphertext[..plaintext.length], tag);
+    match outcome {
+        |gcm|::Status::Success -> {
+            $nonce = candidate;
+        },
+        _ -> {}
+    };
+    outcome
+}
+
+public machine open<'s>(
+    sender: @Sender<'s>,
+    nonce: @|gcm|::Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @|gcm|::Tag,
+    plaintext: @mutable [u8; 4096]
+) -> |gcm|::Status
+    requires aad.length in |ghash|::GhashLength
+    ensures (result in |gcm|::Status::Success) || plaintext[0] == 0
+    reaches none
+{
+    open_witnessed(sender, nonce, aad, ciphertext, tag, plaintext, 0)
+}
+
+machine open_witnessed<'s>(
+    sender: @Sender<'s>,
+    nonce: @|gcm|::Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @|gcm|::Tag,
+    plaintext: @mutable [u8; 4096],
+    target [erased]: u64
+) -> |gcm|::Status
+    requires aad.length in |ghash|::GhashLength && target < 4096
+    ensures (result in |gcm|::Status::Success) || plaintext[target] == 0
+    reaches none
+{
+    let key: |gcm|::Key<'_> = |gcm|::Key { bytes: @$sender.secret };
+    |gcm|::open_record_witnessed(@key, nonce, aad, ciphertext, tag, plaintext, target)
+}
+
+public machine open_secret<'s>(
+    sender: @Sender<'s>,
+    nonce: @|gcm|::Nonce,
+    aad: @[u8],
+    ciphertext: @[u8],
+    tag: @|gcm|::Tag,
+    plaintext: @mutable [|secret|::Secret<u8>]
+) -> |secret|::Secret<bool8>
+    requires aad.length in |ghash|::GhashLength && ciphertext.length <= MAX_RECORD_BYTES
+    reaches none
+{
+    let key: |gcm|::Key<'_> = |gcm|::Key { bytes: @$sender.secret };
+    |gcm|::open_secret(@key, nonce, aad, ciphertext, tag, plaintext)
+}
+
+public machine seal_secret<'s>(
+    sender: @mutable Sender<'s>,
+    aad: @[u8],
+    plaintext: @[|secret|::Secret<u8>],
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    nonce: @mutable |gcm|::Nonce,
+    tag_out: @mutable [|secret|::Secret<u8>; 16]
+) -> |gcm|::Status
+    requires aad.length in |ghash|::GhashLength
+    reaches none
+{
+    $nonce = |gcm|::Nonce { .. };
+    transition {
+        sender.next >= sender.limit -> exhausted_secret(ciphertext, tag_out),
+        plaintext.length > MAX_RECORD_BYTES || ciphertext.length != plaintext.length -> reject_oversized_secret(sender, ciphertext, tag_out),
+        _ -> seal_secret_next(sender, aad, plaintext, ciphertext, nonce, tag_out)
+    }
+
+    machine exhausted_secret(
+        ciphertext: @mutable [|secret|::Secret<u8>],
+        tag_out: @mutable [|secret|::Secret<u8>; 16]
+    ) -> |gcm|::Status {
+        |wipe|::wipe_secret(ciphertext);
+        |wipe|::wipe_secret(@mutable tag_out[..]);
+        |gcm|::Status::Exhausted
+    }
+}
+
+machine reject_oversized_secret<'s>(
+    sender: @mutable Sender<'s>,
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    tag_out: @mutable [|secret|::Secret<u8>; 16]
+) -> |gcm|::Status
+    requires sender.next < sender.limit
+    ensures sender.next == old(sender.next) + 1 && sender.next <= sender.limit
+    ensures result in |gcm|::Status::InvalidInput
+    reaches none
+{
+    let count: u64 = sender.next;
+    sender.next = count + 1;
+    |wipe|::wipe_secret(ciphertext);
+    |wipe|::wipe_secret(@mutable tag_out[..]);
+    |gcm|::Status::InvalidInput
+}
+
+machine seal_secret_next<'s>(
+    sender: @mutable Sender<'s>,
+    aad: @[u8],
+    plaintext: @[|secret|::Secret<u8>],
+    ciphertext: @mutable [|secret|::Secret<u8>],
+    nonce: @mutable |gcm|::Nonce,
+    tag_out: @mutable [|secret|::Secret<u8>; 16]
+) -> |gcm|::Status
+    requires aad.length in |ghash|::GhashLength && sender.next < sender.limit && plaintext.length <= MAX_RECORD_BYTES && ciphertext.length == plaintext.length
+    ensures sender.next == old(sender.next) + 1 && sender.next <= sender.limit
+    reaches none
+{
+    let count: u64 = sender.next;
+    sender.next = count + 1;
+    let candidate: |gcm|::Nonce = record_nonce(count);
+    let key: |gcm|::Key<'_> = |gcm|::Key { bytes: @$sender.secret };
+    let outcome: |gcm|::Status = |gcm|::seal_secret(@key, @candidate, aad, plaintext, ciphertext, tag_out);
+    match outcome {
+        |gcm|::Status::Success -> {
+            $nonce = candidate;
+        },
+        _ -> {}
+    };
+    outcome
+}
+
+machine record_nonce(
+    count: u64
+) -> |gcm|::Nonce
+    requires count < 0x1000000
+    ensures result.bytes[0] == 0 && result.bytes[1] == 0 && result.bytes[2] == 0
+    ensures result.bytes[3] == 0 && result.bytes[4] == 0 && result.bytes[5] == 0
+    ensures result.bytes[6] == 0 && result.bytes[7] == 0 && result.bytes[8] == 0
+    ensures result.bytes[9] == (((count >> 16) & 255) as u8)
+    ensures result.bytes[10] == (((count >> 8) & 255) as u8)
+    ensures result.bytes[11] == ((count & 255) as u8)
+    reaches none
+{
+    |gcm|::Nonce {
+        bytes: [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            ((count >> 16) & 255) as u8,
+            ((count >> 8) & 255) as u8,
+            (count & 255) as u8
+        ]
+    }
+}

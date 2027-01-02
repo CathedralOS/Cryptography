@@ -7,7 +7,7 @@
 //      branches/calls (`call`/`jmp` r/m, `br`/`blr`) across the entire emitted `.text`
 //      of all 18 native crypto binaries.
 //   3. Enforces per-symbol conditional-branch and register-indexed memory
-//      budgets across all 205 secret-touching and core routines on x86-64 and ARM64.
+//      budgets across all 259 secret-touching and core routines on x86-64 and ARM64.
 
 use arm64.omg;
 use elf64.omg;
@@ -783,10 +783,14 @@ machine audit_native_aead(
     let s21: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::clmul64", 0u64, 0u64, true, s20b);
     let s21b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::absorb_padded", 2u64, 2u64, false, s21);
     let s21c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::absorb_partial", 1u64, 2u64, false, s21b);
-    let s22: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::compute_tag", 0u64, 0u64, false, s21c);
+    let s22: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::ghash_aead", 0u64, 0u64, false, s21c);
     let s23: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm_session.omg::erase_key", 1u64, 2u64, false, s22);
     let s24: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::clear_array", 1u64, 2u64, false, s23);
-    let s25: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::write_cell", 0u64, 0u64, true, s24);
+    let s24a: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::expand_key128", 1u64, 2u64, false, s24);
+    let s24b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::encrypt_block128", 0u64, 0u64, true, s24a);
+    let s24c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes128_gcm_session.omg::erase_key", 1u64, 2u64, false, s24b);
+    let s24d: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes128_gcm.omg::clear_array", 1u64, 2u64, false, s24c);
+    let s25: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::write_cell", 0u64, 0u64, true, s24d);
     check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::wipe", 1u64, 1u64, true, s25)
 }
 
@@ -883,11 +887,16 @@ machine audit_native_hashes(
     let s3: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "cryptography/blake3_portable.omg::compress_round", 0u64, 0u64, false, s2);
     let s4: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "cryptography/blake3_portable.omg::compress_block_in_place", 0u64, 0u64, false, s3);
     let s5: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "cryptography/sha3.omg::loop_rounds", 1u64, 1u64, false, s4);
-    let s6: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "mac/hmac_sha256.omg::verify", 0u64, 0u64, false, s5);
-    let s7: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "mac/hmac_sha512.omg::verify", 0u64, 0u64, false, s6);
+    let s6: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "mac/hmac_sha256.omg::parts", 9u64, 9u64, false, s5);
+    let s6a: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "mac/hmac_sha384.omg::verify", 0u64, 0u64, false, s6);
+    let s7: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "mac/hmac_sha512.omg::verify", 0u64, 0u64, false, s6a);
     let s8: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "mac/kmac256.omg::authenticate", 10u64, 8u64, false, s7);
     let s9: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/hkdf_sha256.omg::emit", 1u64, 2u64, false, s8);
-    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/hkdf_sha256.omg::derive", 6u64, 6u64, false, s9)
+    let s10: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/hkdf_sha256.omg::derive", 6u64, 6u64, false, s9);
+    let s11: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/hkdf_sha384.omg::emit", 1u64, 2u64, false, s10);
+    let s12: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/hkdf_sha512.omg::emit", 1u64, 2u64, false, s11);
+    let s13: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/pbkdf2_hmac_sha256.omg::derive_blocks", 7u64, 7u64, false, s12);
+    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "hash/blake3_modes.omg::compress_words", 0u64, 0u64, true, s13)
 }
 
 machine audit_hpke(
@@ -1085,7 +1094,17 @@ machine audit_secret(
     let s71: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::encrypt_secret_blocks", 3u64, 3u64, true, s70);
     let s72: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256_gcm.omg::xor_secret_chunk", 1u64, 1u64, false, s71);
     let s73: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::sender_seal_secret_step", 13u64, 13u64, false, s72);
-    check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::recipient_open_secret_step", 7u64, 7u64, false, s73)
+    let s74: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "hpke/hpke.omg::recipient_open_secret_step", 7u64, 7u64, false, s73);
+    let s75: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::encrypt_block128_secret", 0u64, 0u64, true, s74);
+    let s76: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes128_gcm.omg::seal_secret_valid", 6u64, 1u64, false, s75);
+    let s77: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes128_gcm.omg::encrypt_secret_blocks", 3u64, 3u64, true, s76);
+    let s78: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes128_gcm.omg::xor_secret_chunk", 1u64, 1u64, false, s77);
+    let s79: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes128_gcm.omg::xor_select_secret_chunk", 1u64, 1u64, false, s78);
+    let s80: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes128_gcm.omg::decrypt_secret_blocks", 4u64, 4u64, true, s79);
+    let s81: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/hkdf_sha384.omg::emit_secret", 1u64, 1u64, false, s80);
+    let s82: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/hkdf_sha512.omg::emit_secret", 1u64, 1u64, false, s81);
+    let s83: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/pbkdf2_hmac_sha256.omg::emit_secret", 1u64, 1u64, false, s82);
+    check_policy_entry(x_tsv, x_text, a_tsv, a_text, "kdf/pbkdf2_hmac_sha256.omg::derive_blocks_secret", 7u64, 7u64, false, s83)
 }
 
 machine audit_p256(
@@ -1165,7 +1184,7 @@ machine report_passed(
 {
     |console|::Console::write("constant-time disassembly gate passed: ");
     write_u64(total);
-    |console|::Console::write_line(" secret & core routines (x86-64 + ARM64, 0 div/idiv/udiv/sdiv, 0 indirect br/call/jmp, 0 msr DIT #0, 90 AArch64 DIT+SB frames verified across all 18 binaries)");
+    |console|::Console::write_line(" secret & core routines (x86-64 + ARM64, 0 div/idiv/udiv/sdiv, 0 indirect br/call/jmp, 0 msr DIT #0, 98 AArch64 DIT+SB frames verified across all 18 binaries)");
 }
 
 public machine main()
@@ -1297,7 +1316,7 @@ machine run_all_suites()
             c0.checked_symbols + c1.checked_symbols + c2.checked_symbols + c3.checked_symbols + c4.checked_symbols + c5.checked_symbols + c6.checked_symbols + c7.checked_symbols + c8.checked_symbols,
         false -> 0u64
     };
-    transition all_ok && total == 240u64 {
+    transition all_ok && total == 259u64 {
         false -> fail_with("CONSTANT-TIME GATE FAILED"),
         true -> report_passed(total)
     }

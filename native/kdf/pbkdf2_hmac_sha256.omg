@@ -1,0 +1,332 @@
+// RFC 8018 §5.2 (PKCS #5 v2.1) PBKDF2-HMAC-SHA256 (`reaches none`).
+// Allocation-free, fixed stack storage, proved output bounds and zeroized
+// intermediate U_i / T_i buffers, plus opt-in `derive_secret` into
+// `@mutable [Secret<u8>]`.
+use hash/sha256.omg;
+use mac/hmac_sha256.omg as hmac;
+use wipe.omg;
+use {omega}/language/core/secret.omg;
+
+// 255 blocks * 32 bytes covers every practical derived key length while keeping
+// block counter arithmetic trivially bounded in u32/u64.
+public const MAX_OUTPUT: u64 = 255 * 32;
+public const MAX_SALT: u64 = |hmac|::MAX_MESSAGE - 4;
+public const MAX_ITERATIONS: u64 = 0xffffffffu64;
+
+public domain u64::SaltLength requires self <= MAX_SALT;
+public domain u64::OutputLength requires self > 0 && self <= MAX_OUTPUT;
+public domain u64::IterationCount requires self >= 1 && self <= MAX_ITERATIONS;
+
+domain u64::BlockIndex requires self < 255;
+
+machine encode_be32(
+    value: u64
+) -> [u8; 4]
+    requires value <= 0xffffffffu64
+    reaches none
+{
+    [
+        ((value >> 24u64) & 0xffu64) as u8,
+        ((value >> 16u64) & 0xffu64) as u8,
+        ((value >> 8u64) & 0xffu64) as u8,
+        (value & 0xffu64) as u8
+    ]
+}
+
+machine xor_block32(
+    acc: @mutable [u8; 32],
+    src: @[u8; 32],
+    idx: u64
+)
+    requires idx <= 32
+    terminates by 32 - idx
+    reaches none
+{
+    transition idx < 32 {
+        true -> step(acc, src, idx),
+        false -> {}
+    }
+
+    machine step(
+        acc: @mutable [u8; 32],
+        src: @[u8; 32],
+        idx: u64
+    )
+        requires idx < 32
+        terminates by 32 - idx
+        reaches none
+    {
+        acc[idx] = acc[idx] ^ src[idx];
+        xor_block32(acc, src, idx + 1)
+    }
+}
+
+machine iterate_block(
+    password: @[u8],
+    u_prev: @mutable [u8; 32],
+    acc: @mutable [u8; 32],
+    remaining: u64
+)
+    requires password.length in |sha256|::InputLength
+    terminates by remaining
+    reaches none
+{
+    transition remaining > 0 {
+        true -> step(password, u_prev, acc, remaining),
+        false -> {}
+    }
+
+    machine step(
+        password: @[u8],
+        u_prev: @mutable [u8; 32],
+        acc: @mutable [u8; 32],
+        remaining: u64
+    )
+        requires password.length in |sha256|::InputLength && remaining > 0
+        terminates by remaining
+        reaches none
+    {
+        let next_u: [u8; 32] = |hmac|::authenticate(password, @u_prev[..]);
+        copy32(@next_u, u_prev, 0);
+        xor_block32(acc, u_prev, 0);
+        iterate_block(password, u_prev, acc, remaining - 1)
+    }
+}
+
+machine copy32(
+    src: @[u8; 32],
+    dst: @mutable [u8; 32],
+    idx: u64
+)
+    requires idx <= 32
+    terminates by 32 - idx
+    reaches none
+{
+    transition idx < 32 {
+        true -> step(src, dst, idx),
+        false -> {}
+    }
+
+    machine step(
+        src: @[u8; 32],
+        dst: @mutable [u8; 32],
+        idx: u64
+    )
+        requires idx < 32
+        terminates by 32 - idx
+        reaches none
+    {
+        dst[idx] = src[idx];
+        copy32(src, dst, idx + 1)
+    }
+}
+
+machine compute_block(
+    password: @[u8],
+    salt: @[u8],
+    iterations: u64,
+    block_index: u64,
+    out: @mutable [u8; 32]
+)
+    requires password.length in |sha256|::InputLength && salt.length in SaltLength
+    requires iterations in IterationCount && block_index in BlockIndex
+    reaches none
+{
+    let counter: [u8; 4] = encode_be32(block_index + 1);
+    let empty: [u8; 0] = [];
+    mutable u_cur: [u8; 32] = |hmac|::parts(password, salt, @counter[..], @empty[..]);
+    copy32(@u_cur, out, 0);
+    iterate_block(password, @mutable u_cur, out, iterations - 1);
+    |wipe|::wipe(@mutable u_cur[..]);
+}
+
+machine end_offset(
+    block_index: u64,
+    length: u64
+) -> u64
+    requires length in OutputLength && block_index in BlockIndex && block_index * 32 < length
+    ensures result > block_index * 32 && result <= (block_index + 1) * 32 && result <= length
+    ensures result == length || result == (block_index + 1) * 32
+    reaches none
+{
+    let start: u64 = block_index * 32;
+    transition length - start > 32 {
+        true -> start + 32,
+        false -> length
+    }
+}
+
+machine emit_public(
+    block: @[u8; 32],
+    destination: @mutable [u8],
+    idx: u64
+) -> u64
+    requires destination.length <= 32 && idx <= destination.length
+    ensures result == destination.length
+    terminates by destination.length - idx
+    reaches none
+{
+    transition idx < destination.length {
+        true -> step(block, destination, idx),
+        false -> idx
+    }
+
+    machine step(
+        block: @[u8; 32],
+        destination: @mutable [u8],
+        idx: u64
+    ) -> u64
+        requires destination.length <= 32 && idx < destination.length
+        ensures result == destination.length
+        terminates by destination.length - idx
+        reaches none
+    {
+        destination[idx] = block[idx];
+        emit_public(block, destination, idx + 1)
+    }
+}
+
+machine emit_secret(
+    block: @[u8; 32],
+    destination: @mutable [|secret|::Secret<u8>],
+    idx: u64
+) -> u64
+    requires destination.length <= 32 && idx <= destination.length
+    ensures result == destination.length
+    terminates by destination.length - idx
+    reaches none
+{
+    transition idx < destination.length {
+        true -> step(block, destination, idx),
+        false -> idx
+    }
+
+    machine step(
+        block: @[u8; 32],
+        destination: @mutable [|secret|::Secret<u8>],
+        idx: u64
+    ) -> u64
+        requires destination.length <= 32 && idx < destination.length
+        ensures result == destination.length
+        terminates by destination.length - idx
+        reaches none
+    {
+        destination[idx] = block[idx] as |secret|::Secret<u8>;
+        emit_secret(block, destination, idx + 1)
+    }
+}
+
+machine derive_blocks(
+    password: @[u8],
+    salt: @[u8],
+    iterations: u64,
+    output: @mutable [u8],
+    block_index: u64
+) -> u64
+    requires password.length in |sha256|::InputLength && salt.length in SaltLength
+    requires iterations in IterationCount && output.length in OutputLength
+    requires block_index in BlockIndex && block_index * 32 < output.length
+    ensures result == output.length
+    terminates by 255 - block_index
+    reaches none
+{
+    let offset: u64 = block_index * 32;
+    let block_end: u64 = end_offset(block_index, output.length);
+    mutable block: [u8; 32];
+    compute_block(password, salt, iterations, block_index, @mutable block);
+    let written: u64 = emit_public(@block, @mutable output[offset..block_end], 0);
+    |wipe|::wipe(@mutable block[..]);
+    transition block_index < 254 && (block_index + 1) * 32 < output.length {
+        true -> derive_blocks(password, salt, iterations, output, block_index + 1),
+        false -> offset + written
+    }
+}
+
+machine derive_blocks_secret(
+    password: @[u8],
+    salt: @[u8],
+    iterations: u64,
+    output: @mutable [|secret|::Secret<u8>],
+    block_index: u64
+) -> u64
+    requires password.length in |sha256|::InputLength && salt.length in SaltLength
+    requires iterations in IterationCount && output.length in OutputLength
+    requires block_index in BlockIndex && block_index * 32 < output.length
+    ensures result == output.length
+    terminates by 255 - block_index
+    reaches none
+{
+    let offset: u64 = block_index * 32;
+    let block_end: u64 = end_offset(block_index, output.length);
+    mutable block: [u8; 32];
+    compute_block(password, salt, iterations, block_index, @mutable block);
+    let written: u64 = emit_secret(@block, @mutable output[offset..block_end], 0);
+    |wipe|::wipe(@mutable block[..]);
+    transition block_index < 254 && (block_index + 1) * 32 < output.length {
+        true -> derive_blocks_secret(password, salt, iterations, output, block_index + 1),
+        false -> offset + written
+    }
+}
+
+public machine derive(
+    password: @[u8],
+    salt: @[u8],
+    iterations: u64,
+    output: @mutable [u8]
+) -> bool8
+    requires password.length in |sha256|::InputLength && salt.length in SaltLength
+    ensures result == (iterations in IterationCount && output.length in OutputLength)
+    reaches none
+{
+    transition iterations in IterationCount && output.length in OutputLength {
+        true -> derive_valid(password, salt, iterations, output),
+        false -> false
+    }
+
+    machine derive_valid(
+        password: @[u8],
+        salt: @[u8],
+        iterations: u64,
+        output: @mutable [u8]
+    ) -> bool8
+        requires password.length in |sha256|::InputLength && salt.length in SaltLength
+        requires iterations in IterationCount && output.length in OutputLength
+        ensures result == true
+        reaches none
+    {
+        let written: u64 = derive_blocks(password, salt, iterations, output, 0);
+        written == output.length
+    }
+}
+
+// Opt-in secret-typed PBKDF2-HMAC-SHA256 derivation (`reaches none`).
+public machine derive_secret(
+    password: @[u8],
+    salt: @[u8],
+    iterations: u64,
+    output: @mutable [|secret|::Secret<u8>]
+) -> bool8
+    requires password.length in |sha256|::InputLength && salt.length in SaltLength
+    ensures result == (iterations in IterationCount && output.length in OutputLength)
+    reaches none
+{
+    transition iterations in IterationCount && output.length in OutputLength {
+        true -> derive_secret_valid(password, salt, iterations, output),
+        false -> false
+    }
+
+    machine derive_secret_valid(
+        password: @[u8],
+        salt: @[u8],
+        iterations: u64,
+        output: @mutable [|secret|::Secret<u8>]
+    ) -> bool8
+        requires password.length in |sha256|::InputLength && salt.length in SaltLength
+        requires iterations in IterationCount && output.length in OutputLength
+        ensures result == true
+        reaches none
+    {
+        let written: u64 = derive_blocks_secret(password, salt, iterations, output, 0);
+        written == output.length
+    }
+}
