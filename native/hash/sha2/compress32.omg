@@ -1,6 +1,8 @@
 // FIPS 180-4 sections 4.1.2, 4.2.2 and 6.2.2. Only the word
 // operations wrap. All addressing and round counts use checked arithmetic.
+use hash/sha2/compress32_hw.omg as hw;
 use hash/sha2/constants32.omg as fips;
+use {omega}/language/core/hardware/x86_64.omg as x86;
 use {omega}/language/core/proof/foundation.omg as proof;
 
 domain u64::InitialIndex requires self < 16;
@@ -24,7 +26,11 @@ machine compress(
     requires block.length == 64
     reaches none
 {
-    compress_witnessed(state, block, 0, 16, 14, 9, 1, 0);
+    let has_shani: bool8 = |x86|::cpu_supports(|x86|::Feature::ShaNi);
+    transition has_shani {
+        true -> |hw|::compress_x86_hw(state, block),
+        false -> compress_witnessed(state, block, 0, 16, 14, 9, 1, 0)
+    }
 }
 
 machine compress_witnessed(

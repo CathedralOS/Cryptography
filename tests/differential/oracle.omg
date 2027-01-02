@@ -292,6 +292,81 @@ boundary trait OpenSSL {
     ) -> u64
         requires bio != 0 && out == 0
         reaches |trust|::ForeignCodeExecution;
+
+    machine pbkdf2_hmac(
+        pass: @[u8; 256],
+        passlen: i32,
+        salt: @[u8; 256],
+        saltlen: i32,
+        iter: i32,
+        md: u64,
+        keylen: i32,
+        out: @mutable [u8; 128]
+    ) -> i32
+        requires passlen >= 0 && passlen <= 256 && saltlen >= 0 && saltlen <= 256 && iter >= 1 && md != 0 && keylen > 0 && keylen <= 128
+        reaches |trust|::ForeignCodeExecution;
+
+    machine cipher_ctx_new(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine cipher_ctx_free(
+        ctx: u64
+    )
+        requires ctx != 0
+        reaches |trust|::ForeignCodeExecution;
+
+    machine aes_128_gcm(
+    ) -> u64
+        reaches |trust|::ForeignCodeExecution;
+
+    machine cipher_init16(
+        ctx: u64,
+        cipher: u64,
+        engine: u64,
+        key: @[u8; 16],
+        nonce: @[u8; 12],
+        encrypt: i32
+    ) -> i32
+        requires ctx != 0 && cipher != 0 && engine == 0 && (encrypt == 0 || encrypt == 1)
+        reaches |trust|::ForeignCodeExecution;
+
+    machine cipher_aad(
+        ctx: u64,
+        null_out: u64,
+        written: @mutable i32,
+        input: @[u8; 4096],
+        length: i32
+    ) -> i32
+        requires ctx != 0 && null_out == 0 && length >= 0 && length <= 4096
+        reaches |trust|::ForeignCodeExecution;
+
+    machine cipher_update(
+        ctx: u64,
+        output: @mutable [u8; 4096],
+        written: @mutable i32,
+        input: @[u8; 4096],
+        length: i32
+    ) -> i32
+        requires ctx != 0 && length >= 0 && length <= 4096
+        reaches |trust|::ForeignCodeExecution;
+
+    machine cipher_tag(
+        ctx: u64,
+        command: i32,
+        size: i32,
+        bytes: @mutable [u8; 16]
+    ) -> i32
+        requires ctx != 0 && (command == 0x10 || command == 0x11) && size == 16
+        reaches |trust|::ForeignCodeExecution;
+
+    machine cipher_final(
+        ctx: u64,
+        scratch: @mutable [u8; 16],
+        written: @mutable i32
+    ) -> i32
+        requires ctx != 0
+        reaches |trust|::ForeignCodeExecution;
 }
 
 machine check_kmac(
@@ -386,6 +461,19 @@ machine mac(
     tag
 }
 
+machine mac384(
+    key: @[u8],
+    message: @[u8]
+) -> [u8; 48]
+    requires key.length <= 256 && message.length <= 320
+    crashes? Trap
+{
+    mutable tag: [u8; 48];
+    let output: [u8; 64] = full_mac(key, message, OpenSSL::sha384(), 48);
+    check(|slice|::copy_bytes_range(@output[..], @mutable tag[..], 0, 0, 48));
+    tag
+}
+
 machine wide_mac(
     key: @[u8],
     message: @[u8]
@@ -404,7 +492,7 @@ machine full_mac(
     md: u64,
     width: u32
 ) -> [u8; 64]
-    requires key.length <= 256 && message.length <= 320 && (width == 32 || width == 64)
+    requires key.length <= 256 && message.length <= 320 && (width == 32 || width == 48 || width == 64)
     crashes? Trap
 {
     mutable padded: [u8; 256];
@@ -803,4 +891,169 @@ machine check_p384_ecdsa(
     check(verify_ok && sign_ok);
     check(ossl_len >= 8 && ossl_len <= 104);
     P384OpenSslSig { length: ossl_len, bytes: ossl_sig }
+}
+
+machine check_expand384(
+    prk: @[u8; 48],
+    info: @[u8],
+    actual: @[u8]
+)
+    requires info.length <= 256 && actual.length > 0 && actual.length <= 96
+    crashes? Trap
+{
+    mutable data: [u8; 320];
+    check(|slice|::copy_bytes_range(info, @mutable data[..], 0, 0, info.length));
+    data[info.length] = 1;
+    let first: [u8; 48] = mac384(@prk[..], @data[..info.length + 1]);
+    let byte_count: u64 = match actual.length < 48 {
+        true -> actual.length,
+        false -> 48
+    };
+    check(|slice|::bytes_equal(@first[..byte_count], @actual[..byte_count]));
+    check(|slice|::copy_bytes_range(@first[..], @mutable data[..], 0, 0, 48));
+    check(|slice|::copy_bytes_range(info, @mutable data[..], 0, 48, info.length));
+    data[48 + info.length] = 2;
+    let second: [u8; 48] = mac384(@prk[..], @data[..49 + info.length]);
+    match actual.length > 48 {
+        true -> check(|slice|::bytes_equal(@second[..actual.length - 48], @actual[48..])),
+        false -> {}
+    };
+}
+
+machine check_expand512(
+    prk: @[u8; 64],
+    info: @[u8],
+    actual: @[u8]
+)
+    requires info.length <= 255 && actual.length > 0 && actual.length <= 128
+    crashes? Trap
+{
+    mutable data: [u8; 320];
+    check(|slice|::copy_bytes_range(info, @mutable data[..], 0, 0, info.length));
+    data[info.length] = 1;
+    let first: [u8; 64] = wide_mac(@prk[..], @data[..info.length + 1]);
+    let byte_count: u64 = match actual.length < 64 {
+        true -> actual.length,
+        false -> 64
+    };
+    check(|slice|::bytes_equal(@first[..byte_count], @actual[..byte_count]));
+    check(|slice|::copy_bytes_range(@first[..], @mutable data[..], 0, 0, 64));
+    check(|slice|::copy_bytes_range(info, @mutable data[..], 0, 64, info.length));
+    data[64 + info.length] = 2;
+    let second: [u8; 64] = wide_mac(@prk[..], @data[..65 + info.length]);
+    match actual.length > 64 {
+        true -> check(|slice|::bytes_equal(@second[..actual.length - 64], @actual[64..])),
+        false -> {}
+    };
+}
+
+machine check_pbkdf2_sha256(
+    password: @[u8],
+    salt: @[u8],
+    iterations: u64,
+    actual: @[u8]
+)
+    requires password.length <= 256 && salt.length <= 256 && iterations >= 1 && iterations <= 100000 && actual.length > 0 && actual.length <= 128
+    crashes? Trap
+{
+    mutable pass_buf: [u8; 256];
+    mutable salt_buf: [u8; 256];
+    mutable expected: [u8; 128];
+    check(|slice|::copy_bytes_range(password, @mutable pass_buf[..], 0, 0, password.length));
+    check(|slice|::copy_bytes_range(salt, @mutable salt_buf[..], 0, 0, salt.length));
+    let md: u64 = OpenSSL::sha256();
+    check(md != 0 && OpenSSL::pbkdf2_hmac(
+        @pass_buf,
+        password.length as i32,
+        @salt_buf,
+        salt.length as i32,
+        iterations as i32,
+        md,
+        actual.length as i32,
+        @mutable expected
+    ) == 1);
+    check(|slice|::bytes_equal(@expected[..actual.length], actual));
+}
+
+// Bidirectional OpenSSL 3 AES-128-GCM seal + open cross-check.
+machine check_aes128_gcm(
+    key: @[u8; 16],
+    nonce: @[u8; 12],
+    aad: @[u8],
+    pt: @[u8],
+    native_ct: @[u8],
+    native_tag: @[u8; 16]
+)
+    requires aad.length <= 4096 && pt.length <= 4096 && native_ct.length == pt.length
+    crashes? Trap
+{
+    mutable aad_buf: [u8; 4096];
+    mutable pt_buf: [u8; 4096];
+    mutable ct_buf: [u8; 4096];
+    mutable out_buf: [u8; 4096];
+    mutable scratch: [u8; 16];
+    mutable ossl_tag: [u8; 16];
+    mutable written: i32 = 0;
+    mutable fin_written: i32 = 0;
+    check(|slice|::copy_bytes_range(aad, @mutable aad_buf[..], 0, 0, aad.length));
+    check(|slice|::copy_bytes_range(pt, @mutable pt_buf[..], 0, 0, pt.length));
+    check(|slice|::copy_bytes_range(native_ct, @mutable ct_buf[..], 0, 0, pt.length));
+
+    let cipher: u64 = OpenSSL::aes_128_gcm();
+    let ectx: u64 = OpenSSL::cipher_ctx_new();
+    let enc_ok: bool8 = ectx != 0 && cipher != 0 && OpenSSL::cipher_init16(ectx, cipher, 0, key, nonce, 1) == 1 && (aad.length == 0 || OpenSSL::cipher_aad(
+        ectx,
+        0,
+        @mutable written,
+        @aad_buf,
+        aad.length as i32
+    ) == 1) && (pt.length == 0 || OpenSSL::cipher_update(ectx, @mutable out_buf, @mutable written, @pt_buf, pt.length as i32) == 1) && OpenSSL::cipher_final(
+        ectx,
+        @mutable scratch,
+        @mutable fin_written
+    ) == 1 && OpenSSL::cipher_tag(ectx, 0x10, 16, @mutable ossl_tag) == 1;
+    match ectx != 0 {
+        true -> OpenSSL::cipher_ctx_free(ectx),
+        false -> {}
+    };
+    check(enc_ok && |slice|::bytes_equal(@out_buf[..pt.length], native_ct) && |slice|::bytes_equal(@ossl_tag[..], @native_tag[..]));
+
+    // Cross-decrypt native ciphertext+tag with OpenSSL 3 AES-128-GCM.
+    mutable dec_buf: [u8; 4096];
+    mutable dec_tag: [u8; 16] = [
+        native_tag[0],
+        native_tag[1],
+        native_tag[2],
+        native_tag[3],
+        native_tag[4],
+        native_tag[5],
+        native_tag[6],
+        native_tag[7],
+        native_tag[8],
+        native_tag[9],
+        native_tag[10],
+        native_tag[11],
+        native_tag[12],
+        native_tag[13],
+        native_tag[14],
+        native_tag[15]
+    ];
+    let dctx: u64 = OpenSSL::cipher_ctx_new();
+    let dec_ok: bool8 = dctx != 0 && cipher != 0 && OpenSSL::cipher_init16(dctx, cipher, 0, key, nonce, 0) == 1 && (aad.length == 0 || OpenSSL::cipher_aad(
+        dctx,
+        0,
+        @mutable written,
+        @aad_buf,
+        aad.length as i32
+    ) == 1) && (pt.length == 0 || OpenSSL::cipher_update(dctx, @mutable dec_buf, @mutable written, @ct_buf, pt.length as i32) == 1) && OpenSSL::cipher_tag(
+        dctx,
+        0x11,
+        16,
+        @mutable dec_tag
+    ) == 1 && OpenSSL::cipher_final(dctx, @mutable scratch, @mutable fin_written) == 1;
+    match dctx != 0 {
+        true -> OpenSSL::cipher_ctx_free(dctx),
+        false -> {}
+    };
+    check(dec_ok && |slice|::bytes_equal(@dec_buf[..pt.length], pt));
 }

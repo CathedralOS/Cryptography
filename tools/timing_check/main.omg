@@ -16,6 +16,7 @@ use {crypto_native}/aead/poly1305.omg;
 use {crypto_native}/curve25519/ed25519.omg;
 use {crypto_native}/curve25519/x25519.omg;
 use {crypto_native}/hash/keccak_secret.omg as keccak_sec;
+use {crypto_native}/kdf/argon2id.omg;
 use {crypto_native}/p256/ecdsa.omg as p256_ecdsa;
 use {crypto_native}/p256/point.omg as p256_point;
 use {crypto_native}/p384/point.omg as p384_point;
@@ -42,6 +43,7 @@ data TargetOp [copy] {
     case ChaCha20SimdBlockSecret;
     case Aes256Block;
     case Aes256BlockSecret;
+    case Aes128BlockSecret;
     case GhashMul;
     case GhashMulSecret;
     case Poly1305Tag;
@@ -54,6 +56,7 @@ data TargetOp [copy] {
     case KeccakF1600Secret;
     case MlKem768DecryptSecret;
     case P384ScalarMulSecret;
+    case Argon2idDerive;
 }
 
 data TStat [copy] {
@@ -273,6 +276,7 @@ machine batch_count(
         TargetOp::ChaCha20SimdBlockSecret -> 128u64,
         TargetOp::Aes256Block -> 64u64,
         TargetOp::Aes256BlockSecret -> 64u64,
+        TargetOp::Aes128BlockSecret -> 64u64,
         TargetOp::GhashMul -> 256u64,
         TargetOp::GhashMulSecret -> 256u64,
         TargetOp::Poly1305Tag -> 128u64,
@@ -284,7 +288,8 @@ machine batch_count(
         TargetOp::P256EcdsaSignKSecret -> 1u64,
         TargetOp::KeccakF1600Secret -> 64u64,
         TargetOp::MlKem768DecryptSecret -> 1u64,
-        TargetOp::P384ScalarMulSecret -> 1u64
+        TargetOp::P384ScalarMulSecret -> 1u64,
+        TargetOp::Argon2idDerive -> 1u64
     }
 }
 
@@ -329,6 +334,16 @@ machine run_once(
         },
         TargetOp::Aes256BlockSecret -> {
             mutable out: [|secret|::Secret<u8>; 16] = |aes256|::encrypt_block_secret(rk, blk16);
+            |wipe|::wipe_secret(@mutable out[..]);
+            acc +% 1u64
+        },
+        TargetOp::Aes128BlockSecret -> {
+            mutable k16: [u8; 16];
+            copy16_from32(secret_bytes, @mutable k16, 0u64);
+            mutable rk128: [u8; 176];
+            |aes256|::expand_key128(@k16, @mutable rk128);
+            mutable out: [|secret|::Secret<u8>; 16] = |aes256|::encrypt_block128_secret(@rk128, blk16);
+            |aes256|::clear_round_keys128(@mutable rk128, 0u64);
             |wipe|::wipe_secret(@mutable out[..]);
             acc +% 1u64
         },
@@ -423,6 +438,13 @@ machine run_once(
             let _pt: |p384_point|::SecretProjectivePoint = |p384_point|::scalar_mul_secret(@ks48, |p384_point|::generator());
             |wipe|::wipe_secret(@mutable ks48[..]);
             acc +% 1u64
+        },
+        TargetOp::Argon2idDerive -> {
+            mutable ws: [u64; 1024];
+            mutable tag: [u8; 32];
+            let empty: [u8; 0] = [];
+            let _ok: bool8 = |argon2id|::derive(@secret_bytes[..], @blk16[..], @empty[..], @empty[..], 1u64, 8u64, 1u64, @mutable ws[..], @mutable tag[..]);
+            acc ^ (tag[0] as u64)
         }
     };
     res
@@ -875,6 +897,7 @@ public machine main()
     let r3b: bool8 = run_check("chacha20_simd::block_simd_secret", TargetOp::ChaCha20SimdBlockSecret, false, @mutable rng, @mutable sink);
     let r4: bool8 = run_check("aes256::encrypt_block", TargetOp::Aes256Block, false, @mutable rng, @mutable sink);
     let r5: bool8 = run_check("aes256::encrypt_block_secret", TargetOp::Aes256BlockSecret, false, @mutable rng, @mutable sink);
+    let r5b: bool8 = run_check("aes256::encrypt_block128_secret", TargetOp::Aes128BlockSecret, false, @mutable rng, @mutable sink);
     let r6: bool8 = run_check("ghash::gf128_mul", TargetOp::GhashMul, false, @mutable rng, @mutable sink);
     let r7: bool8 = run_check("ghash::gf128_mul_secret", TargetOp::GhashMulSecret, false, @mutable rng, @mutable sink);
     let r8: bool8 = run_check("poly1305::aead_tag", TargetOp::Poly1305Tag, false, @mutable rng, @mutable sink);
@@ -887,8 +910,10 @@ public machine main()
     let r15: bool8 = run_check("keccak::keccak_f1600_secret", TargetOp::KeccakF1600Secret, false, @mutable rng, @mutable sink);
     let r16: bool8 = run_check("ml_kem768::k_pke_decrypt_secret", TargetOp::MlKem768DecryptSecret, false, @mutable rng, @mutable sink);
     let r17: bool8 = run_check("p384::scalar_mul_secret", TargetOp::P384ScalarMulSecret, false, @mutable rng, @mutable sink);
+    let r18: bool8 = run_check("argon2id::derive", TargetOp::Argon2idDerive, false, @mutable rng, @mutable sink);
 
-    let all_ok: bool8 = neg_ok && r1 && r2 && r3 && r3b && r4 && r5 && r6 && r7 && r8 && r9 && r10 && r11 && r12 && r13 && r14 && r15 && r16 && r17;
+    let all_ok: bool8 = neg_ok && r1 && r2 && r3 && r3b && r4 && r5 && r5b && r6 && r7 && r8 && r9 && r10 && r11 && r12 && r13 && r14 && r15 && r16
+        && r17 && r18;
     transition all_ok {
         true -> pass_audit(),
         false -> fail_audit()
@@ -897,7 +922,7 @@ public machine main()
     machine pass_audit()
         reaches |process|::StandardOutput
     {
-        |console|::Console::write_line("timing audit passed: negative control caught leak and all 18 primitives satisfied |t| < 4.50");
+        |console|::Console::write_line("timing audit passed: negative control caught leak and all 20 primitives satisfied |t| < 4.50");
     }
 
     machine fail_audit()

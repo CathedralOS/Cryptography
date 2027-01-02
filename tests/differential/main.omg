@@ -2,9 +2,14 @@ use {crypto_openssl}/digest.omg;
 use {crypto_openssl}/aead.omg as openssl_aead;
 use {crypto_native}/hash/sha256.omg;
 use {crypto_native}/mac/hmac_sha256.omg as hmac;
+use {crypto_native}/mac/hmac_sha384.omg as hmac384;
 use {crypto_native}/mac/hmac_sha512.omg as wide_mac;
 use {crypto_native}/kdf/hkdf_sha256.omg as hkdf;
+use {crypto_native}/kdf/hkdf_sha384.omg as hkdf384;
+use {crypto_native}/kdf/hkdf_sha512.omg as hkdf512;
+use {crypto_native}/kdf/pbkdf2_hmac_sha256.omg as pbkdf2;
 use {crypto_native}/aead/chacha20_poly1305.omg as native_aead;
+use {crypto_native}/aead/aes128_gcm.omg as native_gcm128;
 use {crypto_native}/aead/aes256_gcm.omg as native_gcm;
 use {crypto_native}/curve25519/x25519.omg;
 use {crypto_native}/curve25519/ed25519.omg;
@@ -31,6 +36,7 @@ machine main()
     sweep_curve25519(@data, 0);
     sweep_p256(@data, 0);
     sweep_p384(@data, 0);
+    sweep_pbkdf2(@data, 0);
     // Offset the start as well as crossing the EVP staging boundary.
     hash(@data[1..4096]);
     hash(@data[1..4097]);
@@ -289,6 +295,28 @@ machine check_aead_case(
     );
     |oracle|::check(og_open in |openssl_aead|::Status::Success);
     |oracle|::check(|slice|::bytes_equal(@og_plain[..pt_len], pt));
+
+    // Bidirectional AES-128-GCM differential check against OpenSSL 3.
+    mutable key16: [u8; 16];
+    copy_bytes(@key_bytes[0..16], @mutable key16[..], 0);
+    let ng128_key: |native_gcm128|::Key<'_> = |native_gcm128|::Key { bytes: @key16 };
+    let ng128_nonce: |native_gcm128|::Nonce = |native_gcm128|::Nonce { bytes: nonce_bytes };
+    mutable ng128_ct: [u8; 4096];
+    mutable ng128_tag: |native_gcm128|::Tag;
+    let ng128_status: |native_gcm128|::Status = |native_gcm128|::seal(@ng128_key, @ng128_nonce, aad, pt, @mutable ng128_ct[..pt_len], @mutable ng128_tag);
+    |oracle|::check(ng128_status in |native_gcm128|::Status::Success);
+    |oracle|::check_aes128_gcm(@key16, @nonce_bytes, aad, pt, @ng128_ct[..pt_len], @ng128_tag.bytes);
+    mutable ng128_plain: [u8; 4096];
+    let ng128_open: |native_gcm128|::Status = |native_gcm128|::open(
+        @ng128_key,
+        @ng128_nonce,
+        aad,
+        @ng128_ct[..pt_len],
+        @ng128_tag,
+        @mutable ng128_plain[..pt_len]
+    );
+    |oracle|::check(ng128_open in |native_gcm128|::Status::Success);
+    |oracle|::check(|slice|::bytes_equal(@ng128_plain[..pt_len], pt));
 }
 
 machine copy_bytes(
@@ -342,13 +370,48 @@ machine sweep(
     let info: @[u8] = @data[701..701 + message_bytes];
     let tag: [u8; 32] = |oracle|::mac(key, message);
     |oracle|::check(|hmac|::verify(key, message, @tag));
+    let tag384: [u8; 48] = |oracle|::mac384(key, message);
+    |oracle|::check(|hmac384|::verify(key, message, @tag384));
     let wide_tag: [u8; 64] = |oracle|::wide_mac(key, message);
     |oracle|::check(|wide_mac|::verify(key, message, @wide_tag));
     mutable derived: [u8; 64];
     |oracle|::check(|hkdf|::derive(key, message, info, @mutable derived[..]));
     |oracle|::check_expand(@tag, info, @derived[..]);
+    mutable derived384: [u8; 96];
+    |oracle|::check(|hkdf384|::derive(key, message, info, @mutable derived384[..]));
+    |oracle|::check_expand384(@tag384, info, @derived384[..]);
+    let info512: @[u8] = match info.length <= 255 {
+        true -> info,
+        false -> @info[..255]
+    };
+    mutable derived512: [u8; 128];
+    |oracle|::check(|hkdf512|::derive(key, message, info512, @mutable derived512[..]));
+    |oracle|::check_expand512(@wide_tag, info512, @derived512[..]);
     transition {
         message_bytes < 256 -> sweep(data, message_bytes + 1),
+        _ -> {}
+    }
+}
+
+machine sweep_pbkdf2(
+    data: @[u8; 16386],
+    case_index: u64
+)
+    requires case_index <= 11
+    crashes? Trap
+    terminates by 11 - case_index
+{
+    let pass_len: u64 = case_index * 19;
+    let salt_len: u64 = (case_index * 13) % 80;
+    let iters: u64 = 1 + case_index * case_index;
+    let out_len: u64 = 16 + (case_index % 5) * 16;
+    let password: @[u8] = @data[100..100 + pass_len];
+    let salt: @[u8] = @data[400..400 + salt_len];
+    mutable derived: [u8; 80];
+    |oracle|::check(|pbkdf2|::derive(password, salt, iters, @mutable derived[..out_len]));
+    |oracle|::check_pbkdf2_sha256(password, salt, iters, @derived[..out_len]);
+    transition {
+        case_index < 11 -> sweep_pbkdf2(data, case_index + 1),
         _ -> {}
     }
 }

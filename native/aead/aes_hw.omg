@@ -1,0 +1,670 @@
+// FIPS 197 hardware-accelerated AES-128 and AES-256 block routines using
+// Omega checked assembly (`aesenc`/`aesenclast` under x86-64 `Feature::AesNi`,
+// `aese`/`aesmc` under AArch64 `Feature::Aes`) on both public `[u8; 16]` and
+// `Secret<u8>` `[Secret<u8>; 16]` lanes. Pure (`reaches none`), zero FFI,
+// zero lookup tables, zero dynamic linkage.
+
+use {omega}/language/core/hardware/aarch64.omg as arm;
+use {omega}/language/core/hardware/x86_64.omg as x86;
+use {omega}/language/core/secret.omg;
+
+// ---------------------------------------------------------------------------
+// Checked hardware AES round instructions
+// ---------------------------------------------------------------------------
+
+asm machine aesenc_pub(
+    state: @mutable [u8; 16],
+    key: @[u8; 16]
+)
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    reaches none
+{
+    aesenc $state, key;
+    ret;
+}
+
+asm machine aesenclast_pub(
+    state: @mutable [u8; 16],
+    key: @[u8; 16]
+)
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    reaches none
+{
+    aesenclast $state, key;
+    ret;
+}
+
+asm machine aesenc_sec(
+    state: @mutable [|secret|::Secret<u8>; 16],
+    key: @[|secret|::Secret<u8>; 16]
+)
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    reaches none
+{
+    aesenc $state, key;
+    ret;
+}
+
+asm machine aesenclast_sec(
+    state: @mutable [|secret|::Secret<u8>; 16],
+    key: @[|secret|::Secret<u8>; 16]
+)
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    reaches none
+{
+    aesenclast $state, key;
+    ret;
+}
+
+asm machine aese_pub(
+    state: @mutable [u8; 16],
+    key: @[u8; 16]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Aes)
+    reaches none
+{
+    aese $state, key;
+    ret;
+}
+
+asm machine aesmc_pub(
+    destination: @write [u8; 16],
+    state: @[u8; 16]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Aes)
+    reaches none
+{
+    aesmc $destination, state;
+    ret;
+}
+
+asm machine aese_sec(
+    state: @mutable [|secret|::Secret<u8>; 16],
+    key: @[|secret|::Secret<u8>; 16]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Aes)
+    reaches none
+{
+    aese $state, key;
+    ret;
+}
+
+asm machine aesmc_sec(
+    destination: @write [|secret|::Secret<u8>; 16],
+    state: @[|secret|::Secret<u8>; 16]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Aes)
+    reaches none
+{
+    aesmc $destination, state;
+    ret;
+}
+
+// ---------------------------------------------------------------------------
+// Round-key extraction and XOR helpers (polymorphic in Secrecy)
+// ---------------------------------------------------------------------------
+
+machine rk_block<const S: |secret|::Secrecy>(
+    rk: @[u8],
+    offset: u64
+) -> [|secret|::Classified<u8, S>; 16]
+    requires offset <= rk.length && rk.length - offset >= 16u64
+    reaches none
+{
+    [
+        rk[offset] as |secret|::Classified<u8, S>,
+        rk[offset + 1u64] as |secret|::Classified<u8, S>,
+        rk[offset + 2u64] as |secret|::Classified<u8, S>,
+        rk[offset + 3u64] as |secret|::Classified<u8, S>,
+        rk[offset + 4u64] as |secret|::Classified<u8, S>,
+        rk[offset + 5u64] as |secret|::Classified<u8, S>,
+        rk[offset + 6u64] as |secret|::Classified<u8, S>,
+        rk[offset + 7u64] as |secret|::Classified<u8, S>,
+        rk[offset + 8u64] as |secret|::Classified<u8, S>,
+        rk[offset + 9u64] as |secret|::Classified<u8, S>,
+        rk[offset + 10u64] as |secret|::Classified<u8, S>,
+        rk[offset + 11u64] as |secret|::Classified<u8, S>,
+        rk[offset + 12u64] as |secret|::Classified<u8, S>,
+        rk[offset + 13u64] as |secret|::Classified<u8, S>,
+        rk[offset + 14u64] as |secret|::Classified<u8, S>,
+        rk[offset + 15u64] as |secret|::Classified<u8, S>
+    ]
+}
+
+machine xor_block_rk<const S: |secret|::Secrecy>(
+    block: @[u8; 16],
+    rk: @[u8],
+    offset: u64
+) -> [|secret|::Classified<u8, S>; 16]
+    requires offset <= rk.length && rk.length - offset >= 16u64
+    reaches none
+{
+    [
+        (block[0] as |secret|::Classified<u8, S>) ^ (rk[offset] as |secret|::Classified<u8, S>),
+        (block[1] as |secret|::Classified<u8, S>) ^ (rk[offset + 1u64] as |secret|::Classified<u8, S>),
+        (block[2] as |secret|::Classified<u8, S>) ^ (rk[offset + 2u64] as |secret|::Classified<u8, S>),
+        (block[3] as |secret|::Classified<u8, S>) ^ (rk[offset + 3u64] as |secret|::Classified<u8, S>),
+        (block[4] as |secret|::Classified<u8, S>) ^ (rk[offset + 4u64] as |secret|::Classified<u8, S>),
+        (block[5] as |secret|::Classified<u8, S>) ^ (rk[offset + 5u64] as |secret|::Classified<u8, S>),
+        (block[6] as |secret|::Classified<u8, S>) ^ (rk[offset + 6u64] as |secret|::Classified<u8, S>),
+        (block[7] as |secret|::Classified<u8, S>) ^ (rk[offset + 7u64] as |secret|::Classified<u8, S>),
+        (block[8] as |secret|::Classified<u8, S>) ^ (rk[offset + 8u64] as |secret|::Classified<u8, S>),
+        (block[9] as |secret|::Classified<u8, S>) ^ (rk[offset + 9u64] as |secret|::Classified<u8, S>),
+        (block[10] as |secret|::Classified<u8, S>) ^ (rk[offset + 10u64] as |secret|::Classified<u8, S>),
+        (block[11] as |secret|::Classified<u8, S>) ^ (rk[offset + 11u64] as |secret|::Classified<u8, S>),
+        (block[12] as |secret|::Classified<u8, S>) ^ (rk[offset + 12u64] as |secret|::Classified<u8, S>),
+        (block[13] as |secret|::Classified<u8, S>) ^ (rk[offset + 13u64] as |secret|::Classified<u8, S>),
+        (block[14] as |secret|::Classified<u8, S>) ^ (rk[offset + 14u64] as |secret|::Classified<u8, S>),
+        (block[15] as |secret|::Classified<u8, S>) ^ (rk[offset + 15u64] as |secret|::Classified<u8, S>)
+    ]
+}
+
+machine xor_classified_rk<const S: |secret|::Secrecy>(
+    state: @[|secret|::Classified<u8, S>; 16],
+    rk: @[u8],
+    offset: u64
+) -> [|secret|::Classified<u8, S>; 16]
+    requires offset <= rk.length && rk.length - offset >= 16u64
+    reaches none
+{
+    [
+        state[0] ^ (rk[offset] as |secret|::Classified<u8, S>),
+        state[1] ^ (rk[offset + 1u64] as |secret|::Classified<u8, S>),
+        state[2] ^ (rk[offset + 2u64] as |secret|::Classified<u8, S>),
+        state[3] ^ (rk[offset + 3u64] as |secret|::Classified<u8, S>),
+        state[4] ^ (rk[offset + 4u64] as |secret|::Classified<u8, S>),
+        state[5] ^ (rk[offset + 5u64] as |secret|::Classified<u8, S>),
+        state[6] ^ (rk[offset + 6u64] as |secret|::Classified<u8, S>),
+        state[7] ^ (rk[offset + 7u64] as |secret|::Classified<u8, S>),
+        state[8] ^ (rk[offset + 8u64] as |secret|::Classified<u8, S>),
+        state[9] ^ (rk[offset + 9u64] as |secret|::Classified<u8, S>),
+        state[10] ^ (rk[offset + 10u64] as |secret|::Classified<u8, S>),
+        state[11] ^ (rk[offset + 11u64] as |secret|::Classified<u8, S>),
+        state[12] ^ (rk[offset + 12u64] as |secret|::Classified<u8, S>),
+        state[13] ^ (rk[offset + 13u64] as |secret|::Classified<u8, S>),
+        state[14] ^ (rk[offset + 14u64] as |secret|::Classified<u8, S>),
+        state[15] ^ (rk[offset + 15u64] as |secret|::Classified<u8, S>)
+    ]
+}
+
+machine classify_block16<const S: |secret|::Secrecy>(
+    block: @[u8; 16]
+) -> [|secret|::Classified<u8, S>; 16]
+    reaches none
+{
+    [
+        block[0] as |secret|::Classified<u8, S>,
+        block[1] as |secret|::Classified<u8, S>,
+        block[2] as |secret|::Classified<u8, S>,
+        block[3] as |secret|::Classified<u8, S>,
+        block[4] as |secret|::Classified<u8, S>,
+        block[5] as |secret|::Classified<u8, S>,
+        block[6] as |secret|::Classified<u8, S>,
+        block[7] as |secret|::Classified<u8, S>,
+        block[8] as |secret|::Classified<u8, S>,
+        block[9] as |secret|::Classified<u8, S>,
+        block[10] as |secret|::Classified<u8, S>,
+        block[11] as |secret|::Classified<u8, S>,
+        block[12] as |secret|::Classified<u8, S>,
+        block[13] as |secret|::Classified<u8, S>,
+        block[14] as |secret|::Classified<u8, S>,
+        block[15] as |secret|::Classified<u8, S>
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// x86-64 AES-NI: single-block and 4-block pipelined AES-256 / AES-128
+// ---------------------------------------------------------------------------
+
+machine x86_round_pub(
+    state: @mutable [u8; 16],
+    rk: @[u8],
+    offset: u64
+)
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    requires offset <= rk.length && rk.length - offset >= 16u64
+    reaches none
+{
+    let k: [u8; 16] = rk_block::<|secret|::Secrecy::Public>(rk, offset);
+    aesenc_pub(state, @k);
+}
+
+machine x86_last_pub(
+    state: @mutable [u8; 16],
+    rk: @[u8],
+    offset: u64
+)
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    requires offset <= rk.length && rk.length - offset >= 16u64
+    reaches none
+{
+    let k: [u8; 16] = rk_block::<|secret|::Secrecy::Public>(rk, offset);
+    aesenclast_pub(state, @k);
+}
+
+machine x86_round_sec(
+    state: @mutable [|secret|::Secret<u8>; 16],
+    rk: @[u8],
+    offset: u64
+)
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    requires offset <= rk.length && rk.length - offset >= 16u64
+    reaches none
+{
+    let k: [|secret|::Secret<u8>; 16] = rk_block::<|secret|::Secrecy::Secret>(rk, offset);
+    aesenc_sec(state, @k);
+}
+
+machine x86_last_sec(
+    state: @mutable [|secret|::Secret<u8>; 16],
+    rk: @[u8],
+    offset: u64
+)
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    requires offset <= rk.length && rk.length - offset >= 16u64
+    reaches none
+{
+    let k: [|secret|::Secret<u8>; 16] = rk_block::<|secret|::Secrecy::Secret>(rk, offset);
+    aesenclast_sec(state, @k);
+}
+
+public machine aes256_encrypt_block_x86_hw(
+    rk: @[u8; 240],
+    input: @[u8; 16]
+) -> [u8; 16]
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    reaches none
+{
+    mutable s: [u8; 16] = xor_block_rk::<|secret|::Secrecy::Public>(input, @rk[..], 0u64);
+    x86_round_pub(@mutable s, @rk[..], 16u64);
+    x86_round_pub(@mutable s, @rk[..], 32u64);
+    x86_round_pub(@mutable s, @rk[..], 48u64);
+    x86_round_pub(@mutable s, @rk[..], 64u64);
+    x86_round_pub(@mutable s, @rk[..], 80u64);
+    x86_round_pub(@mutable s, @rk[..], 96u64);
+    x86_round_pub(@mutable s, @rk[..], 112u64);
+    x86_round_pub(@mutable s, @rk[..], 128u64);
+    x86_round_pub(@mutable s, @rk[..], 144u64);
+    x86_round_pub(@mutable s, @rk[..], 160u64);
+    x86_round_pub(@mutable s, @rk[..], 176u64);
+    x86_round_pub(@mutable s, @rk[..], 192u64);
+    x86_round_pub(@mutable s, @rk[..], 208u64);
+    x86_last_pub(@mutable s, @rk[..], 224u64);
+    s
+}
+
+public machine aes256_encrypt_block_secret_x86_hw(
+    rk: @[u8; 240],
+    input: @[u8; 16]
+) -> [|secret|::Secret<u8>; 16]
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    reaches none
+{
+    mutable s: [|secret|::Secret<u8>; 16] = xor_block_rk::<|secret|::Secrecy::Secret>(input, @rk[..], 0u64);
+    x86_round_sec(@mutable s, @rk[..], 16u64);
+    x86_round_sec(@mutable s, @rk[..], 32u64);
+    x86_round_sec(@mutable s, @rk[..], 48u64);
+    x86_round_sec(@mutable s, @rk[..], 64u64);
+    x86_round_sec(@mutable s, @rk[..], 80u64);
+    x86_round_sec(@mutable s, @rk[..], 96u64);
+    x86_round_sec(@mutable s, @rk[..], 112u64);
+    x86_round_sec(@mutable s, @rk[..], 128u64);
+    x86_round_sec(@mutable s, @rk[..], 144u64);
+    x86_round_sec(@mutable s, @rk[..], 160u64);
+    x86_round_sec(@mutable s, @rk[..], 176u64);
+    x86_round_sec(@mutable s, @rk[..], 192u64);
+    x86_round_sec(@mutable s, @rk[..], 208u64);
+    x86_last_sec(@mutable s, @rk[..], 224u64);
+    s
+}
+
+public machine aes128_encrypt_block_x86_hw(
+    rk: @[u8; 176],
+    input: @[u8; 16]
+) -> [u8; 16]
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    reaches none
+{
+    mutable s: [u8; 16] = xor_block_rk::<|secret|::Secrecy::Public>(input, @rk[..], 0u64);
+    x86_round_pub(@mutable s, @rk[..], 16u64);
+    x86_round_pub(@mutable s, @rk[..], 32u64);
+    x86_round_pub(@mutable s, @rk[..], 48u64);
+    x86_round_pub(@mutable s, @rk[..], 64u64);
+    x86_round_pub(@mutable s, @rk[..], 80u64);
+    x86_round_pub(@mutable s, @rk[..], 96u64);
+    x86_round_pub(@mutable s, @rk[..], 112u64);
+    x86_round_pub(@mutable s, @rk[..], 128u64);
+    x86_round_pub(@mutable s, @rk[..], 144u64);
+    x86_last_pub(@mutable s, @rk[..], 160u64);
+    s
+}
+
+public machine aes128_encrypt_block_secret_x86_hw(
+    rk: @[u8; 176],
+    input: @[u8; 16]
+) -> [|secret|::Secret<u8>; 16]
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    reaches none
+{
+    mutable s: [|secret|::Secret<u8>; 16] = xor_block_rk::<|secret|::Secrecy::Secret>(input, @rk[..], 0u64);
+    x86_round_sec(@mutable s, @rk[..], 16u64);
+    x86_round_sec(@mutable s, @rk[..], 32u64);
+    x86_round_sec(@mutable s, @rk[..], 48u64);
+    x86_round_sec(@mutable s, @rk[..], 64u64);
+    x86_round_sec(@mutable s, @rk[..], 80u64);
+    x86_round_sec(@mutable s, @rk[..], 96u64);
+    x86_round_sec(@mutable s, @rk[..], 112u64);
+    x86_round_sec(@mutable s, @rk[..], 128u64);
+    x86_round_sec(@mutable s, @rk[..], 144u64);
+    x86_last_sec(@mutable s, @rk[..], 160u64);
+    s
+}
+
+machine x86_round4_pub(
+    s0: @mutable [u8; 16],
+    s1: @mutable [u8; 16],
+    s2: @mutable [u8; 16],
+    s3: @mutable [u8; 16],
+    rk: @[u8],
+    offset: u64
+)
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    requires offset <= rk.length && rk.length - offset >= 16u64
+    reaches none
+{
+    let k: [u8; 16] = rk_block::<|secret|::Secrecy::Public>(rk, offset);
+    aesenc_pub(s0, @k);
+    aesenc_pub(s1, @k);
+    aesenc_pub(s2, @k);
+    aesenc_pub(s3, @k);
+}
+
+machine x86_last4_pub(
+    s0: @mutable [u8; 16],
+    s1: @mutable [u8; 16],
+    s2: @mutable [u8; 16],
+    s3: @mutable [u8; 16],
+    rk: @[u8],
+    offset: u64
+)
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    requires offset <= rk.length && rk.length - offset >= 16u64
+    reaches none
+{
+    let k: [u8; 16] = rk_block::<|secret|::Secrecy::Public>(rk, offset);
+    aesenclast_pub(s0, @k);
+    aesenclast_pub(s1, @k);
+    aesenclast_pub(s2, @k);
+    aesenclast_pub(s3, @k);
+}
+
+machine pack_4x16(
+    s0: @[u8; 16],
+    s1: @[u8; 16],
+    s2: @[u8; 16],
+    s3: @[u8; 16]
+) -> [u8; 64]
+    reaches none
+{
+    [
+        s0[0],
+        s0[1],
+        s0[2],
+        s0[3],
+        s0[4],
+        s0[5],
+        s0[6],
+        s0[7],
+        s0[8],
+        s0[9],
+        s0[10],
+        s0[11],
+        s0[12],
+        s0[13],
+        s0[14],
+        s0[15],
+        s1[0],
+        s1[1],
+        s1[2],
+        s1[3],
+        s1[4],
+        s1[5],
+        s1[6],
+        s1[7],
+        s1[8],
+        s1[9],
+        s1[10],
+        s1[11],
+        s1[12],
+        s1[13],
+        s1[14],
+        s1[15],
+        s2[0],
+        s2[1],
+        s2[2],
+        s2[3],
+        s2[4],
+        s2[5],
+        s2[6],
+        s2[7],
+        s2[8],
+        s2[9],
+        s2[10],
+        s2[11],
+        s2[12],
+        s2[13],
+        s2[14],
+        s2[15],
+        s3[0],
+        s3[1],
+        s3[2],
+        s3[3],
+        s3[4],
+        s3[5],
+        s3[6],
+        s3[7],
+        s3[8],
+        s3[9],
+        s3[10],
+        s3[11],
+        s3[12],
+        s3[13],
+        s3[14],
+        s3[15]
+    ]
+}
+
+// 4-block pipelined AES-256 encryption saturating the AES-NI pipeline.
+public machine aes256_encrypt_4blocks_x86_hw(
+    rk: @[u8; 240],
+    b0: @[u8; 16],
+    b1: @[u8; 16],
+    b2: @[u8; 16],
+    b3: @[u8; 16]
+) -> [u8; 64]
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    reaches none
+{
+    mutable s0: [u8; 16] = xor_block_rk::<|secret|::Secrecy::Public>(b0, @rk[..], 0u64);
+    mutable s1: [u8; 16] = xor_block_rk::<|secret|::Secrecy::Public>(b1, @rk[..], 0u64);
+    mutable s2: [u8; 16] = xor_block_rk::<|secret|::Secrecy::Public>(b2, @rk[..], 0u64);
+    mutable s3: [u8; 16] = xor_block_rk::<|secret|::Secrecy::Public>(b3, @rk[..], 0u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 16u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 32u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 48u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 64u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 80u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 96u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 112u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 128u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 144u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 160u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 176u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 192u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 208u64);
+    x86_last4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 224u64);
+    pack_4x16(@s0, @s1, @s2, @s3)
+}
+
+// 4-block pipelined AES-128 encryption saturating the AES-NI pipeline.
+public machine aes128_encrypt_4blocks_x86_hw(
+    rk: @[u8; 176],
+    b0: @[u8; 16],
+    b1: @[u8; 16],
+    b2: @[u8; 16],
+    b3: @[u8; 16]
+) -> [u8; 64]
+    requires |x86|::cpu_supports(|x86|::Feature::AesNi)
+    reaches none
+{
+    mutable s0: [u8; 16] = xor_block_rk::<|secret|::Secrecy::Public>(b0, @rk[..], 0u64);
+    mutable s1: [u8; 16] = xor_block_rk::<|secret|::Secrecy::Public>(b1, @rk[..], 0u64);
+    mutable s2: [u8; 16] = xor_block_rk::<|secret|::Secrecy::Public>(b2, @rk[..], 0u64);
+    mutable s3: [u8; 16] = xor_block_rk::<|secret|::Secrecy::Public>(b3, @rk[..], 0u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 16u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 32u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 48u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 64u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 80u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 96u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 112u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 128u64);
+    x86_round4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 144u64);
+    x86_last4_pub(@mutable s0, @mutable s1, @mutable s2, @mutable s3, @rk[..], 160u64);
+    pack_4x16(@s0, @s1, @s2, @s3)
+}
+
+// ---------------------------------------------------------------------------
+// AArch64 ARMv8 AES (`aese` + `aesmc`): direct hardware entry points for
+// targets guaranteeing `Feature::Aes` (zero dynamic linkage).
+// ---------------------------------------------------------------------------
+
+machine arm_round_pub(
+    state: [u8; 16],
+    rk: @[u8],
+    offset: u64
+) -> [u8; 16]
+    requires |arm|::cpu_supports(|arm|::Feature::Aes)
+    requires offset <= rk.length && rk.length - offset >= 16u64
+    reaches none
+{
+    mutable s: [u8; 16] = state;
+    let k: [u8; 16] = rk_block::<|secret|::Secrecy::Public>(rk, offset);
+    aese_pub(@mutable s, @k);
+    let out: [u8; 16];
+    aesmc_pub(@write out, @s);
+    out
+}
+
+machine arm_round_sec(
+    state: [|secret|::Secret<u8>; 16],
+    rk: @[u8],
+    offset: u64
+) -> [|secret|::Secret<u8>; 16]
+    requires |arm|::cpu_supports(|arm|::Feature::Aes)
+    requires offset <= rk.length && rk.length - offset >= 16u64
+    reaches none
+{
+    mutable s: [|secret|::Secret<u8>; 16] = state;
+    let k: [|secret|::Secret<u8>; 16] = rk_block::<|secret|::Secrecy::Secret>(rk, offset);
+    aese_sec(@mutable s, @k);
+    let out: [|secret|::Secret<u8>; 16];
+    aesmc_sec(@write out, @s);
+    out
+}
+
+public machine aes256_encrypt_block_arm64_hw(
+    rk: @[u8; 240],
+    input: @[u8; 16]
+) -> [u8; 16]
+    requires |arm|::cpu_supports(|arm|::Feature::Aes)
+    reaches none
+{
+    let s0: [u8; 16] = classify_block16::<|secret|::Secrecy::Public>(input);
+    let s1: [u8; 16] = arm_round_pub(s0, @rk[..], 0u64);
+    let s2: [u8; 16] = arm_round_pub(s1, @rk[..], 16u64);
+    let s3: [u8; 16] = arm_round_pub(s2, @rk[..], 32u64);
+    let s4: [u8; 16] = arm_round_pub(s3, @rk[..], 48u64);
+    let s5: [u8; 16] = arm_round_pub(s4, @rk[..], 64u64);
+    let s6: [u8; 16] = arm_round_pub(s5, @rk[..], 80u64);
+    let s7: [u8; 16] = arm_round_pub(s6, @rk[..], 96u64);
+    let s8: [u8; 16] = arm_round_pub(s7, @rk[..], 112u64);
+    let s9: [u8; 16] = arm_round_pub(s8, @rk[..], 128u64);
+    let s10: [u8; 16] = arm_round_pub(s9, @rk[..], 144u64);
+    let s11: [u8; 16] = arm_round_pub(s10, @rk[..], 160u64);
+    let s12: [u8; 16] = arm_round_pub(s11, @rk[..], 176u64);
+    mutable s13: [u8; 16] = arm_round_pub(s12, @rk[..], 192u64);
+    let k13: [u8; 16] = rk_block::<|secret|::Secrecy::Public>(@rk[..], 208u64);
+    aese_pub(@mutable s13, @k13);
+    xor_classified_rk::<|secret|::Secrecy::Public>(@s13, @rk[..], 224u64)
+}
+
+public machine aes256_encrypt_block_secret_arm64_hw(
+    rk: @[u8; 240],
+    input: @[u8; 16]
+) -> [|secret|::Secret<u8>; 16]
+    requires |arm|::cpu_supports(|arm|::Feature::Aes)
+    reaches none
+{
+    let s0: [|secret|::Secret<u8>; 16] = classify_block16::<|secret|::Secrecy::Secret>(input);
+    let s1: [|secret|::Secret<u8>; 16] = arm_round_sec(s0, @rk[..], 0u64);
+    let s2: [|secret|::Secret<u8>; 16] = arm_round_sec(s1, @rk[..], 16u64);
+    let s3: [|secret|::Secret<u8>; 16] = arm_round_sec(s2, @rk[..], 32u64);
+    let s4: [|secret|::Secret<u8>; 16] = arm_round_sec(s3, @rk[..], 48u64);
+    let s5: [|secret|::Secret<u8>; 16] = arm_round_sec(s4, @rk[..], 64u64);
+    let s6: [|secret|::Secret<u8>; 16] = arm_round_sec(s5, @rk[..], 80u64);
+    let s7: [|secret|::Secret<u8>; 16] = arm_round_sec(s6, @rk[..], 96u64);
+    let s8: [|secret|::Secret<u8>; 16] = arm_round_sec(s7, @rk[..], 112u64);
+    let s9: [|secret|::Secret<u8>; 16] = arm_round_sec(s8, @rk[..], 128u64);
+    let s10: [|secret|::Secret<u8>; 16] = arm_round_sec(s9, @rk[..], 144u64);
+    let s11: [|secret|::Secret<u8>; 16] = arm_round_sec(s10, @rk[..], 160u64);
+    let s12: [|secret|::Secret<u8>; 16] = arm_round_sec(s11, @rk[..], 176u64);
+    mutable s13: [|secret|::Secret<u8>; 16] = arm_round_sec(s12, @rk[..], 192u64);
+    let k13: [|secret|::Secret<u8>; 16] = rk_block::<|secret|::Secrecy::Secret>(@rk[..], 208u64);
+    aese_sec(@mutable s13, @k13);
+    xor_classified_rk::<|secret|::Secrecy::Secret>(@s13, @rk[..], 224u64)
+}
+
+public machine aes128_encrypt_block_arm64_hw(
+    rk: @[u8; 176],
+    input: @[u8; 16]
+) -> [u8; 16]
+    requires |arm|::cpu_supports(|arm|::Feature::Aes)
+    reaches none
+{
+    let s0: [u8; 16] = classify_block16::<|secret|::Secrecy::Public>(input);
+    let s1: [u8; 16] = arm_round_pub(s0, @rk[..], 0u64);
+    let s2: [u8; 16] = arm_round_pub(s1, @rk[..], 16u64);
+    let s3: [u8; 16] = arm_round_pub(s2, @rk[..], 32u64);
+    let s4: [u8; 16] = arm_round_pub(s3, @rk[..], 48u64);
+    let s5: [u8; 16] = arm_round_pub(s4, @rk[..], 64u64);
+    let s6: [u8; 16] = arm_round_pub(s5, @rk[..], 80u64);
+    let s7: [u8; 16] = arm_round_pub(s6, @rk[..], 96u64);
+    let s8: [u8; 16] = arm_round_pub(s7, @rk[..], 112u64);
+    mutable s9: [u8; 16] = arm_round_pub(s8, @rk[..], 128u64);
+    let k9: [u8; 16] = rk_block::<|secret|::Secrecy::Public>(@rk[..], 144u64);
+    aese_pub(@mutable s9, @k9);
+    xor_classified_rk::<|secret|::Secrecy::Public>(@s9, @rk[..], 160u64)
+}
+
+public machine aes128_encrypt_block_secret_arm64_hw(
+    rk: @[u8; 176],
+    input: @[u8; 16]
+) -> [|secret|::Secret<u8>; 16]
+    requires |arm|::cpu_supports(|arm|::Feature::Aes)
+    reaches none
+{
+    let s0: [|secret|::Secret<u8>; 16] = classify_block16::<|secret|::Secrecy::Secret>(input);
+    let s1: [|secret|::Secret<u8>; 16] = arm_round_sec(s0, @rk[..], 0u64);
+    let s2: [|secret|::Secret<u8>; 16] = arm_round_sec(s1, @rk[..], 16u64);
+    let s3: [|secret|::Secret<u8>; 16] = arm_round_sec(s2, @rk[..], 32u64);
+    let s4: [|secret|::Secret<u8>; 16] = arm_round_sec(s3, @rk[..], 48u64);
+    let s5: [|secret|::Secret<u8>; 16] = arm_round_sec(s4, @rk[..], 64u64);
+    let s6: [|secret|::Secret<u8>; 16] = arm_round_sec(s5, @rk[..], 80u64);
+    let s7: [|secret|::Secret<u8>; 16] = arm_round_sec(s6, @rk[..], 96u64);
+    let s8: [|secret|::Secret<u8>; 16] = arm_round_sec(s7, @rk[..], 112u64);
+    mutable s9: [|secret|::Secret<u8>; 16] = arm_round_sec(s8, @rk[..], 128u64);
+    let k9: [|secret|::Secret<u8>; 16] = rk_block::<|secret|::Secrecy::Secret>(@rk[..], 144u64);
+    aese_sec(@mutable s9, @k9);
+    xor_classified_rk::<|secret|::Secrecy::Secret>(@s9, @rk[..], 160u64)
+}

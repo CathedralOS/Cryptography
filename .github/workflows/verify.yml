@@ -28,7 +28,7 @@ jobs:
         id: omega
         with:
           repository: CathedralOS/Omega
-          ref: e27755308cb99b1da78aa4fbe29319b255f07215
+          ref: 53a2b4283ca0aee5878193851de1dba04c87dee0
           path: Omega
           persist-credentials: false
       - name: Restore the compiler built on main
@@ -122,7 +122,7 @@ jobs:
         id: omega
         with:
           repository: CathedralOS/Omega
-          ref: e27755308cb99b1da78aa4fbe29319b255f07215
+          ref: 53a2b4283ca0aee5878193851de1dba04c87dee0
           path: Omega
           persist-credentials: false
       - name: Restore the compiler built on main
