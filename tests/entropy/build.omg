@@ -1,4 +1,5 @@
 use {omega}/build/dependency.omg;
+use {omega}/language/core/hardware/aarch64.omg as arm;
 use {system}/random/random.omg;
 use main.omg as app;
 
@@ -14,6 +15,22 @@ machine build(
     _ = |dependency|::add(plan, native_pkg, @none_services[..]);
     let entropy_pkg: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../entropy" });
     _ = |dependency|::add(plan, entropy_pkg, @random_services[..]);
+    plan.cpu_features.linux_arm64[0] = CpuFeatureSetting::<|arm|::Feature>::Set {
+        feature: |arm|::Feature::Dit,
+        policy: CpuFeaturePolicy::Guaranteed
+    };
+    plan.cpu_features.linux_arm64[1] = CpuFeatureSetting::<|arm|::Feature>::Set {
+        feature: |arm|::Feature::Sb,
+        policy: CpuFeaturePolicy::Guaranteed
+    };
+    plan.cpu_features.macos_arm64[0] = CpuFeatureSetting::<|arm|::Feature>::Set {
+        feature: |arm|::Feature::Dit,
+        policy: CpuFeaturePolicy::Guaranteed
+    };
+    plan.cpu_features.macos_arm64[1] = CpuFeatureSetting::<|arm|::Feature>::Set {
+        feature: |arm|::Feature::Sb,
+        policy: CpuFeaturePolicy::Guaranteed
+    };
     Build::bind(plan, linux_x86_64::ProgramEntry, |app|::main);
     Build::bind(plan, linux_arm64::ProgramEntry, |app|::main);
     Build::bind(plan, macos_arm64::ProgramEntry, |app|::main);
