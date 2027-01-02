@@ -1,0 +1,563 @@
+// FIPS 202 hardware-accelerated Keccak-f[1600] using Omega checked ARMv8.2
+// SHA-3 instructions (`eor3`, `rax1`, `bcax` under `Feature::Sha3`) on both
+// public `[u64; 25]` and `Secret<u64>` `[Secret<u64>; 25]` lanes.
+// Pure (`reaches none`), zero `Unsafe`, zero FFI, zero dynamic linkage.
+
+use {omega}/language/core/hardware/aarch64.omg as arm;
+use {omega}/language/core/secret.omg;
+
+const KECCAK_RC: [u64; 24] = [
+    0x0000000000000001u64, 0x0000000000008082u64, 0x800000000000808au64, 0x8000000080008000u64, 0x000000000000808bu64, 0x0000000080000001u64,
+    0x8000000080008081u64, 0x8000000000008009u64, 0x000000000000008au64, 0x0000000000000088u64, 0x0000000080008009u64, 0x000000008000000au64,
+    0x000000008000808bu64, 0x800000000000008bu64, 0x8000000000008089u64, 0x8000000000008003u64, 0x8000000000008002u64, 0x8000000000000080u64,
+    0x000000000000800au64, 0x800000008000000au64, 0x8000000080008081u64, 0x8000000000008080u64, 0x0000000080000001u64, 0x8000000080008008u64
+];
+
+// ---------------------------------------------------------------------------
+// Checked ARMv8.2 SHA-3 instructions (`eor3`, `bcax`, `rax1`)
+// ---------------------------------------------------------------------------
+
+asm machine arm_eor3_pub(
+    dst: @write [u8; 16],
+    first: @[u8; 16],
+    mid: @[u8; 16],
+    tail: @[u8; 16]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    eor3 $dst, first, mid, tail;
+    ret;
+}
+
+asm machine arm_bcax_pub(
+    dst: @write [u8; 16],
+    first: @[u8; 16],
+    mid: @[u8; 16],
+    tail: @[u8; 16]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    bcax $dst, first, mid, tail;
+    ret;
+}
+
+asm machine arm_rax1_pub(
+    dst: @write [u64; 2],
+    left: @[u64; 2],
+    right: @[u64; 2]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    rax1 $dst, left, right;
+    ret;
+}
+
+asm machine arm_eor3_sec(
+    dst: @write [|secret|::Secret<u8>; 16],
+    first: @[|secret|::Secret<u8>; 16],
+    mid: @[|secret|::Secret<u8>; 16],
+    tail: @[|secret|::Secret<u8>; 16]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    eor3 $dst, first, mid, tail;
+    ret;
+}
+
+asm machine arm_bcax_sec(
+    dst: @write [|secret|::Secret<u8>; 16],
+    first: @[|secret|::Secret<u8>; 16],
+    mid: @[|secret|::Secret<u8>; 16],
+    tail: @[|secret|::Secret<u8>; 16]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    bcax $dst, first, mid, tail;
+    ret;
+}
+
+asm machine arm_rax1_sec(
+    dst: @write [|secret|::Secret<u64>; 2],
+    left: @[|secret|::Secret<u64>; 2],
+    right: @[|secret|::Secret<u64>; 2]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    rax1 $dst, left, right;
+    ret;
+}
+
+// ---------------------------------------------------------------------------
+// 2×64-bit lane byte pack/unpack helpers (secrecy-polymorphic)
+// ---------------------------------------------------------------------------
+
+machine pack_u64x2<const S: |secret|::Secrecy>(
+    lo: |secret|::Classified<u64, S>,
+    hi: |secret|::Classified<u64, S>
+) -> [|secret|::Classified<u8, S>; 16]
+    reaches none
+{
+    let mask: |secret|::Classified<u64, S> = 255u64 as |secret|::Classified<u64, S>;
+    [
+        (lo & mask) as |secret|::Classified<u8, S>,
+        ((lo >> 8u64) & mask) as |secret|::Classified<u8, S>,
+        ((lo >> 16u64) & mask) as |secret|::Classified<u8, S>,
+        ((lo >> 24u64) & mask) as |secret|::Classified<u8, S>,
+        ((lo >> 32u64) & mask) as |secret|::Classified<u8, S>,
+        ((lo >> 40u64) & mask) as |secret|::Classified<u8, S>,
+        ((lo >> 48u64) & mask) as |secret|::Classified<u8, S>,
+        ((lo >> 56u64) & mask) as |secret|::Classified<u8, S>,
+        (hi & mask) as |secret|::Classified<u8, S>,
+        ((hi >> 8u64) & mask) as |secret|::Classified<u8, S>,
+        ((hi >> 16u64) & mask) as |secret|::Classified<u8, S>,
+        ((hi >> 24u64) & mask) as |secret|::Classified<u8, S>,
+        ((hi >> 32u64) & mask) as |secret|::Classified<u8, S>,
+        ((hi >> 40u64) & mask) as |secret|::Classified<u8, S>,
+        ((hi >> 48u64) & mask) as |secret|::Classified<u8, S>,
+        ((hi >> 56u64) & mask) as |secret|::Classified<u8, S>
+    ]
+}
+
+machine unpack_u64_lo<const S: |secret|::Secrecy>(
+    bytes: @[|secret|::Classified<u8, S>; 16]
+) -> |secret|::Classified<u64, S>
+    reaches none
+{
+    (bytes[0] as |secret|::Classified<u64, S>) | ((bytes[1] as |secret|::Classified<u64, S>) <<% 8u64) | ((bytes[2] as |secret|::Classified<u64, S>) <<% 16u64) | ((bytes[3] as |secret|::Classified<u64, S>) <<% 24u64) | ((bytes[4] as |secret|::Classified<u64, S>) <<% 32u64) | ((bytes[5] as |secret|::Classified<u64, S>) <<% 40u64) | ((bytes[6] as |secret|::Classified<u64, S>) <<% 48u64) | ((bytes[7] as |secret|::Classified<u64, S>) <<% 56u64)
+}
+
+machine unpack_u64_hi<const S: |secret|::Secrecy>(
+    bytes: @[|secret|::Classified<u8, S>; 16]
+) -> |secret|::Classified<u64, S>
+    reaches none
+{
+    (bytes[8] as |secret|::Classified<u64, S>) | ((bytes[9] as |secret|::Classified<u64, S>) <<% 8u64) | ((bytes[10] as |secret|::Classified<u64, S>) <<% 16u64) | ((bytes[11] as |secret|::Classified<u64, S>) <<% 24u64) | ((bytes[12] as |secret|::Classified<u64, S>) <<% 32u64) | ((bytes[13] as |secret|::Classified<u64, S>) <<% 40u64) | ((bytes[14] as |secret|::Classified<u64, S>) <<% 48u64) | ((bytes[15] as |secret|::Classified<u64, S>) <<% 56u64)
+}
+
+machine rotl64<const S: |secret|::Secrecy>(
+    x: |secret|::Classified<u64, S>,
+    n: u64
+) -> |secret|::Classified<u64, S>
+    requires n > 0u64 && n < 64u64
+    reaches none
+{
+    (x <<% n) | (x >>(64u64 - n))
+}
+
+// ---------------------------------------------------------------------------
+// Hardware 2-lane primitives (`eor3`, `bcax`, `rax1`) for public & Secret<u64>
+// ---------------------------------------------------------------------------
+
+machine eor3_pair_pub(
+    a0: u64,
+    a1: u64,
+    b0: u64,
+    b1: u64,
+    c0: u64,
+    c1: u64
+) -> [u64; 2]
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    let f: [u8; 16] = pack_u64x2::<|secret|::Secrecy::Public>(a0, a1);
+    let m: [u8; 16] = pack_u64x2::<|secret|::Secrecy::Public>(b0, b1);
+    let t: [u8; 16] = pack_u64x2::<|secret|::Secrecy::Public>(c0, c1);
+    mutable d: [u8; 16];
+    arm_eor3_pub(@write d, @f, @m, @t);
+    [
+        unpack_u64_lo::<|secret|::Secrecy::Public>(@d),
+        unpack_u64_hi::<|secret|::Secrecy::Public>(@d)
+    ]
+}
+
+machine bcax_pair_pub(
+    a0: u64,
+    a1: u64,
+    b0: u64,
+    b1: u64,
+    c0: u64,
+    c1: u64
+) -> [u64; 2]
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    let f: [u8; 16] = pack_u64x2::<|secret|::Secrecy::Public>(a0, a1);
+    let m: [u8; 16] = pack_u64x2::<|secret|::Secrecy::Public>(b0, b1);
+    let t: [u8; 16] = pack_u64x2::<|secret|::Secrecy::Public>(c0, c1);
+    mutable d: [u8; 16];
+    arm_bcax_pub(@write d, @f, @m, @t);
+    [
+        unpack_u64_lo::<|secret|::Secrecy::Public>(@d),
+        unpack_u64_hi::<|secret|::Secrecy::Public>(@d)
+    ]
+}
+
+machine rax1_pair_pub(
+    a0: u64,
+    a1: u64,
+    b0: u64,
+    b1: u64
+) -> [u64; 2]
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    let l: [u64; 2] = [a0, a1];
+    let r: [u64; 2] = [b0, b1];
+    mutable d: [u64; 2];
+    arm_rax1_pub(@write d, @l, @r);
+    d
+}
+
+machine eor3_pair_sec(
+    a0: |secret|::Secret<u64>,
+    a1: |secret|::Secret<u64>,
+    b0: |secret|::Secret<u64>,
+    b1: |secret|::Secret<u64>,
+    c0: |secret|::Secret<u64>,
+    c1: |secret|::Secret<u64>
+) -> [|secret|::Secret<u64>; 2]
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    let f: [|secret|::Secret<u8>; 16] = pack_u64x2::<|secret|::Secrecy::Secret>(a0, a1);
+    let m: [|secret|::Secret<u8>; 16] = pack_u64x2::<|secret|::Secrecy::Secret>(b0, b1);
+    let t: [|secret|::Secret<u8>; 16] = pack_u64x2::<|secret|::Secrecy::Secret>(c0, c1);
+    mutable d: [|secret|::Secret<u8>; 16];
+    arm_eor3_sec(@write d, @f, @m, @t);
+    [
+        unpack_u64_lo::<|secret|::Secrecy::Secret>(@d),
+        unpack_u64_hi::<|secret|::Secrecy::Secret>(@d)
+    ]
+}
+
+machine bcax_pair_sec(
+    a0: |secret|::Secret<u64>,
+    a1: |secret|::Secret<u64>,
+    b0: |secret|::Secret<u64>,
+    b1: |secret|::Secret<u64>,
+    c0: |secret|::Secret<u64>,
+    c1: |secret|::Secret<u64>
+) -> [|secret|::Secret<u64>; 2]
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    let f: [|secret|::Secret<u8>; 16] = pack_u64x2::<|secret|::Secrecy::Secret>(a0, a1);
+    let m: [|secret|::Secret<u8>; 16] = pack_u64x2::<|secret|::Secrecy::Secret>(b0, b1);
+    let t: [|secret|::Secret<u8>; 16] = pack_u64x2::<|secret|::Secrecy::Secret>(c0, c1);
+    mutable d: [|secret|::Secret<u8>; 16];
+    arm_bcax_sec(@write d, @f, @m, @t);
+    [
+        unpack_u64_lo::<|secret|::Secrecy::Secret>(@d),
+        unpack_u64_hi::<|secret|::Secrecy::Secret>(@d)
+    ]
+}
+
+machine rax1_pair_sec(
+    a0: |secret|::Secret<u64>,
+    a1: |secret|::Secret<u64>,
+    b0: |secret|::Secret<u64>,
+    b1: |secret|::Secret<u64>
+) -> [|secret|::Secret<u64>; 2]
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    let l: [|secret|::Secret<u64>; 2] = [a0, a1];
+    let r: [|secret|::Secret<u64>; 2] = [b0, b1];
+    mutable d: [|secret|::Secret<u64>; 2];
+    arm_rax1_sec(@write d, @l, @r);
+    d
+}
+
+// ---------------------------------------------------------------------------
+// Public Keccak-f[1600] using ARMv8.2 `eor3` + `rax1` + `bcax`
+// ---------------------------------------------------------------------------
+
+machine keccak_round_pub_hw(
+    lanes: @mutable [u64; 25],
+    constant: u64
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    // Theta column parities using 3-input `eor3`
+    let c01_a: [u64; 2] = eor3_pair_pub(lanes[0], lanes[1], lanes[5], lanes[6], lanes[10], lanes[11]);
+    let c01: [u64; 2] = eor3_pair_pub(c01_a[0], c01_a[1], lanes[15], lanes[16], lanes[20], lanes[21]);
+    let c23_a: [u64; 2] = eor3_pair_pub(lanes[2], lanes[3], lanes[7], lanes[8], lanes[12], lanes[13]);
+    let c23: [u64; 2] = eor3_pair_pub(c23_a[0], c23_a[1], lanes[17], lanes[18], lanes[22], lanes[23]);
+    let c4_a: [u64; 2] = eor3_pair_pub(lanes[4], 0u64, lanes[9], 0u64, lanes[14], 0u64);
+    let c4_b: [u64; 2] = eor3_pair_pub(c4_a[0], 0u64, lanes[19], 0u64, lanes[24], 0u64);
+
+    let col0: u64 = c01[0];
+    let col1: u64 = c01[1];
+    let col2: u64 = c23[0];
+    let col3: u64 = c23[1];
+    let col4: u64 = c4_b[0];
+
+    // Theta D[x] = col[x-1] ^ rotl64(col[x+1], 1) using `rax1`
+    let d01: [u64; 2] = rax1_pair_pub(col4, col0, col1, col2);
+    let d23: [u64; 2] = rax1_pair_pub(col1, col2, col3, col4);
+    let d4z: [u64; 2] = rax1_pair_pub(col3, 0u64, col0, 0u64);
+
+    let diff0: u64 = d01[0];
+    let diff1: u64 = d01[1];
+    let diff2: u64 = d23[0];
+    let diff3: u64 = d23[1];
+    let diff4: u64 = d4z[0];
+
+    // Rho and Pi combined
+    let b0: u64 = lanes[0] ^ diff0;
+    let b10: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[1] ^ diff1, 1u64);
+    let b20: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[2] ^ diff2, 62u64);
+    let b5: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[3] ^ diff3, 28u64);
+    let b15: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[4] ^ diff4, 27u64);
+
+    let b16: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[5] ^ diff0, 36u64);
+    let b1: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[6] ^ diff1, 44u64);
+    let b11: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[7] ^ diff2, 6u64);
+    let b21: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[8] ^ diff3, 55u64);
+    let b6: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[9] ^ diff4, 20u64);
+
+    let b7: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[10] ^ diff0, 3u64);
+    let b17: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[11] ^ diff1, 10u64);
+    let b2: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[12] ^ diff2, 43u64);
+    let b12: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[13] ^ diff3, 25u64);
+    let b22: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[14] ^ diff4, 39u64);
+
+    let b23: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[15] ^ diff0, 41u64);
+    let b8: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[16] ^ diff1, 45u64);
+    let b18: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[17] ^ diff2, 15u64);
+    let b3: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[18] ^ diff3, 21u64);
+    let b13: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[19] ^ diff4, 8u64);
+
+    let b14: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[20] ^ diff0, 18u64);
+    let b24: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[21] ^ diff1, 2u64);
+    let b9: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[22] ^ diff2, 61u64);
+    let b19: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[23] ^ diff3, 56u64);
+    let b4: u64 = rotl64::<|secret|::Secrecy::Public>(lanes[24] ^ diff4, 14u64);
+
+    // Chi (`b[x] ^ (b[x+2] & !b[x+1])`) via `bcax` and Iota
+    let r01: [u64; 2] = bcax_pair_pub(b0, b1, b2, b3, b1, b2);
+    let r23: [u64; 2] = bcax_pair_pub(b2, b3, b4, b0, b3, b4);
+    let r45: [u64; 2] = bcax_pair_pub(b4, b5, b1, b7, b0, b6);
+    let r67: [u64; 2] = bcax_pair_pub(b6, b7, b8, b9, b7, b8);
+    let r89: [u64; 2] = bcax_pair_pub(b8, b9, b5, b6, b9, b5);
+    let r1011: [u64; 2] = bcax_pair_pub(b10, b11, b12, b13, b11, b12);
+    let r1213: [u64; 2] = bcax_pair_pub(b12, b13, b14, b10, b13, b14);
+    let r1415: [u64; 2] = bcax_pair_pub(b14, b15, b11, b17, b10, b16);
+    let r1617: [u64; 2] = bcax_pair_pub(b16, b17, b18, b19, b17, b18);
+    let r1819: [u64; 2] = bcax_pair_pub(b18, b19, b15, b16, b19, b15);
+    let r2021: [u64; 2] = bcax_pair_pub(b20, b21, b22, b23, b21, b22);
+    let r2223: [u64; 2] = bcax_pair_pub(b22, b23, b24, b20, b23, b24);
+    let r24z: [u64; 2] = bcax_pair_pub(b24, 0u64, b21, 0u64, b20, 0u64);
+
+    lanes[0] = r01[0] ^ constant;
+    lanes[1] = r01[1];
+    lanes[2] = r23[0];
+    lanes[3] = r23[1];
+    lanes[4] = r45[0];
+    lanes[5] = r45[1];
+    lanes[6] = r67[0];
+    lanes[7] = r67[1];
+    lanes[8] = r89[0];
+    lanes[9] = r89[1];
+    lanes[10] = r1011[0];
+    lanes[11] = r1011[1];
+    lanes[12] = r1213[0];
+    lanes[13] = r1213[1];
+    lanes[14] = r1415[0];
+    lanes[15] = r1415[1];
+    lanes[16] = r1617[0];
+    lanes[17] = r1617[1];
+    lanes[18] = r1819[0];
+    lanes[19] = r1819[1];
+    lanes[20] = r2021[0];
+    lanes[21] = r2021[1];
+    lanes[22] = r2223[0];
+    lanes[23] = r2223[1];
+    lanes[24] = r24z[0];
+}
+
+machine permute_pub_loop(
+    lanes: @mutable [u64; 25],
+    round: u64
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    requires round <= 24u64
+    reaches none
+    terminates by 24u64 - round
+{
+    transition round == 24u64 {
+        true -> {},
+        false -> step(lanes, round)
+    }
+
+    machine step(
+        lanes: @mutable [u64; 25],
+        round: u64
+    )
+        requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+        requires round < 24u64
+        reaches none
+    {
+        keccak_round_pub_hw(lanes, KECCAK_RC[round]);
+        permute_pub_loop(lanes, round + 1u64);
+    }
+}
+
+public machine permute_arm64_hw(
+    lanes: @mutable [u64; 25]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    permute_pub_loop(lanes, 0u64);
+}
+
+// ---------------------------------------------------------------------------
+// Secret<u64> Keccak-f[1600] using ARMv8.2 `eor3` + `rax1` + `bcax` (DIT+SB)
+// ---------------------------------------------------------------------------
+
+machine keccak_round_sec_hw(
+    lanes: @mutable [|secret|::Secret<u64>; 25],
+    constant: u64
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
+    let c01_a: [|secret|::Secret<u64>; 2] = eor3_pair_sec(lanes[0], lanes[1], lanes[5], lanes[6], lanes[10], lanes[11]);
+    let c01: [|secret|::Secret<u64>; 2] = eor3_pair_sec(c01_a[0], c01_a[1], lanes[15], lanes[16], lanes[20], lanes[21]);
+    let c23_a: [|secret|::Secret<u64>; 2] = eor3_pair_sec(lanes[2], lanes[3], lanes[7], lanes[8], lanes[12], lanes[13]);
+    let c23: [|secret|::Secret<u64>; 2] = eor3_pair_sec(c23_a[0], c23_a[1], lanes[17], lanes[18], lanes[22], lanes[23]);
+    let c4_a: [|secret|::Secret<u64>; 2] = eor3_pair_sec(lanes[4], zero_s, lanes[9], zero_s, lanes[14], zero_s);
+    let c4_b: [|secret|::Secret<u64>; 2] = eor3_pair_sec(c4_a[0], zero_s, lanes[19], zero_s, lanes[24], zero_s);
+
+    let col0: |secret|::Secret<u64> = c01[0];
+    let col1: |secret|::Secret<u64> = c01[1];
+    let col2: |secret|::Secret<u64> = c23[0];
+    let col3: |secret|::Secret<u64> = c23[1];
+    let col4: |secret|::Secret<u64> = c4_b[0];
+
+    let d01: [|secret|::Secret<u64>; 2] = rax1_pair_sec(col4, col0, col1, col2);
+    let d23: [|secret|::Secret<u64>; 2] = rax1_pair_sec(col1, col2, col3, col4);
+    let d4z: [|secret|::Secret<u64>; 2] = rax1_pair_sec(col3, zero_s, col0, zero_s);
+
+    let diff0: |secret|::Secret<u64> = d01[0];
+    let diff1: |secret|::Secret<u64> = d01[1];
+    let diff2: |secret|::Secret<u64> = d23[0];
+    let diff3: |secret|::Secret<u64> = d23[1];
+    let diff4: |secret|::Secret<u64> = d4z[0];
+
+    let b0: |secret|::Secret<u64> = lanes[0] ^ diff0;
+    let b10: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[1] ^ diff1, 1u64);
+    let b20: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[2] ^ diff2, 62u64);
+    let b5: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[3] ^ diff3, 28u64);
+    let b15: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[4] ^ diff4, 27u64);
+
+    let b16: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[5] ^ diff0, 36u64);
+    let b1: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[6] ^ diff1, 44u64);
+    let b11: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[7] ^ diff2, 6u64);
+    let b21: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[8] ^ diff3, 55u64);
+    let b6: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[9] ^ diff4, 20u64);
+
+    let b7: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[10] ^ diff0, 3u64);
+    let b17: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[11] ^ diff1, 10u64);
+    let b2: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[12] ^ diff2, 43u64);
+    let b12: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[13] ^ diff3, 25u64);
+    let b22: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[14] ^ diff4, 39u64);
+
+    let b23: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[15] ^ diff0, 41u64);
+    let b8: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[16] ^ diff1, 45u64);
+    let b18: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[17] ^ diff2, 15u64);
+    let b3: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[18] ^ diff3, 21u64);
+    let b13: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[19] ^ diff4, 8u64);
+
+    let b14: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[20] ^ diff0, 18u64);
+    let b24: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[21] ^ diff1, 2u64);
+    let b9: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[22] ^ diff2, 61u64);
+    let b19: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[23] ^ diff3, 56u64);
+    let b4: |secret|::Secret<u64> = rotl64::<|secret|::Secrecy::Secret>(lanes[24] ^ diff4, 14u64);
+
+    let r01: [|secret|::Secret<u64>; 2] = bcax_pair_sec(b0, b1, b2, b3, b1, b2);
+    let r23: [|secret|::Secret<u64>; 2] = bcax_pair_sec(b2, b3, b4, b0, b3, b4);
+    let r45: [|secret|::Secret<u64>; 2] = bcax_pair_sec(b4, b5, b1, b7, b0, b6);
+    let r67: [|secret|::Secret<u64>; 2] = bcax_pair_sec(b6, b7, b8, b9, b7, b8);
+    let r89: [|secret|::Secret<u64>; 2] = bcax_pair_sec(b8, b9, b5, b6, b9, b5);
+    let r1011: [|secret|::Secret<u64>; 2] = bcax_pair_sec(b10, b11, b12, b13, b11, b12);
+    let r1213: [|secret|::Secret<u64>; 2] = bcax_pair_sec(b12, b13, b14, b10, b13, b14);
+    let r1415: [|secret|::Secret<u64>; 2] = bcax_pair_sec(b14, b15, b11, b17, b10, b16);
+    let r1617: [|secret|::Secret<u64>; 2] = bcax_pair_sec(b16, b17, b18, b19, b17, b18);
+    let r1819: [|secret|::Secret<u64>; 2] = bcax_pair_sec(b18, b19, b15, b16, b19, b15);
+    let r2021: [|secret|::Secret<u64>; 2] = bcax_pair_sec(b20, b21, b22, b23, b21, b22);
+    let r2223: [|secret|::Secret<u64>; 2] = bcax_pair_sec(b22, b23, b24, b20, b23, b24);
+    let r24z: [|secret|::Secret<u64>; 2] = bcax_pair_sec(b24, zero_s, b21, zero_s, b20, zero_s);
+
+    let rc_s: |secret|::Secret<u64> = constant as |secret|::Secret<u64>;
+    lanes[0] = r01[0] ^ rc_s;
+    lanes[1] = r01[1];
+    lanes[2] = r23[0];
+    lanes[3] = r23[1];
+    lanes[4] = r45[0];
+    lanes[5] = r45[1];
+    lanes[6] = r67[0];
+    lanes[7] = r67[1];
+    lanes[8] = r89[0];
+    lanes[9] = r89[1];
+    lanes[10] = r1011[0];
+    lanes[11] = r1011[1];
+    lanes[12] = r1213[0];
+    lanes[13] = r1213[1];
+    lanes[14] = r1415[0];
+    lanes[15] = r1415[1];
+    lanes[16] = r1617[0];
+    lanes[17] = r1617[1];
+    lanes[18] = r1819[0];
+    lanes[19] = r1819[1];
+    lanes[20] = r2021[0];
+    lanes[21] = r2021[1];
+    lanes[22] = r2223[0];
+    lanes[23] = r2223[1];
+    lanes[24] = r24z[0];
+}
+
+machine permute_sec_loop(
+    lanes: @mutable [|secret|::Secret<u64>; 25],
+    round: u64
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    requires round <= 24u64
+    reaches none
+    terminates by 24u64 - round
+{
+    transition round == 24u64 {
+        true -> {},
+        false -> step(lanes, round)
+    }
+
+    machine step(
+        lanes: @mutable [|secret|::Secret<u64>; 25],
+        round: u64
+    )
+        requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+        requires round < 24u64
+        reaches none
+    {
+        keccak_round_sec_hw(lanes, KECCAK_RC[round]);
+        permute_sec_loop(lanes, round + 1u64);
+    }
+}
+
+public machine permute_secret_arm64_hw(
+    lanes: @mutable [|secret|::Secret<u64>; 25]
+)
+    requires |arm|::cpu_supports(|arm|::Feature::Sha3)
+    reaches none
+{
+    permute_sec_loop(lanes, 0u64);
+}

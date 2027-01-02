@@ -9,9 +9,15 @@ data PadBytes [copy] {
     outer: u8;
 }
 
-let inner_zero_at < const Block: u64 >(inner_pad: @[u8; Block], selected: u64): |proof|::Strict<0> = inner_pad[selected] == 0x36;
+machine inner_zero_at<const Block: u64>(
+    inner_pad: @[u8; Block],
+    selected: u64
+) -> |proof|::Strict<0> = inner_pad[selected] == 0x36;
 
-let outer_zero_at < const Block: u64 >(outer_pad: @[u8; Block], selected: u64): |proof|::Strict<0> = outer_pad[selected] == 0x5c;
+machine outer_zero_at<const Block: u64>(
+    outer_pad: @[u8; Block],
+    selected: u64
+) -> |proof|::Strict<0> = outer_pad[selected] == 0x5c;
 
 machine pad_bytes(
     octet: u8

@@ -3,12 +3,12 @@
 Start with the [checked properties](verification.md#what-omega-checks).
 These examples explain why the SHA-2 implementation uses direct byte
 observations, fixed output positions and a separate executable model.
-The library and CI use [Omega 57b0833ad6b4](https://github.com/CathedralOS/Omega/tree/57b0833ad6b4208b51224b76b03a69aa1f20d47c).
+The library and CI use [Omega c4a630c048fa](https://github.com/CathedralOS/Omega/tree/c4a630c048faaecd036aa098799f96b38782daa8).
 Recheck the examples when evaluating a newer compiler.
 
 ## Observing a byte
 
-The core [little-endian load](https://github.com/CathedralOS/Omega/blob/57b0833ad6b4208b51224b76b03a69aa1f20d47c/source/library/core/collections/byte_observation.omg)
+The core [little-endian load](https://github.com/CathedralOS/Omega/blob/c4a630c048faaecd036aa098799f96b38782daa8/source/library/core/collections/byte_observation.omg)
 requires space for eight bytes. Its declaration supplies no postcondition
 relating the returned bits to indexed input bytes. The following goal
 produced an incomplete proof diagnostic (code 36) on the pinned compiler.
@@ -212,7 +212,7 @@ refused the view with `UnsupportedOperationInScalarFunction`. The same
 shape reproduced with a linear record containing a fixed byte array and
 a counter, without a hash. Keeping the shared view in the borrowed
 helper works on both supported targets. The
-[native view rules](https://github.com/CathedralOS/Omega/blob/57b0833ad6b4208b51224b76b03a69aa1f20d47c/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
+[native view rules](https://github.com/CathedralOS/Omega/blob/c4a630c048faaecd036aa098799f96b38782daa8/wiki/spec/terminal-psi/byte_views.md#work-and-native-realization)
 require a compiler to reject placements it cannot realize. Recheck
 native builds as well as contracts when moving these calls.
 
@@ -293,7 +293,7 @@ encoding is statically proved canonical without runtime range branches or
 
 ## Bitsliced AES-256-GCM, checked SIMD, constant-time audit, and upstream tracking
 
-- **Hardware-accelerated + 4-block parallel bitsliced AES-128-GCM & AES-256-GCM with hardware CLMUL GHASH and SHA-256 acceleration ([`native/aead/aes_hw.omg`](../native/aead/aes_hw.omg), [`aes256.omg`](../native/aead/aes256.omg), [`ghash.omg`](../native/aead/ghash.omg), [`aes128_gcm.omg`](../native/aead/aes128_gcm.omg), [`aes128_gcm_session.omg`](../native/aead/aes128_gcm_session.omg), [`aes256_gcm.omg`](../native/aead/aes256_gcm.omg), [`aes256_gcm_session.omg`](../native/aead/aes256_gcm_session.omg), [`native/hash/sha2/compress32_hw.omg`](../native/hash/sha2/compress32_hw.omg)):**
+- **Hardware-accelerated + 4-block parallel bitsliced AES-128-GCM & AES-256-GCM with hardware CLMUL GHASH, SHA-256, and ARMv8.2 SHA-3 acceleration ([`native/aead/aes_hw.omg`](../native/aead/aes_hw.omg), [`aes256.omg`](../native/aead/aes256.omg), [`aes_gctr.omg`](../native/aead/aes_gctr.omg), [`ghash.omg`](../native/aead/ghash.omg), [`aes128_gcm.omg`](../native/aead/aes128_gcm.omg), [`aes128_gcm_session.omg`](../native/aead/aes128_gcm_session.omg), [`aes256_gcm.omg`](../native/aead/aes256_gcm.omg), [`aes256_gcm_session.omg`](../native/aead/aes256_gcm_session.omg), [`native/hash/sha2/compress32_hw.omg`](../native/hash/sha2/compress32_hw.omg), [`native/hash/keccak_hw.omg`](../native/hash/keccak_hw.omg)):**
   Implements FIPS 197 AES-128 (10 rounds) and AES-256 (14 rounds) with runtime
   inline-`cpuid` x86-64 AES-NI dispatch (`aesenc`/`aesenclast` on both public
   `[u8; 16]` and `Secret<u8>` `[Secret<u8>; 16]` lanes, plus 4-block pipelined
@@ -304,8 +304,11 @@ encoding is statically proved canonical without runtime range branches or
   S-box, SWAR 8×8 transpose). Likewise, `native/hash/sha2/compress32.omg`
   dispatches via inline-`cpuid` (`ShaNi`) on `linux_x86_64` to checked
   `sha256rnds2`/`sha256msg1`/`sha256msg2` while keeping `compress_witnessed`
-  100% formally proved on the portable path, and `compress32_hw.omg` exports
-  direct AArch64 `compress_arm64_hw` (`sha256h`/`sha256h2`/`sha256su0`/`sha256su1`).
+  100% formally proved on the portable path, `compress32_hw.omg` exports
+  direct AArch64 `compress_arm64_hw` (`sha256h`/`sha256h2`/`sha256su0`/`sha256su1`),
+  and `keccak_hw.omg` exports direct ARMv8.2 SHA-3 (`eor3`/`rax1`/`bcax`)
+  Keccak-f[1600] (`permute_arm64_hw` and `permute_secret_arm64_hw`, verified
+  live on Apple Silicon and ARM64 CI under `PSTATE.DIT` + `sb` in `tests/aarch64_dit/`).
   On `linux_x86_64`, `ghash_aead` / `ghash_aead_secret` / `ghash_aead_secret_ct`
   dispatch via inline `cpuid` (`Pclmulqdq`) to checked `asm machine`
   `vclmul_step` (`vpclmulqdq`) with proved branchless BearSSL `bmul64` fallback;
@@ -370,7 +373,9 @@ encoding is statically proved canonical without runtime range branches or
   be elided on normal return. The ordinary zero loop remains alongside `wipe`
   where functional zero postconditions are proved; compiler spills, register
   copies, and abnormal exits remain outside its scope.
-- **Upstream compiler fixes landed (included in pinned `57b0833ad6b4`):**
+- **Upstream compiler fixes landed (included in pinned `c4a630c048fa`):**
+  - [Omega PR #31380](https://github.com/CathedralOS/Omega/pull/31380) — Fixed Stage 05 `try_eval_const_int_expr` ignoring `const_bindings` and added overflow-safe call-by-value constant folding (`push_inlined_arg_substitutions`) plus redundant `Truth` premise stripping in `lower_match_proposition`, allowing 64-byte recursive transparent contract equations (`bytes_equal_from::<64>`, `big_endian_words_from`, `prefix_bytes_from`) to lower and verify in milliseconds.
+  - [Omega PR #31364](https://github.com/CathedralOS/Omega/pull/31364) — Extended Stage 05 contract lowering (across both `source-rust/` and `source/`) to lower recursive value- and record-returning transparent mathematical equations (`machine ... -> T = ...;`) and `|proof|::Identity` checks in executable contracts, completing the ratified mathematical-definition surface ([Omega #30624](https://github.com/CathedralOS/Omega/issues/30624) / `#31133`).
   - [Omega PR #31319](https://github.com/CathedralOS/Omega/pull/31319) — Gated Psi bytecode VM secret deoptimization per machine instead of per module so pure-public machines stay on the fast VM path when `crypto_native` declares `Secret<T>` storage (2.3x–4x Psi speedup for downstream consumers).
   - [Omega PR #31263](https://github.com/CathedralOS/Omega/pull/31263) — Added target-aware dead-branch pruning for `BooleanConstant`, `BooleanNot`, `BooleanEqual`, and foreign-ISA `CpuSupports` conditionals across Stage 00 (`LiveBlocks`), `provider-admission`, and Psi (`capabilities.rs` + `runtime_cpu_supports`), and registered `OperationKind::PackedIntegerTernary` in `00_admit/machine.rs` secret-lane tracking so single-module cross-target hardware crypto dispatch (`aesenc`/`aese`/`sha256*`) compiles cleanly across x86-64, ARM64, and Psi.
   - [Omega PR #31251](https://github.com/CathedralOS/Omega/pull/31251) — Fixed `abstract_inlining` silently dropping `callee.secret_values` (`scalars` and `packed_types`) when inlining a secret callee into a caller (caught by our AArch64 DIT+SB binary gate on `aes256_gcm::seal_secret_valid`), and forbade inlining secret callees into callers with opaque boundary calls, suspensions, authored DIT/SB ops, or hardware entries.
@@ -390,6 +395,6 @@ encoding is statically proved canonical without runtime range branches or
   - [Omega PR #30734](https://github.com/CathedralOS/Omega/pull/30734) — Accepted concrete zero-length fixed arrays (`[u8; 0]`) as unreachable element origins in `TargetOperationCorrespondence` placed-backing geometry validation while keeping schema checks fail-closed.
   - [Omega PR #30739](https://github.com/CathedralOS/Omega/pull/30739) — Propagated proved callee indexed `ensures` postconditions across forwarded `@mutable [u8]` slice calls (`Stored::ViewPayload`).
   - [Omega PR #30750](https://github.com/CathedralOS/Omega/pull/30750) — Canonicalized exact forwarded incoming-view loop element cells in Stage 06 so tail-recursive dynamic `@mutable [u8]` zeroization loops (`clear_slice_witnessed`) verify for arbitrary slice lengths.
-- **Remaining open upstream Omega specification gap:**
-  1. [Omega #30624](https://github.com/CathedralOS/Omega/issues/30624) — Recursive pure specification functions in executable contracts (closed-form SHA-2 rounds and whole-message streaming chunk invariance).
-  - Note on [Omega #30626](https://github.com/CathedralOS/Omega/issues/30626): checked 128-bit packed crypto ISA instructions (`vclmul_step`, AES, SHA-256, SHA-3) are now ratified and landed on both public and `Secret` lanes ([PR #31248](https://github.com/CathedralOS/Omega/pull/31248)); static zero-linkage AArch64 Linux feature detection without `libc::getauxval` (currently `ghash.omg` uses inline `cpuid` on x86-64 and direct `*_hw` entry points for statically guaranteed AArch64 `Pmull`) and `ADCS` big-integer carry chains remain optional future compiler enhancements.
+- **Remaining proof-scope boundaries (non-blocking):**
+  - Bounded recursive transparent mathematical `machine` equations now work directly in executable contracts ([Omega #30624](https://github.com/CathedralOS/Omega/issues/30624) closed via `#30754` / `#31133`, extended in [PR #31364](https://github.com/CathedralOS/Omega/pull/31364) and [PR #31380](https://github.com/CathedralOS/Omega/pull/31380)) and are used directly in [`comparison.omg`](../native/mac/comparison.omg) (`bytes_equal_from::<32>`/`<64>`), [`encode32.omg`](../native/hash/sha2/encode32.omg), and [`encode64.omg`](../native/hash/sha2/encode64.omg). Unbounded arbitrary-length multi-block streaming chunk invariance, whole-cipher algebraic identities (64/80-round SHA-2, S-box/GCM, curve group laws, NTT ring algebra), and loop-carried element-to-element slice copies remain outside Stage 06's bounded fragment and are validated by independent reference models, official NIST/RFC/Wycheproof vectors, and OpenSSL 3 differential suites.
+  - Note on [Omega #30626](https://github.com/CathedralOS/Omega/issues/30626): checked 128-bit packed crypto ISA instructions (`vclmul_step`, AES, SHA-256, SHA-3 `eor3`/`rax1`/`bcax`) are landed and verified on both public and `Secret` lanes ([PR #31248](https://github.com/CathedralOS/Omega/pull/31248)); static zero-linkage AArch64 Linux feature detection without `libc::getauxval` (currently `ghash.omg`/`aes256.omg`/`compress32.omg` use inline `cpuid` on x86-64 and direct `*_arm64_hw` entry points for statically guaranteed AArch64 features) and `ADCS` big-integer carry chains remain optional future compiler enhancements.

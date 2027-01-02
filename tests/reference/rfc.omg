@@ -9,7 +9,11 @@ domain u64::KeyLength requires self <= 1024;
 domain u64::MessageLength requires self <= 960;
 domain u64::InfoLength requires self <= 256;
 
-let fits(salt: u64, material: u64, info: u64): |proof|::Strict<0> = salt in KeyLength && material in MessageLength && info in InfoLength;
+machine fits(
+    salt: u64,
+    material: u64,
+    info: u64
+) -> |proof|::Strict<0> = salt in KeyLength && material in MessageLength && info in InfoLength;
 
 machine authenticate(
     key: @[u8],

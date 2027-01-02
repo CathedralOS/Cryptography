@@ -25,6 +25,10 @@ machine build(
         feature: |arm|::Feature::Sha2,
         policy: CpuFeaturePolicy::Guaranteed
     };
+    plan.cpu_features.linux_arm64[4] = CpuFeatureSetting::<|arm|::Feature>::Set {
+        feature: |arm|::Feature::Sha3,
+        policy: CpuFeaturePolicy::Guaranteed
+    };
     plan.cpu_features.macos_arm64[0] = CpuFeatureSetting::<|arm|::Feature>::Set {
         feature: |arm|::Feature::Dit,
         policy: CpuFeaturePolicy::Guaranteed
@@ -39,6 +43,10 @@ machine build(
     };
     plan.cpu_features.macos_arm64[3] = CpuFeatureSetting::<|arm|::Feature>::Set {
         feature: |arm|::Feature::Sha2,
+        policy: CpuFeaturePolicy::Guaranteed
+    };
+    plan.cpu_features.macos_arm64[4] = CpuFeatureSetting::<|arm|::Feature>::Set {
+        feature: |arm|::Feature::Sha3,
         policy: CpuFeaturePolicy::Guaranteed
     };
     Build::bind(plan, linux_arm64::ProgramEntry, |app|::main);

@@ -17,12 +17,28 @@ const CONST_1: u32 = 0x3320646e;
 const CONST_2: u32 = 0x79622d32;
 const CONST_3: u32 = 0x6b206574;
 
-let rotl16(word: u32): u32 = (word <<% 16) | (word >> 16);
-let rotl12(word: u32): u32 = (word <<% 12) | (word >> 20);
-let rotl8(word: u32): u32 = (word <<% 8) | (word >> 24);
-let rotl7(word: u32): u32 = (word <<% 7) | (word >> 25);
+machine rotl16(
+    word: u32
+) -> u32 = (word <<% 16) | (word >> 16);
 
-let le32_value(first: u8, second: u8, third: u8, fourth: u8): |proof|::Strict<0> = true;
+machine rotl12(
+    word: u32
+) -> u32 = (word <<% 12) | (word >> 20);
+
+machine rotl8(
+    word: u32
+) -> u32 = (word <<% 8) | (word >> 24);
+
+machine rotl7(
+    word: u32
+) -> u32 = (word <<% 7) | (word >> 25);
+
+machine le32_value(
+    first: u8,
+    second: u8,
+    third: u8,
+    fourth: u8
+) -> |proof|::Strict<0> = true;
 
 machine load_le32(
     first: u8,
@@ -347,9 +363,12 @@ machine add_initial_core<const S: |secret|::Secrecy>(
     }
 }
 
-let word_le_bytes < const S: |secret|::Secrecy >(output: [|secret|::Classified<u8, S>; 64], offset: u64, word: |secret|::Classified<u32, S>): |proof|::Strict<0> = output[offset] == ((word & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>)
-    && output[offset + 1] == (((word >> 8u32) & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>) && output[offset + 2] == (((word >> 16u32) & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>)
-    && output[offset + 3] == (((word >> 24u32) & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>);
+machine word_le_bytes<const S: |secret|::Secrecy>(
+    output: [|secret|::Classified<u8, S>; 64],
+    offset: u64,
+    word: |secret|::Classified<u32, S>
+) -> |proof|::Strict<0> = output[offset] == ((word & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>) && output[offset + 1] == (((word >> 8u32) & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>)
+    && output[offset + 2] == (((word >> 16u32) & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>) && output[offset + 3] == (((word >> 24u32) & (255u32 as |secret|::Classified<u32, S>)) as |secret|::Classified<u8, S>);
 
 machine serialize_core<const S: |secret|::Secrecy>(
     state: BlockState<S>

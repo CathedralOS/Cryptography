@@ -7,7 +7,12 @@ domain u64::BlockIndex requires self < 128;
 domain u64::BeforeLength requires self < 112;
 
 // The open interval from the marker to the next write is already zero.
-let cleared(tail: @[u8; 128], pending: u64, position: u64, selected: u64): |proof|::Strict<0> = selected <= pending || position <= selected || tail[selected] == 0;
+machine cleared(
+    tail: @[u8; 128],
+    pending: u64,
+    position: u64,
+    selected: u64
+) -> |proof|::Strict<0> = selected <= pending || position <= selected || tail[selected] == 0;
 
 // With an empty message prefix, the marker itself is the only allowed
 // choice for earlier. Otherwise any preceding byte can be tracked.

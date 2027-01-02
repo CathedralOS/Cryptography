@@ -812,11 +812,11 @@ machine audit_native_aead(
     let s18: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::encrypt_block_portable", 0u64, 0u64, true, s17);
     let s18a: SuiteSummary = check_x86_policy_entry(x_tsv, x_text, "aead/aes_hw.omg::aes256_encrypt_block_x86_hw", 0u64, false, s18);
     let s18b: SuiteSummary = check_x86_policy_entry(x_tsv, x_text, "aead/aes_hw.omg::aes256_encrypt_4blocks_x86_hw", 0u64, false, s18a);
-    let s18c: SuiteSummary = check_x86_policy_entry(x_tsv, x_text, "aead/aes256.omg::gctr_hw_loop", 3u64, false, s18b);
-    let s19: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::gctr_quad_loop", 3u64, 3u64, false, s18c);
-    let s20: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::gctr_tail_step", 1u64, 1u64, false, s19);
-    let s20a: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::gctr_quad_loop_in_place", 3u64, 3u64, false, s20);
-    let s20aa: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::gctr_tail_step_in_place", 1u64, 1u64, false, s20a);
+    let s18c: SuiteSummary = check_x86_policy_entry(x_tsv, x_text, "aead/aes_gctr.omg::gctr_hw_loop", 3u64, false, s18b);
+    let s19: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes_gctr.omg::gctr_quad_loop", 3u64, 3u64, false, s18c);
+    let s20: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes_gctr.omg::gctr_tail_step", 1u64, 1u64, false, s19);
+    let s20a: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes_gctr.omg::gctr_quad_loop_in_place", 3u64, 3u64, false, s20);
+    let s20aa: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes_gctr.omg::gctr_tail_step_in_place", 1u64, 1u64, false, s20a);
     let s20b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::wipe_planes64", 0u64, 0u64, true, s20aa);
     let s21: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/ghash.omg::gf128_mul_portable", 0u64, 0u64, true, s20b);
     let s21a: SuiteSummary = check_x86_policy_entry(x_tsv, x_text, "aead/ghash.omg::gf128_mul_hw", 0u64, false, s21);
@@ -828,7 +828,7 @@ machine audit_native_aead(
     let s24b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes256.omg::encrypt_block128_portable", 0u64, 0u64, true, s24a);
     let s24ba: SuiteSummary = check_x86_policy_entry(x_tsv, x_text, "aead/aes_hw.omg::aes128_encrypt_block_x86_hw", 0u64, false, s24b);
     let s24bb: SuiteSummary = check_x86_policy_entry(x_tsv, x_text, "aead/aes_hw.omg::aes128_encrypt_4blocks_x86_hw", 0u64, false, s24ba);
-    let s24bc: SuiteSummary = check_x86_policy_entry(x_tsv, x_text, "aead/aes256.omg::gctr128_hw_loop", 3u64, false, s24bb);
+    let s24bc: SuiteSummary = check_x86_policy_entry(x_tsv, x_text, "aead/aes_gctr.omg::gctr128_hw_loop", 3u64, false, s24bb);
     let s24c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes128_gcm_session.omg::erase_key", 1u64, 2u64, false, s24bc);
     let s24d: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/aes128_gcm.omg::clear_array", 1u64, 2u64, false, s24c);
     let s25: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "wipe.omg::write_cell", 0u64, 0u64, true, s24d);
@@ -898,13 +898,13 @@ machine audit_pq(
     let s13: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65_poly.omg::loop_acc", 1u64, 2u64, false, s12);
     let s14: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::intt", 1u64, 2u64, false, s13);
     let s15: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65_poly.omg::poly_norm_lt", 1u64, 2u64, false, s14);
-    let s16: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::check_lowbits_norm", 1u64, 2u64, false, s15);
+    let s16: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65_sign.omg::check_lowbits_norm", 1u64, 2u64, false, s15);
     let s17: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65_pack.omg::pack_eta_poly", 1u64, 2u64, false, s16);
     let s18: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65_pack.omg::unpack_eta_poly", 1u64, 2u64, false, s17);
     let s19: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65_pack.omg::pack_gamma1_poly", 1u64, 2u64, false, s18);
     let s20: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65_pack.omg::unpack_gamma1_poly", 1u64, 2u64, false, s19);
     let s21: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::clear_loop", 1u64, 2u64, false, s20);
-    let s21b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65.omg::sign_mu", 8u64, 11u64, false, s21);
+    let s21b: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65_sign.omg::sign_mu", 8u64, 11u64, false, s21);
     let s21c: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65_poly.omg::wipe_poly_vec_l", 5u64, 5u64, true, s21b);
     let s21d: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65_poly.omg::wipe_poly_vec_k", 6u64, 6u64, true, s21c);
     let s21e: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65_poly.omg::erase_coeff", 0u64, 0u64, true, s21d);
@@ -1046,11 +1046,11 @@ machine audit_secret(
     );
     let s12: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::copy_secret32_into_64", 1u64, 1u64, true, s11h);
     let s13: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/x25519_mlkem768.omg::decapsulate_secret", 14u64, 18u64, false, s12);
-    let s14: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::reduce_strict_mod_p_secret", 0u64, 0u64, true, s13);
-    let s15: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::reduce_wide_mod_p_secret", 0u64, 0u64, true, s14);
-    let s16: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::sub_secret", 0u64, 0u64, true, s15);
-    let s17: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::mont_step_secret", 0u64, 0u64, true, s16);
-    let s18: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field.omg::inv_secret", 0u64, 0u64, true, s17);
+    let s14: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field_secret.omg::reduce_strict_mod_p_secret", 0u64, 0u64, true, s13);
+    let s15: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field_secret.omg::reduce_wide_mod_p_secret", 0u64, 0u64, true, s14);
+    let s16: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field_secret.omg::sub_secret", 0u64, 0u64, true, s15);
+    let s17: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field_secret.omg::mont_step_secret", 0u64, 0u64, true, s16);
+    let s18: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/field_secret.omg::inv_secret", 0u64, 0u64, true, s17);
     let s19: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::point_add_secret", 0u64, 0u64, true, s18);
     let s20: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::point_double_secret", 0u64, 0u64, true, s19);
     let s21: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/point.omg::select_window_secret", 0u64, 0u64, true, s20);
@@ -1078,12 +1078,22 @@ machine audit_secret(
     let s33: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/scalar.omg::reduce32_loop_core", 1u64, 2u64, false, s32);
     let s34: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/scalar.omg::reduce64_loop_core", 1u64, 2u64, false, s33);
     let s35: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "curve25519/scalar.omg::mul_loop_core", 1u64, 2u64, false, s34);
-    let s36: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/scalar.omg::is_valid_nonzero_secret", 0u64, 0u64, false, s35);
-    let s37: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/scalar.omg::reduce_wide_mod_n_secret", 0u64, 0u64, true, s36);
-    let s38: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/scalar.omg::mont_step_secret", 0u64, 0u64, true, s37);
-    let s39: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/scalar.omg::inv_secret", 1u64, 0u64, false, s38);
-    let s40: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/scalar.omg::from_bytes_be_reduce_secret", 0u64, 0u64, false, s39);
-    let s41: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/scalar.omg::to_bytes_be_secret", 0u64, 0u64, true, s40);
+    let s36: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/scalar_secret.omg::is_valid_nonzero_secret", 0u64, 0u64, false, s35);
+    let s37: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/scalar_secret.omg::reduce_wide_mod_n_secret", 0u64, 0u64, true, s36);
+    let s38: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/scalar_secret.omg::mont_step_secret", 0u64, 0u64, true, s37);
+    let s39: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/scalar_secret.omg::inv_secret", 1u64, 0u64, false, s38);
+    let s40: SuiteSummary = check_secret_policy_entry(
+        x_tsv,
+        x_text,
+        a_tsv,
+        a_text,
+        "p256/scalar_secret.omg::from_bytes_be_reduce_secret",
+        0u64,
+        0u64,
+        false,
+        s39
+    );
+    let s41: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/scalar_secret.omg::to_bytes_be_secret", 0u64, 0u64, true, s40);
     let s42: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p256/ecdsa.omg::sign_k_secret", 3u64, 3u64, false, s41);
     let s43: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65_secret.omg::ntt_l_loop_sec", 1u64, 1u64, true, s42);
     let s44: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "pq/ml_dsa65_secret.omg::intt_secret", 1u64, 1u64, false, s43);
@@ -1112,22 +1122,22 @@ machine audit_secret(
         false,
         s47
     );
-    let s49: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/field.omg::reduce_strict_mod_p_secret", 0u64, 0u64, true, s48);
-    let s50: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/field.omg::reduce_wide_mod_p_secret", 0u64, 0u64, true, s49);
-    let s51: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/field.omg::sub_secret", 0u64, 0u64, true, s50);
-    let s52: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/field.omg::mont_step_secret", 0u64, 0u64, true, s51);
-    let s53: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/field.omg::inv_secret", 12u64, 12u64, true, s52);
+    let s49: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/field_secret.omg::reduce_strict_mod_p_secret", 0u64, 0u64, true, s48);
+    let s50: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/field_secret.omg::reduce_wide_mod_p_secret", 0u64, 0u64, true, s49);
+    let s51: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/field_secret.omg::sub_secret", 0u64, 0u64, true, s50);
+    let s52: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/field_secret.omg::mont_step_secret", 0u64, 0u64, true, s51);
+    let s53: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/field_secret.omg::inv_secret", 12u64, 12u64, true, s52);
     let s54: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/point.omg::point_add_secret", 0u64, 0u64, true, s53);
     let s55: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/point.omg::point_double_secret", 0u64, 0u64, true, s54);
     let s56: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/point.omg::select_window_secret", 0u64, 0u64, true, s55);
     let s57: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/point.omg::scalar_mul_secret_loop", 1u64, 1u64, false, s56);
     let s58: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/point.omg::encode_x_secret", 1u64, 1u64, false, s57);
-    let s59: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/scalar.omg::is_less_than_n_secret", 0u64, 0u64, true, s58);
-    let s60: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/scalar.omg::reduce_wide_mod_n_secret", 0u64, 0u64, true, s59);
-    let s61: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/scalar.omg::mont_step_secret", 0u64, 0u64, true, s60);
-    let s62: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/scalar.omg::inv_secret", 6u64, 6u64, true, s61);
-    let s63: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/scalar.omg::from_bytes_be_reduce_secret", 0u64, 0u64, false, s62);
-    let s64: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/scalar.omg::to_bytes_be_secret", 0u64, 0u64, true, s63);
+    let s59: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/scalar_secret.omg::is_less_than_n_secret", 0u64, 0u64, true, s58);
+    let s60: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/scalar_secret.omg::reduce_wide_mod_n_secret", 0u64, 0u64, true, s59);
+    let s61: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/scalar_secret.omg::mont_step_secret", 0u64, 0u64, true, s60);
+    let s62: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/scalar_secret.omg::inv_secret", 6u64, 6u64, true, s61);
+    let s63: SuiteSummary = check_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/scalar_secret.omg::from_bytes_be_reduce_secret", 0u64, 0u64, false, s62);
+    let s64: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/scalar_secret.omg::to_bytes_be_secret", 0u64, 0u64, true, s63);
     let s65: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/ecdh.omg::finish_exchange_secret", 1u64, 1u64, false, s64);
     let s66: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "p384/ecdsa.omg::sign_k_secret", 8u64, 3u64, false, s65);
     let s67: SuiteSummary = check_secret_policy_entry(x_tsv, x_text, a_tsv, a_text, "aead/chacha20_poly1305.omg::seal_secret_key_valid", 0u64, 0u64, true, s66);

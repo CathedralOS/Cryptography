@@ -5,95 +5,114 @@
 // root^3 <= prime * scale^3 < (root + 1)^3.
 use {omega}/language/core/proof/foundation.omg as proof;
 
-let cube_root_bits(word: u32, whole: u32, prime: u32): |proof|::Strict<0> = (embed(whole) * 4294967296 + embed(word)) * (embed(whole) * 4294967296 + embed(word)) * (embed(whole) * 4294967296 + embed(word)) <= embed(prime) * 4294967296 * 4294967296 * 4294967296
+machine cube_root_bits(
+    word: u32,
+    whole: u32,
+    prime: u32
+) -> |proof|::Strict<0> = (embed(whole) * 4294967296 + embed(word)) * (embed(whole) * 4294967296 + embed(word)) * (embed(whole) * 4294967296 + embed(word)) <= embed(prime) * 4294967296 * 4294967296 * 4294967296
     && embed(prime) * 4294967296 * 4294967296 * 4294967296 < (embed(whole) * 4294967296 + embed(word) + 1) * (embed(whole) * 4294967296 + embed(word) + 1) * (embed(whole) * 4294967296 + embed(word) + 1);
 
 // FIPS 180-4 section 5.3.3. First 32 fractional bits of the positive
 // square root of prime: root^2 <= prime * 2^64 < (root + 1)^2.
-let square_root_bits(word: u32, whole: u32, prime: u32): |proof|::Strict<0> = (embed(whole) * 4294967296 + embed(word)) * (embed(whole) * 4294967296 + embed(word)) <= embed(prime) * 4294967296 * 4294967296
+machine square_root_bits(
+    word: u32,
+    whole: u32,
+    prime: u32
+) -> |proof|::Strict<0> = (embed(whole) * 4294967296 + embed(word)) * (embed(whole) * 4294967296 + embed(word)) <= embed(prime) * 4294967296 * 4294967296
     && embed(prime) * 4294967296 * 4294967296 < (embed(whole) * 4294967296 + embed(word) + 1) * (embed(whole) * 4294967296 + embed(word) + 1);
 
 // FIPS 180-4 section 5.3.2. Second 32 fractional bits (bits 32..63 after
 // the binary point) of the positive square root of prime:
 // root^2 <= prime * 2^128 < (root + 1)^2 where root = whole*2^64 + high*2^32 + word.
-let second_square_root_bits(word: u32, high: u32, whole: u32, prime: u32): |proof|::Strict<0> = (embed(whole) * 18446744073709551616 + embed(high) * 4294967296 + embed(word)) * (embed(whole) * 18446744073709551616 + embed(high) * 4294967296 + embed(word)) <= embed(prime) * 18446744073709551616 * 18446744073709551616
+machine second_square_root_bits(
+    word: u32,
+    high: u32,
+    whole: u32,
+    prime: u32
+) -> |proof|::Strict<0> = (embed(whole) * 18446744073709551616 + embed(high) * 4294967296 + embed(word)) * (embed(whole) * 18446744073709551616 + embed(high) * 4294967296 + embed(word)) <= embed(prime) * 18446744073709551616 * 18446744073709551616
     && embed(prime) * 18446744073709551616 * 18446744073709551616 < (embed(whole) * 18446744073709551616 + embed(high) * 4294967296 + embed(word) + 1) * (embed(whole) * 18446744073709551616 + embed(high) * 4294967296 + embed(word) + 1);
 
-let sha256_initial(words: [u32; 8]): |proof|::Strict<0> = square_root_bits(words[0], 1, 2) && square_root_bits(words[1], 1, 3) && square_root_bits(
-    words[2],
+machine sha256_initial(
+    words: [u32; 8]
+) -> |proof|::Strict<0> = square_root_bits(words[0], 1, 2) && square_root_bits(words[1], 1, 3) && square_root_bits(words[2], 2, 5) && square_root_bits(
+    words[3],
     2,
-    5
-) && square_root_bits(words[3], 2, 7) && square_root_bits(words[4], 3, 11) && square_root_bits(words[5], 3, 13) && square_root_bits(words[6], 4, 17)
-    && square_root_bits(words[7], 4, 19);
+    7
+) && square_root_bits(words[4], 3, 11) && square_root_bits(words[5], 3, 13) && square_root_bits(words[6], 4, 17) && square_root_bits(words[7], 4, 19);
 
-let sha224_initial(words: [u32; 8]): |proof|::Strict<0> = second_square_root_bits(words[0], 0xcbbb9d5d, 4, 23) && second_square_root_bits(
-    words[1],
-    0x629a292a,
+machine sha224_initial(
+    words: [u32; 8]
+) -> |proof|::Strict<0> = second_square_root_bits(words[0], 0xcbbb9d5d, 4, 23) && second_square_root_bits(words[1], 0x629a292a, 5, 29) && second_square_root_bits(
+    words[2],
+    0x9159015a,
     5,
-    29
-) && second_square_root_bits(words[2], 0x9159015a, 5, 31) && second_square_root_bits(words[3], 0x152fecd8, 6, 37) && second_square_root_bits(
-    words[4],
-    0x67332667,
+    31
+) && second_square_root_bits(words[3], 0x152fecd8, 6, 37) && second_square_root_bits(words[4], 0x67332667, 6, 41) && second_square_root_bits(
+    words[5],
+    0x8eb44a87,
     6,
-    41
-) && second_square_root_bits(words[5], 0x8eb44a87, 6, 43) && second_square_root_bits(words[6], 0xdb0c2e0d, 6, 47) && second_square_root_bits(
-    words[7],
-    0x47b5481d,
-    7,
-    53
-);
+    43
+) && second_square_root_bits(words[6], 0xdb0c2e0d, 6, 47) && second_square_root_bits(words[7], 0x47b5481d, 7, 53);
 
 // The ordered primes are specification data. Each group of eight
 // gives a separate obligation at the entry to compression.
-let rounds_0_to_7(words: @[u32; 64]): |proof|::Strict<0> = cube_root_bits(words[0], 1, 2) && cube_root_bits(words[1], 1, 3) && cube_root_bits(words[2], 1, 5)
-    && cube_root_bits(words[3], 1, 7) && cube_root_bits(words[4], 2, 11) && cube_root_bits(words[5], 2, 13) && cube_root_bits(words[6], 2, 17)
-    && cube_root_bits(words[7], 2, 19);
+machine rounds_0_to_7(
+    words: @[u32; 64]
+) -> |proof|::Strict<0> = cube_root_bits(words[0], 1, 2) && cube_root_bits(words[1], 1, 3) && cube_root_bits(words[2], 1, 5) && cube_root_bits(words[3], 1, 7)
+    && cube_root_bits(words[4], 2, 11) && cube_root_bits(words[5], 2, 13) && cube_root_bits(words[6], 2, 17) && cube_root_bits(words[7], 2, 19);
 
-let rounds_8_to_15(words: @[u32; 64]): |proof|::Strict<0> = cube_root_bits(words[8], 2, 23) && cube_root_bits(words[9], 3, 29) && cube_root_bits(
-    words[10],
+machine rounds_8_to_15(
+    words: @[u32; 64]
+) -> |proof|::Strict<0> = cube_root_bits(words[8], 2, 23) && cube_root_bits(words[9], 3, 29) && cube_root_bits(words[10], 3, 31) && cube_root_bits(
+    words[11],
     3,
-    31
-) && cube_root_bits(words[11], 3, 37) && cube_root_bits(words[12], 3, 41) && cube_root_bits(words[13], 3, 43) && cube_root_bits(words[14], 3, 47)
-    && cube_root_bits(words[15], 3, 53);
+    37
+) && cube_root_bits(words[12], 3, 41) && cube_root_bits(words[13], 3, 43) && cube_root_bits(words[14], 3, 47) && cube_root_bits(words[15], 3, 53);
 
-let rounds_16_to_23(words: @[u32; 64]): |proof|::Strict<0> = cube_root_bits(words[16], 3, 59) && cube_root_bits(words[17], 3, 61) && cube_root_bits(
-    words[18],
+machine rounds_16_to_23(
+    words: @[u32; 64]
+) -> |proof|::Strict<0> = cube_root_bits(words[16], 3, 59) && cube_root_bits(words[17], 3, 61) && cube_root_bits(words[18], 4, 67) && cube_root_bits(
+    words[19],
     4,
-    67
-) && cube_root_bits(words[19], 4, 71) && cube_root_bits(words[20], 4, 73) && cube_root_bits(words[21], 4, 79) && cube_root_bits(words[22], 4, 83)
-    && cube_root_bits(words[23], 4, 89);
+    71
+) && cube_root_bits(words[20], 4, 73) && cube_root_bits(words[21], 4, 79) && cube_root_bits(words[22], 4, 83) && cube_root_bits(words[23], 4, 89);
 
-let rounds_24_to_31(words: @[u32; 64]): |proof|::Strict<0> = cube_root_bits(words[24], 4, 97) && cube_root_bits(words[25], 4, 101) && cube_root_bits(
-    words[26],
+machine rounds_24_to_31(
+    words: @[u32; 64]
+) -> |proof|::Strict<0> = cube_root_bits(words[24], 4, 97) && cube_root_bits(words[25], 4, 101) && cube_root_bits(words[26], 4, 103) && cube_root_bits(
+    words[27],
     4,
-    103
-) && cube_root_bits(words[27], 4, 107) && cube_root_bits(words[28], 4, 109) && cube_root_bits(words[29], 4, 113) && cube_root_bits(words[30], 5, 127)
-    && cube_root_bits(words[31], 5, 131);
+    107
+) && cube_root_bits(words[28], 4, 109) && cube_root_bits(words[29], 4, 113) && cube_root_bits(words[30], 5, 127) && cube_root_bits(words[31], 5, 131);
 
-let rounds_32_to_39(words: @[u32; 64]): |proof|::Strict<0> = cube_root_bits(words[32], 5, 137) && cube_root_bits(words[33], 5, 139) && cube_root_bits(
-    words[34],
+machine rounds_32_to_39(
+    words: @[u32; 64]
+) -> |proof|::Strict<0> = cube_root_bits(words[32], 5, 137) && cube_root_bits(words[33], 5, 139) && cube_root_bits(words[34], 5, 149) && cube_root_bits(
+    words[35],
     5,
-    149
-) && cube_root_bits(words[35], 5, 151) && cube_root_bits(words[36], 5, 157) && cube_root_bits(words[37], 5, 163) && cube_root_bits(words[38], 5, 167)
-    && cube_root_bits(words[39], 5, 173);
+    151
+) && cube_root_bits(words[36], 5, 157) && cube_root_bits(words[37], 5, 163) && cube_root_bits(words[38], 5, 167) && cube_root_bits(words[39], 5, 173);
 
-let rounds_40_to_47(words: @[u32; 64]): |proof|::Strict<0> = cube_root_bits(words[40], 5, 179) && cube_root_bits(words[41], 5, 181) && cube_root_bits(
-    words[42],
+machine rounds_40_to_47(
+    words: @[u32; 64]
+) -> |proof|::Strict<0> = cube_root_bits(words[40], 5, 179) && cube_root_bits(words[41], 5, 181) && cube_root_bits(words[42], 5, 191) && cube_root_bits(
+    words[43],
     5,
-    191
-) && cube_root_bits(words[43], 5, 193) && cube_root_bits(words[44], 5, 197) && cube_root_bits(words[45], 5, 199) && cube_root_bits(words[46], 5, 211)
-    && cube_root_bits(words[47], 6, 223);
+    193
+) && cube_root_bits(words[44], 5, 197) && cube_root_bits(words[45], 5, 199) && cube_root_bits(words[46], 5, 211) && cube_root_bits(words[47], 6, 223);
 
-let rounds_48_to_55(words: @[u32; 64]): |proof|::Strict<0> = cube_root_bits(words[48], 6, 227) && cube_root_bits(words[49], 6, 229) && cube_root_bits(
-    words[50],
+machine rounds_48_to_55(
+    words: @[u32; 64]
+) -> |proof|::Strict<0> = cube_root_bits(words[48], 6, 227) && cube_root_bits(words[49], 6, 229) && cube_root_bits(words[50], 6, 233) && cube_root_bits(
+    words[51],
     6,
-    233
-) && cube_root_bits(words[51], 6, 239) && cube_root_bits(words[52], 6, 241) && cube_root_bits(words[53], 6, 251) && cube_root_bits(words[54], 6, 257)
-    && cube_root_bits(words[55], 6, 263);
+    239
+) && cube_root_bits(words[52], 6, 241) && cube_root_bits(words[53], 6, 251) && cube_root_bits(words[54], 6, 257) && cube_root_bits(words[55], 6, 263);
 
-let rounds_56_to_63(words: @[u32; 64]): |proof|::Strict<0> = cube_root_bits(words[56], 6, 269) && cube_root_bits(words[57], 6, 271) && cube_root_bits(
-    words[58],
+machine rounds_56_to_63(
+    words: @[u32; 64]
+) -> |proof|::Strict<0> = cube_root_bits(words[56], 6, 269) && cube_root_bits(words[57], 6, 271) && cube_root_bits(words[58], 6, 277) && cube_root_bits(
+    words[59],
     6,
-    277
-) && cube_root_bits(words[59], 6, 281) && cube_root_bits(words[60], 6, 283) && cube_root_bits(words[61], 6, 293) && cube_root_bits(words[62], 6, 307)
-    && cube_root_bits(words[63], 6, 311);
+    281
+) && cube_root_bits(words[60], 6, 283) && cube_root_bits(words[61], 6, 293) && cube_root_bits(words[62], 6, 307) && cube_root_bits(words[63], 6, 311);

@@ -17,6 +17,7 @@ use hash/sha512.omg;
 use mac/hmac_pads.omg as pads;
 use p384/point.omg as pt;
 use p384/scalar.omg as sc;
+use p384/scalar_secret.omg as scs;
 use wipe.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/layout.omg;
@@ -975,24 +976,24 @@ public machine sign_k_secret(
 ) -> SecretSignOutcome
     reaches none
 {
-    let d_dec: |sc|::SecretDecodeResult = |sc|::from_bytes_be_nonzero_secret(d_secret);
-    let k_dec: |sc|::SecretDecodeResult = |sc|::from_bytes_be_nonzero_secret(k_secret);
+    let d_dec: |sc|::SecretDecodeResult = |scs|::from_bytes_be_nonzero_secret(d_secret);
+    let k_dec: |sc|::SecretDecodeResult = |scs|::from_bytes_be_nonzero_secret(k_secret);
     mutable z_sec_bytes: [|secret|::Secret<u8>; 48];
     classify48(digest, @mutable z_sec_bytes, 0);
-    let z_sc: |sc|::SecretScalar = |sc|::from_bytes_be_reduce_secret(@z_sec_bytes);
+    let z_sc: |sc|::SecretScalar = |scs|::from_bytes_be_reduce_secret(@z_sec_bytes);
 
     let r_pt: |pt|::SecretProjectivePoint = |pt|::scalar_mul_secret(k_secret, |pt|::generator());
     mutable rx_bytes: [|secret|::Secret<u8>; 48];
     let rx_ok: |secret|::Secret<bool8> = |pt|::encode_x_secret(r_pt, @mutable rx_bytes);
-    let r_sc: |sc|::SecretScalar = |sc|::from_bytes_be_reduce_secret(@rx_bytes);
-    let r_zero: |secret|::Secret<bool8> = |sc|::ct_is_zero_secret(r_sc);
+    let r_sc: |sc|::SecretScalar = |scs|::from_bytes_be_reduce_secret(@rx_bytes);
+    let r_zero: |secret|::Secret<bool8> = |scs|::ct_is_zero_secret(r_sc);
     let r_nz: |secret|::Secret<bool8> = (r_zero == (false as |secret|::Secret<bool8>)) as |secret|::Secret<bool8>;
 
-    let rd: |sc|::SecretScalar = |sc|::mul_secret(r_sc, d_dec.scalar);
-    let z_plus_rd: |sc|::SecretScalar = |sc|::add_secret(z_sc, rd);
-    let k_inv: |sc|::SecretScalar = |sc|::inv_secret(k_dec.scalar);
-    let s_sc: |sc|::SecretScalar = |sc|::mul_secret(k_inv, z_plus_rd);
-    let s_zero: |secret|::Secret<bool8> = |sc|::ct_is_zero_secret(s_sc);
+    let rd: |sc|::SecretScalar = |scs|::mul_secret(r_sc, d_dec.scalar);
+    let z_plus_rd: |sc|::SecretScalar = |scs|::add_secret(z_sc, rd);
+    let k_inv: |sc|::SecretScalar = |scs|::inv_secret(k_dec.scalar);
+    let s_sc: |sc|::SecretScalar = |scs|::mul_secret(k_inv, z_plus_rd);
+    let s_zero: |secret|::Secret<bool8> = |scs|::ct_is_zero_secret(s_sc);
     let s_nz: |secret|::Secret<bool8> = (s_zero == (false as |secret|::Secret<bool8>)) as |secret|::Secret<bool8>;
 
     let f0: |secret|::Secret<bool8> = false as |secret|::Secret<bool8>;
@@ -1001,8 +1002,8 @@ public machine sign_k_secret(
     let ok3: |secret|::Secret<bool8> = |secret|::select(ok2, r_nz, f0);
     let all_ok: |secret|::Secret<bool8> = |secret|::select(ok3, s_nz, f0);
 
-    let r_bytes: [|secret|::Secret<u8>; 48] = |sc|::to_bytes_be_secret(r_sc);
-    let s_bytes: [|secret|::Secret<u8>; 48] = |sc|::to_bytes_be_secret(s_sc);
+    let r_bytes: [|secret|::Secret<u8>; 48] = |scs|::to_bytes_be_secret(r_sc);
+    let s_bytes: [|secret|::Secret<u8>; 48] = |scs|::to_bytes_be_secret(s_sc);
     mutable sig: [|secret|::Secret<u8>; 96];
     select_into_96_secret(all_ok, @r_bytes, @mutable sig, 0, 0);
     select_into_96_secret(all_ok, @s_bytes, @mutable sig, 48, 0);

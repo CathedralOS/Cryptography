@@ -1,0 +1,1101 @@
+// FIPS 204 ML-DSA-65 signing (Algorithms 2 & 7) and verification (Algorithms 3 & 8)
+// with constant-time norm/hint checks and observable ephemeral buffer wipes.
+// Pure (`reaches none`), zero `Unsafe`, zero FFI.
+use hash/shake.omg;
+use pq/ml_dsa65_pack.omg as dsa_pack;
+use pq/ml_dsa65_poly.omg as dsa_poly;
+use wipe.omg;
+
+const BETA: u32 = 196u32;
+const GAMMA1: u32 = 524288u32;
+const GAMMA2: u32 = 261888u32;
+const TWO_GAMMA2: u32 = 523776u32;
+const OMEGA_MAX: u64 = 55u64;
+
+data CoeffQ = |dsa_poly|::CoeffQ;
+data Poly = |dsa_poly|::Poly;
+public data PolyVecK = |dsa_poly|::PolyVecK;
+public data PolyVecL = |dsa_poly|::PolyVecL;
+data DecomposeResult = |dsa_poly|::DecomposeResult;
+
+public data Status [copy] {
+    case Success;
+    case ContextTooLong;
+    case SigningExhausted;
+    case InvalidSignature;
+}
+
+public data PublicKey [copy] {
+    bytes: [u8; 1952];
+}
+
+public data Signature [copy] {
+    bytes: [u8; 3309];
+}
+
+public data SignResult [copy] {
+    status: Status;
+    signature: Signature;
+}
+
+// ---------------------------------------------------------------------------
+// Matrix-vector product streaming A_hat on the fly (avoids 30-poly stack frame)
+// ---------------------------------------------------------------------------
+
+public machine mul_matrix_a_vec_l(
+    rho: @[u8; 32],
+    vec_hat: @PolyVecL,
+    out_hat: @mutable PolyVecK
+)
+    reaches none
+{
+    mutable a_poly: Poly;
+    row_loop(rho, vec_hat, @mutable a_poly, out_hat, 0u64);
+
+    machine row_loop(
+        rho: @[u8; 32],
+        vec_hat: @PolyVecL,
+        a_poly: @mutable Poly,
+        out_hat: @mutable PolyVecK,
+        row: u64
+    )
+        requires row <= 6u64
+        terminates by 6u64 - row
+    {
+        transition {
+            row < 6u64 -> row_step(rho, vec_hat, a_poly, out_hat, row),
+            _ -> {}
+        }
+
+        machine row_step(
+            rho: @[u8; 32],
+            vec_hat: @PolyVecL,
+            a_poly: @mutable Poly,
+            out_hat: @mutable PolyVecK,
+            row: u64
+        )
+            requires row < 6u64
+            terminates by 6u64 - row
+        {
+            |dsa_poly|::zero_poly(@mutable out_hat.polys[row]);
+            col_loop(rho, vec_hat, a_poly, @mutable out_hat.polys[row], row as u8, 0u64);
+            row_loop(rho, vec_hat, a_poly, out_hat, row + 1u64);
+        }
+    }
+
+    machine col_loop(
+        rho: @[u8; 32],
+        vec_hat: @PolyVecL,
+        a_poly: @mutable Poly,
+        acc: @mutable Poly,
+        row_byte: u8,
+        col: u64
+    )
+        requires col <= 5u64
+        terminates by 5u64 - col
+    {
+        transition {
+            col < 5u64 -> col_step(rho, vec_hat, a_poly, acc, row_byte, col),
+            _ -> {}
+        }
+
+        machine col_step(
+            rho: @[u8; 32],
+            vec_hat: @PolyVecL,
+            a_poly: @mutable Poly,
+            acc: @mutable Poly,
+            row_byte: u8,
+            col: u64
+        )
+            requires col < 5u64
+            terminates by 5u64 - col
+        {
+            |dsa_pack|::sample_a_poly(rho, row_byte, col as u8, a_poly);
+            |dsa_poly|::poly_pointwise_acc(@$a_poly, @vec_hat.polys[col], acc);
+            col_loop(rho, vec_hat, a_poly, acc, row_byte, col + 1u64);
+        }
+    }
+}
+
+// Compute mu = SHAKE256(tr || 0x00 || len(ctx) || ctx || msg, 64) for Pure ML-DSA.
+public machine compute_pure_mu(
+    tr: @[u8; 64],
+    message: @[u8],
+    context: @[u8],
+    mu_out: @mutable [u8; 64]
+)
+    requires context.length <= 255u64
+    reaches none
+{
+    mutable domain_prefix: [u8; 2];
+    domain_prefix[0u64] = 0u8;
+    domain_prefix[1u64] = context.length as u8;
+    mutable absorber: |shake|::Absorber = |shake|::start(|shake|::Variant::Shake256);
+    |shake|::update(@mutable absorber, @tr[..]);
+    |shake|::update(@mutable absorber, @domain_prefix[..]);
+    |shake|::update(@mutable absorber, context);
+    |shake|::update(@mutable absorber, message);
+    mutable reader: |shake|::Reader = |shake|::finish(move absorber);
+    |shake|::read(@mutable reader, @mutable mu_out[..]);
+    |shake|::close(move reader);
+}
+
+// FIPS 204 Algorithm 7: ML-DSA.Sign_internal from precomputed mu (externalMu = true).
+public machine sign_mu(
+    sk: @[u8; 4032],
+    mu: @[u8; 64],
+    rnd: @[u8; 32]
+) -> SignResult
+    reaches none
+{
+    mutable rho: [u8; 32];
+    mutable key_k: [u8; 32];
+    |dsa_pack|::copy_range(@sk[..], 0u64, @mutable rho[..], 0u64, 32u64);
+    |dsa_pack|::copy_range(@sk[..], 32u64, @mutable key_k[..], 0u64, 32u64);
+
+    // Unpack s1, s2, t0 and transform them to NTT domain once.
+    mutable s1_hat: PolyVecL;
+    mutable s2_hat: PolyVecK;
+    mutable t0_hat: PolyVecK;
+    unpack_s1_ntt(sk, @mutable s1_hat, 0u64);
+    unpack_s2_ntt(sk, @mutable s2_hat, 0u64);
+    unpack_t0_ntt(sk, @mutable t0_hat, 0u64);
+
+    // rho'' = SHAKE256(K || rnd || mu, 64).
+    mutable rho_dp_in: [u8; 128];
+    |dsa_pack|::copy_range(@key_k[..], 0u64, @mutable rho_dp_in[..], 0u64, 32u64);
+    |dsa_pack|::copy_range(@rnd[..], 0u64, @mutable rho_dp_in[..], 32u64, 32u64);
+    |dsa_pack|::copy_range(@mu[..], 0u64, @mutable rho_dp_in[..], 64u64, 64u64);
+    mutable rho_dp: [u8; 64];
+    |shake|::expand(|shake|::Variant::Shake256, @rho_dp_in[..], @mutable rho_dp[..]);
+
+    mutable sig: Signature;
+    let signed: bool8 = rejection_loop(@rho, @rho_dp, mu, @s1_hat, @s2_hat, @t0_hat, @mutable sig, 0u64);
+    |wipe|::wipe(@mutable key_k[..]);
+    |wipe|::wipe(@mutable rho_dp_in[..]);
+    |wipe|::wipe(@mutable rho_dp[..]);
+    |dsa_poly|::wipe_poly_vec_l(@mutable s1_hat);
+    |dsa_poly|::wipe_poly_vec_k(@mutable s2_hat);
+    |dsa_poly|::wipe_poly_vec_k(@mutable t0_hat);
+    transition signed {
+        true -> SignResult { status: Status::Success, signature: sig },
+        false -> SignResult { status: Status::SigningExhausted, .. }
+    }
+
+    machine unpack_s1_ntt(
+        sk: @[u8; 4032],
+        out: @mutable PolyVecL,
+        idx: u64
+    )
+        requires idx <= 5u64
+        terminates by 5u64 - idx
+    {
+        transition {
+            idx < 5u64 -> step(sk, out, idx),
+            _ -> {}
+        }
+
+        machine step(
+            sk: @[u8; 4032],
+            out: @mutable PolyVecL,
+            idx: u64
+        )
+            requires idx < 5u64
+            terminates by 5u64 - idx
+        {
+            |dsa_pack|::unpack_eta_poly(@sk[..], 128u64 + idx * 128u64, @mutable out.polys[idx]);
+            |dsa_poly|::ntt(@mutable out.polys[idx]);
+            unpack_s1_ntt(sk, out, idx + 1u64);
+        }
+    }
+
+    machine unpack_s2_ntt(
+        sk: @[u8; 4032],
+        out: @mutable PolyVecK,
+        idx: u64
+    )
+        requires idx <= 6u64
+        terminates by 6u64 - idx
+    {
+        transition {
+            idx < 6u64 -> step(sk, out, idx),
+            _ -> {}
+        }
+
+        machine step(
+            sk: @[u8; 4032],
+            out: @mutable PolyVecK,
+            idx: u64
+        )
+            requires idx < 6u64
+            terminates by 6u64 - idx
+        {
+            |dsa_pack|::unpack_eta_poly(@sk[..], 768u64 + idx * 128u64, @mutable out.polys[idx]);
+            |dsa_poly|::ntt(@mutable out.polys[idx]);
+            unpack_s2_ntt(sk, out, idx + 1u64);
+        }
+    }
+
+    machine unpack_t0_ntt(
+        sk: @[u8; 4032],
+        out: @mutable PolyVecK,
+        idx: u64
+    )
+        requires idx <= 6u64
+        terminates by 6u64 - idx
+    {
+        transition {
+            idx < 6u64 -> step(sk, out, idx),
+            _ -> {}
+        }
+
+        machine step(
+            sk: @[u8; 4032],
+            out: @mutable PolyVecK,
+            idx: u64
+        )
+            requires idx < 6u64
+            terminates by 6u64 - idx
+        {
+            |dsa_pack|::unpack_t0_poly(@sk[..], 1536u64 + idx * 416u64, @mutable out.polys[idx]);
+            |dsa_poly|::ntt(@mutable out.polys[idx]);
+            unpack_t0_ntt(sk, out, idx + 1u64);
+        }
+    }
+
+    machine rejection_loop(
+        rho: @[u8; 32],
+        rho_dp: @[u8; 64],
+        mu: @[u8; 64],
+        s1_hat: @PolyVecL,
+        s2_hat: @PolyVecK,
+        t0_hat: @PolyVecK,
+        sig_out: @mutable Signature,
+        attempt: u64
+    ) -> bool8
+        requires attempt <= 2048u64
+        terminates by 2048u64 - attempt
+    {
+        transition {
+            attempt < 2048u64 -> try_attempt(rho, rho_dp, mu, s1_hat, s2_hat, t0_hat, sig_out, attempt),
+            _ -> false
+        }
+
+        machine try_attempt(
+            rho: @[u8; 32],
+            rho_dp: @[u8; 64],
+            mu: @[u8; 64],
+            s1_hat: @PolyVecL,
+            s2_hat: @PolyVecK,
+            t0_hat: @PolyVecK,
+            sig_out: @mutable Signature,
+            attempt: u64
+        ) -> bool8
+            requires attempt < 2048u64
+            terminates by 2048u64 - attempt
+        {
+            let kappa: u16 = (attempt * 5u64) as u16;
+            mutable y_vec: PolyVecL;
+            sample_y_loop(rho_dp, kappa, @mutable y_vec, 0u64);
+            mutable y_hat: PolyVecL = y_vec;
+            ntt_l_loop(@mutable y_hat, 0u64);
+
+            // w = INTT(A_hat * y_hat)
+            mutable w_vec: PolyVecK;
+            mul_matrix_a_vec_l(rho, @y_hat, @mutable w_vec);
+            intt_k_loop(@mutable w_vec, 0u64);
+
+            // w1 = HighBits(w), encode w1 (768 bytes), c_tilde = SHAKE256(mu || w1_bytes, 48).
+            mutable w1_bytes: [u8; 768];
+            extract_w1_bytes(@w_vec, @mutable w1_bytes, 0u64);
+            mutable c_absorber: |shake|::Absorber = |shake|::start(|shake|::Variant::Shake256);
+            |shake|::update(@mutable c_absorber, @mu[..]);
+            |shake|::update(@mutable c_absorber, @w1_bytes[..]);
+            mutable c_reader: |shake|::Reader = |shake|::finish(move c_absorber);
+            mutable c_tilde: [u8; 48];
+            |shake|::read(@mutable c_reader, @mutable c_tilde[..]);
+            |shake|::close(move c_reader);
+
+            mutable c_hat: Poly;
+            |dsa_pack|::sample_in_ball(@c_tilde, @mutable c_hat);
+            |dsa_poly|::ntt(@mutable c_hat);
+
+            // z = y + INTT(c_hat * s1_hat); check ||z||_inf < gamma1 - beta = 524092.
+            mutable z_vec: PolyVecL;
+            let z_ok: bool8 = compute_and_check_z(@y_vec, @c_hat, s1_hat, @mutable z_vec, 0u64);
+            let accepted: bool8 = match z_ok {
+                false -> false,
+                true -> check_r0_and_hints(s2_hat, t0_hat, @w_vec, @c_hat, @c_tilde, @z_vec, sig_out)
+            };
+            |dsa_poly|::wipe_poly_vec_l(@mutable y_vec);
+            |dsa_poly|::wipe_poly_vec_l(@mutable y_hat);
+            transition accepted {
+                true -> true,
+                false -> rejection_loop(rho, rho_dp, mu, s1_hat, s2_hat, t0_hat, sig_out, attempt + 1u64)
+            }
+        }
+
+        machine check_r0_and_hints(
+            s2_hat: @PolyVecK,
+            t0_hat: @PolyVecK,
+            w_vec: @PolyVecK,
+            c_hat: @Poly,
+            c_tilde: @[u8; 48],
+            z_vec: @PolyVecL,
+            sig_out: @mutable Signature
+        ) -> bool8 {
+            // w_minus_cs2 = w - INTT(c_hat * s2_hat); check ||LowBits(w_minus_cs2)||_inf < gamma2 - beta = 261692.
+            mutable w_minus_cs2: PolyVecK;
+            let r0_ok: bool8 = compute_and_check_r0(w_vec, c_hat, s2_hat, @mutable w_minus_cs2, 0u64);
+            let ok: bool8 = match r0_ok {
+                false -> false,
+                true -> check_ct0_and_pack(t0_hat, @w_minus_cs2, c_hat, c_tilde, z_vec, sig_out)
+            };
+            ok
+        }
+
+        machine check_ct0_and_pack(
+            t0_hat: @PolyVecK,
+            w_minus_cs2: @PolyVecK,
+            c_hat: @Poly,
+            c_tilde: @[u8; 48],
+            z_vec: @PolyVecL,
+            sig_out: @mutable Signature
+        ) -> bool8 {
+            // ct0 = INTT(c_hat * t0_hat); check ||ct0||_inf < gamma2 and total hint weight <= omega = 55.
+            clear_hint_bytes(@mutable sig_out.bytes, 0u64);
+            let hint_total: u64 = compute_hints(w_minus_cs2, c_hat, t0_hat, @mutable sig_out.bytes, 0u64, 0u64);
+            transition hint_total <= OMEGA_MAX {
+                false -> false,
+                true -> finalize_sig(c_tilde, z_vec, sig_out)
+            }
+
+            machine finalize_sig(
+                c_tilde: @[u8; 48],
+                z_vec: @PolyVecL,
+                sig_out: @mutable Signature
+            ) -> bool8 {
+                |dsa_pack|::copy_range(@c_tilde[..], 0u64, @mutable sig_out.bytes[..], 0u64, 48u64);
+                pack_z_loop(z_vec, @mutable sig_out.bytes, 0u64);
+                true
+            }
+        }
+
+        machine sample_y_loop(
+            rho_dp: @[u8; 64],
+            kappa: u16,
+            out: @mutable PolyVecL,
+            idx: u64
+        )
+            requires idx <= 5u64
+            terminates by 5u64 - idx
+        {
+            transition {
+                idx < 5u64 -> step(rho_dp, kappa, out, idx),
+                _ -> {}
+            }
+
+            machine step(
+                rho_dp: @[u8; 64],
+                kappa: u16,
+                out: @mutable PolyVecL,
+                idx: u64
+            )
+                requires idx < 5u64
+                terminates by 5u64 - idx
+            {
+                |dsa_pack|::expand_mask_poly(rho_dp, kappa +% (idx as u16), @mutable out.polys[idx]);
+                sample_y_loop(rho_dp, kappa, out, idx + 1u64);
+            }
+        }
+
+        machine ntt_l_loop(
+            vec: @mutable PolyVecL,
+            idx: u64
+        )
+            requires idx <= 5u64
+            terminates by 5u64 - idx
+        {
+            transition {
+                idx < 5u64 -> step(vec, idx),
+                _ -> {}
+            }
+
+            machine step(
+                vec: @mutable PolyVecL,
+                idx: u64
+            )
+                requires idx < 5u64
+                terminates by 5u64 - idx
+            {
+                |dsa_poly|::ntt(@mutable vec.polys[idx]);
+                ntt_l_loop(vec, idx + 1u64);
+            }
+        }
+
+        machine intt_k_loop(
+            vec: @mutable PolyVecK,
+            idx: u64
+        )
+            requires idx <= 6u64
+            terminates by 6u64 - idx
+        {
+            transition {
+                idx < 6u64 -> step(vec, idx),
+                _ -> {}
+            }
+
+            machine step(
+                vec: @mutable PolyVecK,
+                idx: u64
+            )
+                requires idx < 6u64
+                terminates by 6u64 - idx
+            {
+                |dsa_poly|::intt(@mutable vec.polys[idx]);
+                intt_k_loop(vec, idx + 1u64);
+            }
+        }
+
+        machine extract_w1_bytes(
+            w_vec: @PolyVecK,
+            out: @mutable [u8; 768],
+            row: u64
+        )
+            requires row <= 6u64
+            terminates by 6u64 - row
+        {
+            transition {
+                row < 6u64 -> step(w_vec, out, row),
+                _ -> {}
+            }
+
+            machine step(
+                w_vec: @PolyVecK,
+                out: @mutable [u8; 768],
+                row: u64
+            )
+                requires row < 6u64
+                terminates by 6u64 - row
+            {
+                mutable w1_poly: Poly;
+                high_bits_poly(@w_vec.polys[row], @mutable w1_poly, 0u64);
+                |dsa_pack|::pack_w1_poly(@w1_poly, @mutable out[..], row * 128u64);
+                extract_w1_bytes(w_vec, out, row + 1u64);
+            }
+        }
+
+        machine high_bits_poly(
+            src: @Poly,
+            dst: @mutable Poly,
+            idx: u64
+        )
+            requires idx <= 256u64
+            terminates by 256u64 - idx
+        {
+            transition {
+                idx < 256u64 -> step(src, dst, idx),
+                _ -> {}
+            }
+
+            machine step(
+                src: @Poly,
+                dst: @mutable Poly,
+                idx: u64
+            )
+                requires idx < 256u64
+                terminates by 256u64 - idx
+            {
+                dst.coeffs[idx] = CoeffQ {
+                    value: |dsa_poly|::high_bits(|dsa_poly|::get_coeff(src, idx))
+                };
+                high_bits_poly(src, dst, idx + 1u64);
+            }
+        }
+
+        machine compute_and_check_z(
+            y_vec: @PolyVecL,
+            c_hat: @Poly,
+            s1_hat: @PolyVecL,
+            z_out: @mutable PolyVecL,
+            col: u64
+        ) -> bool8
+            requires col <= 5u64
+            terminates by 5u64 - col
+        {
+            transition {
+                col < 5u64 -> z_step(y_vec, c_hat, s1_hat, z_out, col),
+                _ -> true
+            }
+
+            machine z_step(
+                y_vec: @PolyVecL,
+                c_hat: @Poly,
+                s1_hat: @PolyVecL,
+                z_out: @mutable PolyVecL,
+                col: u64
+            ) -> bool8
+                requires col < 5u64
+                terminates by 5u64 - col
+            {
+                mutable cs1: Poly;
+                |dsa_poly|::poly_pointwise_mul(c_hat, @s1_hat.polys[col], @mutable cs1);
+                |dsa_poly|::intt(@mutable cs1);
+                |dsa_poly|::poly_add(@y_vec.polys[col], @cs1, @mutable z_out.polys[col]);
+                let ok: bool8 = |dsa_poly|::poly_norm_lt(@z_out.polys[col], GAMMA1 - BETA);
+                transition ok {
+                    true -> compute_and_check_z(y_vec, c_hat, s1_hat, z_out, col + 1u64),
+                    false -> false
+                }
+            }
+        }
+
+        machine compute_and_check_r0(
+            w_vec: @PolyVecK,
+            c_hat: @Poly,
+            s2_hat: @PolyVecK,
+            out: @mutable PolyVecK,
+            row: u64
+        ) -> bool8
+            requires row <= 6u64
+            terminates by 6u64 - row
+        {
+            transition {
+                row < 6u64 -> r0_step(w_vec, c_hat, s2_hat, out, row),
+                _ -> true
+            }
+
+            machine r0_step(
+                w_vec: @PolyVecK,
+                c_hat: @Poly,
+                s2_hat: @PolyVecK,
+                out: @mutable PolyVecK,
+                row: u64
+            ) -> bool8
+                requires row < 6u64
+                terminates by 6u64 - row
+            {
+                mutable cs2: Poly;
+                |dsa_poly|::poly_pointwise_mul(c_hat, @s2_hat.polys[row], @mutable cs2);
+                |dsa_poly|::intt(@mutable cs2);
+                |dsa_poly|::poly_sub(@w_vec.polys[row], @cs2, @mutable out.polys[row]);
+                let ok: bool8 = check_lowbits_norm(@out.polys[row], 0u64, 0u8) == 0u8;
+                transition ok {
+                    true -> compute_and_check_r0(w_vec, c_hat, s2_hat, out, row + 1u64),
+                    false -> false
+                }
+            }
+
+            machine check_lowbits_norm(
+                poly: @Poly,
+                idx: u64,
+                bad_acc: u8
+            ) -> u8
+                requires idx <= 256u64
+                terminates by 256u64 - idx
+            {
+                transition {
+                    idx < 256u64 -> step(poly, idx, bad_acc),
+                    _ -> bad_acc
+                }
+
+                machine step(
+                    poly: @Poly,
+                    idx: u64,
+                    bad_acc: u8
+                ) -> u8
+                    requires idx < 256u64
+                    terminates by 256u64 - idx
+                {
+                    let d: DecomposeResult = |dsa_poly|::decompose(|dsa_poly|::get_coeff(poly, idx));
+                    let too_low: u8 = (d.low_biased <= BETA) as u8;
+                    let too_high: u8 = (d.low_biased >= TWO_GAMMA2 - BETA) as u8;
+                    check_lowbits_norm(poly, idx + 1u64, bad_acc | too_low | too_high)
+                }
+            }
+        }
+
+        machine clear_hint_bytes(
+            sig: @mutable [u8; 3309],
+            idx: u64
+        )
+            requires idx <= 61u64
+            terminates by 61u64 - idx
+        {
+            transition {
+                idx < 61u64 -> step(sig, idx),
+                _ -> {}
+            }
+
+            machine step(
+                sig: @mutable [u8; 3309],
+                idx: u64
+            )
+                requires idx < 61u64
+                terminates by 61u64 - idx
+            {
+                sig[3248u64 + idx] = 0u8;
+                clear_hint_bytes(sig, idx + 1u64);
+            }
+        }
+
+        // Returns total hint count <= 55 on success, or 99 on ||ct0||_inf >= gamma2 or hint overflow.
+        machine compute_hints(
+            w_minus_cs2: @PolyVecK,
+            c_hat: @Poly,
+            t0_hat: @PolyVecK,
+            sig: @mutable [u8; 3309],
+            row: u64,
+            cursor: u64
+        ) -> u64
+            requires row <= 6u64 && cursor <= 55u64
+            terminates by 6u64 - row
+        {
+            transition {
+                row < 6u64 -> hint_row_step(w_minus_cs2, c_hat, t0_hat, sig, row, cursor),
+                _ -> cursor
+            }
+
+            machine hint_row_step(
+                w_minus_cs2: @PolyVecK,
+                c_hat: @Poly,
+                t0_hat: @PolyVecK,
+                sig: @mutable [u8; 3309],
+                row: u64,
+                cursor: u64
+            ) -> u64
+                requires row < 6u64 && cursor <= 55u64
+                terminates by 6u64 - row
+            {
+                mutable ct0: Poly;
+                |dsa_poly|::poly_pointwise_mul(c_hat, @t0_hat.polys[row], @mutable ct0);
+                |dsa_poly|::intt(@mutable ct0);
+                let ct0_ok: bool8 = |dsa_poly|::poly_norm_lt(@ct0, GAMMA2);
+                transition ct0_ok {
+                    false -> 99u64,
+                    true -> scan_row_hints(w_minus_cs2, c_hat, t0_hat, @ct0, sig, row, cursor)
+                }
+            }
+
+            machine scan_row_hints(
+                w_minus_cs2: @PolyVecK,
+                c_hat: @Poly,
+                t0_hat: @PolyVecK,
+                ct0: @Poly,
+                sig: @mutable [u8; 3309],
+                row: u64,
+                cursor: u64
+            ) -> u64
+                requires row < 6u64 && cursor <= 55u64
+                terminates by 6u64 - row
+            {
+                // MakeHint(-ct0, w - cs2 + ct0) per FIPS 204 Algorithm 7 line 26.
+                let next_cursor: u64 = coeff_hints(@w_minus_cs2.polys[row], ct0, sig, 0u64, cursor);
+                transition next_cursor <= OMEGA_MAX {
+                    false -> 99u64,
+                    true -> store_row_end(w_minus_cs2, c_hat, t0_hat, sig, row, next_cursor)
+                }
+
+                machine store_row_end(
+                    w_minus_cs2: @PolyVecK,
+                    c_hat: @Poly,
+                    t0_hat: @PolyVecK,
+                    sig: @mutable [u8; 3309],
+                    row: u64,
+                    next_cursor: u64
+                ) -> u64
+                    requires row < 6u64 && next_cursor <= 55u64
+                    terminates by 6u64 - row
+                {
+                    sig[3303u64 + row] = next_cursor as u8;
+                    compute_hints(w_minus_cs2, c_hat, t0_hat, sig, row + 1u64, next_cursor)
+                }
+            }
+
+            machine coeff_hints(
+                r_poly: @Poly,
+                ct0: @Poly,
+                sig: @mutable [u8; 3309],
+                idx: u64,
+                cursor: u64
+            ) -> u64
+                requires idx <= 256u64 && cursor <= 55u64
+                terminates by 256u64 - idx
+            {
+                transition {
+                    idx < 256u64 -> coeff_hint_step(r_poly, ct0, sig, idx, cursor),
+                    _ -> cursor
+                }
+
+                machine coeff_hint_step(
+                    r_poly: @Poly,
+                    ct0: @Poly,
+                    sig: @mutable [u8; 3309],
+                    idx: u64,
+                    cursor: u64
+                ) -> u64
+                    requires idx < 256u64 && cursor <= 55u64
+                    terminates by 256u64 - idx
+                {
+                    let ct0_val: u32 = |dsa_poly|::get_coeff(ct0, idx);
+                    let r_plus_ct0: u32 = |dsa_poly|::add_mod_q(|dsa_poly|::get_coeff(r_poly, idx), ct0_val);
+                    let hint: u8 = |dsa_poly|::make_hint(|dsa_poly|::neg_mod_q(ct0_val), r_plus_ct0);
+                    transition hint == 1u8 {
+                        false -> coeff_hints(r_poly, ct0, sig, idx + 1u64, cursor),
+                        true -> emit_hint_index(r_poly, ct0, sig, idx, cursor)
+                    }
+                }
+
+                machine emit_hint_index(
+                    r_poly: @Poly,
+                    ct0: @Poly,
+                    sig: @mutable [u8; 3309],
+                    idx: u64,
+                    cursor: u64
+                ) -> u64
+                    requires idx < 256u64 && cursor <= 55u64
+                    terminates by 256u64 - idx
+                {
+                    transition cursor < OMEGA_MAX {
+                        false -> 99u64,
+                        true -> write_hint(r_poly, ct0, sig, idx, cursor)
+                    }
+
+                    machine write_hint(
+                        r_poly: @Poly,
+                        ct0: @Poly,
+                        sig: @mutable [u8; 3309],
+                        idx: u64,
+                        cursor: u64
+                    ) -> u64
+                        requires idx < 256u64 && cursor < 55u64
+                        terminates by 256u64 - idx
+                    {
+                        sig[3248u64 + cursor] = idx as u8;
+                        coeff_hints(r_poly, ct0, sig, idx + 1u64, cursor + 1u64)
+                    }
+                }
+            }
+        }
+
+        machine pack_z_loop(
+            z_vec: @PolyVecL,
+            sig: @mutable [u8; 3309],
+            col: u64
+        )
+            requires col <= 5u64
+            terminates by 5u64 - col
+        {
+            transition {
+                col < 5u64 -> step(z_vec, sig, col),
+                _ -> {}
+            }
+
+            machine step(
+                z_vec: @PolyVecL,
+                sig: @mutable [u8; 3309],
+                col: u64
+            )
+                requires col < 5u64
+                terminates by 5u64 - col
+            {
+                |dsa_pack|::pack_gamma1_poly(@z_vec.polys[col], @mutable sig[..], 48u64 + col * 640u64);
+                pack_z_loop(z_vec, sig, col + 1u64);
+            }
+        }
+    }
+}
+
+// FIPS 204 Algorithm 7: ML-DSA.Sign_internal(sk, M', rnd) (externalMu = false).
+public machine sign_internal(
+    sk: @[u8; 4032],
+    message: @[u8],
+    rnd: @[u8; 32]
+) -> SignResult
+    reaches none
+{
+    mutable absorber: |shake|::Absorber = |shake|::start(|shake|::Variant::Shake256);
+    |shake|::update(@mutable absorber, @sk[64u64..128u64]);
+    |shake|::update(@mutable absorber, message);
+    mutable reader: |shake|::Reader = |shake|::finish(move absorber);
+    mutable mu: [u8; 64];
+    |shake|::read(@mutable reader, @mutable mu[..]);
+    |shake|::close(move reader);
+    sign_mu(sk, @mu, rnd)
+}
+
+// FIPS 204 Algorithm 2: Pure ML-DSA.Sign(sk, M, ctx, rnd).
+public machine sign_pure(
+    sk: @[u8; 4032],
+    message: @[u8],
+    context: @[u8],
+    rnd: @[u8; 32]
+) -> SignResult
+    reaches none
+{
+    transition context.length <= 255u64 {
+        false -> SignResult { status: Status::ContextTooLong, .. },
+        true -> run_pure(sk, message, context, rnd)
+    }
+
+    machine run_pure(
+        sk: @[u8; 4032],
+        message: @[u8],
+        context: @[u8],
+        rnd: @[u8; 32]
+    ) -> SignResult
+        requires context.length <= 255u64
+    {
+        mutable tr: [u8; 64];
+        |dsa_pack|::copy_range(@sk[..], 64u64, @mutable tr[..], 0u64, 64u64);
+        mutable mu: [u8; 64];
+        compute_pure_mu(@tr, message, context, @mutable mu);
+        sign_mu(sk, @mu, rnd)
+    }
+}
+
+// FIPS 204 Algorithm 8: ML-DSA.Verify_internal from precomputed mu (externalMu = true).
+public machine verify_mu(
+    pk: @PublicKey,
+    mu: @[u8; 64],
+    signature: @Signature
+) -> bool8
+    reaches none
+{
+    mutable hints: [[u8; 256]; 6];
+    let hints_ok: bool8 = |dsa_pack|::unpack_hints_strict(@signature.bytes, @mutable hints);
+    let ok: bool8 = match hints_ok {
+        false -> false,
+        true -> verify_after_hints(pk, mu, signature, @hints)
+    };
+    ok
+
+    machine verify_after_hints(
+        pk: @PublicKey,
+        mu: @[u8; 64],
+        signature: @Signature,
+        hints: @[[u8; 256]; 6]
+    ) -> bool8 {
+        mutable z_vec: PolyVecL;
+        let z_ok: bool8 = unpack_and_check_z(@signature.bytes, @mutable z_vec, 0u64);
+        let ok: bool8 = match z_ok {
+            false -> false,
+            true -> verify_reconstruct(pk, mu, signature, hints, @z_vec)
+        };
+        ok
+    }
+
+    machine unpack_and_check_z(
+        sig: @[u8; 3309],
+        z_out: @mutable PolyVecL,
+        col: u64
+    ) -> bool8
+        requires col <= 5u64
+        terminates by 5u64 - col
+    {
+        transition {
+            col < 5u64 -> step(sig, z_out, col),
+            _ -> true
+        }
+
+        machine step(
+            sig: @[u8; 3309],
+            z_out: @mutable PolyVecL,
+            col: u64
+        ) -> bool8
+            requires col < 5u64
+            terminates by 5u64 - col
+        {
+            |dsa_pack|::unpack_gamma1_poly(@sig[..], 48u64 + col * 640u64, @mutable z_out.polys[col]);
+            let ok: bool8 = |dsa_poly|::poly_norm_lt(@z_out.polys[col], GAMMA1 - BETA);
+            transition ok {
+                true -> unpack_and_check_z(sig, z_out, col + 1u64),
+                false -> false
+            }
+        }
+    }
+
+    machine verify_reconstruct(
+        pk: @PublicKey,
+        mu: @[u8; 64],
+        signature: @Signature,
+        hints: @[[u8; 256]; 6],
+        z_vec: @PolyVecL
+    ) -> bool8 {
+        mutable rho: [u8; 32];
+        |dsa_pack|::copy_range(@pk.bytes[..], 0u64, @mutable rho[..], 0u64, 32u64);
+
+        mutable c_tilde: [u8; 48];
+        |dsa_pack|::copy_range(@signature.bytes[..], 0u64, @mutable c_tilde[..], 0u64, 48u64);
+        mutable c_hat: Poly;
+        |dsa_pack|::sample_in_ball(@c_tilde, @mutable c_hat);
+        |dsa_poly|::ntt(@mutable c_hat);
+
+        mutable z_hat: PolyVecL = $z_vec;
+        ntt_z_loop(@mutable z_hat, 0u64);
+
+        // Az = A_hat * z_hat
+        mutable az_hat: PolyVecK;
+        mul_matrix_a_vec_l(@rho, @z_hat, @mutable az_hat);
+
+        // For each row i: w'_approx[i] = INTT(Az[i] - c_hat * NTT(t1[i] * 2^13)), w1'[i] = UseHint(h[i], w'_approx[i]).
+        mutable w1_bytes: [u8; 768];
+        reconstruct_rows(@pk.bytes, @az_hat, @c_hat, hints, @mutable w1_bytes, 0u64);
+
+        // c_tilde' = SHAKE256(mu || w1_bytes, 48)
+        mutable absorber: |shake|::Absorber = |shake|::start(|shake|::Variant::Shake256);
+        |shake|::update(@mutable absorber, @mu[..]);
+        |shake|::update(@mutable absorber, @w1_bytes[..]);
+        mutable reader: |shake|::Reader = |shake|::finish(move absorber);
+        mutable c_tilde_check: [u8; 48];
+        |shake|::read(@mutable reader, @mutable c_tilde_check[..]);
+        |shake|::close(move reader);
+        |dsa_pack|::equal48(@c_tilde, @c_tilde_check)
+    }
+
+    machine ntt_z_loop(
+        z_hat: @mutable PolyVecL,
+        col: u64
+    )
+        requires col <= 5u64
+        terminates by 5u64 - col
+    {
+        transition {
+            col < 5u64 -> step(z_hat, col),
+            _ -> {}
+        }
+
+        machine step(
+            z_hat: @mutable PolyVecL,
+            col: u64
+        )
+            requires col < 5u64
+            terminates by 5u64 - col
+        {
+            |dsa_poly|::ntt(@mutable z_hat.polys[col]);
+            ntt_z_loop(z_hat, col + 1u64);
+        }
+    }
+
+    machine reconstruct_rows(
+        pk_bytes: @[u8; 1952],
+        az_hat: @PolyVecK,
+        c_hat: @Poly,
+        hints: @[[u8; 256]; 6],
+        w1_bytes: @mutable [u8; 768],
+        row: u64
+    )
+        requires row <= 6u64
+        terminates by 6u64 - row
+    {
+        transition {
+            row < 6u64 -> row_step(pk_bytes, az_hat, c_hat, hints, w1_bytes, row),
+            _ -> {}
+        }
+
+        machine row_step(
+            pk_bytes: @[u8; 1952],
+            az_hat: @PolyVecK,
+            c_hat: @Poly,
+            hints: @[[u8; 256]; 6],
+            w1_bytes: @mutable [u8; 768],
+            row: u64
+        )
+            requires row < 6u64
+            terminates by 6u64 - row
+        {
+            mutable t1_hat: Poly;
+            |dsa_pack|::unpack_t1_shifted_poly(@pk_bytes[..], 32u64 + row * 320u64, @mutable t1_hat);
+            |dsa_poly|::ntt(@mutable t1_hat);
+            mutable ct1_hat: Poly;
+            |dsa_poly|::poly_pointwise_mul(c_hat, @t1_hat, @mutable ct1_hat);
+            mutable w_approx: Poly;
+            |dsa_poly|::poly_sub(@az_hat.polys[row], @ct1_hat, @mutable w_approx);
+            |dsa_poly|::intt(@mutable w_approx);
+            mutable w1_poly: Poly;
+            apply_hints(@w_approx, @hints[row], @mutable w1_poly, 0u64);
+            |dsa_pack|::pack_w1_poly(@w1_poly, @mutable w1_bytes[..], row * 128u64);
+            reconstruct_rows(pk_bytes, az_hat, c_hat, hints, w1_bytes, row + 1u64);
+        }
+
+        machine apply_hints(
+            w_approx: @Poly,
+            hint_row: @[u8; 256],
+            w1_out: @mutable Poly,
+            idx: u64
+        )
+            requires idx <= 256u64
+            terminates by 256u64 - idx
+        {
+            transition {
+                idx < 256u64 -> step(w_approx, hint_row, w1_out, idx),
+                _ -> {}
+            }
+
+            machine step(
+                w_approx: @Poly,
+                hint_row: @[u8; 256],
+                w1_out: @mutable Poly,
+                idx: u64
+            )
+                requires idx < 256u64
+                terminates by 256u64 - idx
+            {
+                let h_bit: u8 = (hint_row[idx] != 0u8) as u8;
+                let w1_val: u32 = |dsa_poly|::use_hint(h_bit, |dsa_poly|::get_coeff(w_approx, idx));
+                w1_out.coeffs[idx] = CoeffQ { value: w1_val };
+                apply_hints(w_approx, hint_row, w1_out, idx + 1u64);
+            }
+        }
+    }
+}
+
+// FIPS 204 Algorithm 8: ML-DSA.Verify_internal(pk, M', sig) (externalMu = false).
+public machine verify_internal(
+    pk: @PublicKey,
+    message: @[u8],
+    signature: @Signature
+) -> bool8
+    reaches none
+{
+    mutable tr: [u8; 64];
+    |shake|::expand(|shake|::Variant::Shake256, @pk.bytes[..], @mutable tr[..]);
+    mutable absorber: |shake|::Absorber = |shake|::start(|shake|::Variant::Shake256);
+    |shake|::update(@mutable absorber, @tr[..]);
+    |shake|::update(@mutable absorber, message);
+    mutable reader: |shake|::Reader = |shake|::finish(move absorber);
+    mutable mu: [u8; 64];
+    |shake|::read(@mutable reader, @mutable mu[..]);
+    |shake|::close(move reader);
+    verify_mu(pk, @mu, signature)
+}
+
+// FIPS 204 Algorithm 3: Pure ML-DSA.Verify(pk, M, sig, ctx).
+public machine verify_pure(
+    pk: @PublicKey,
+    message: @[u8],
+    context: @[u8],
+    signature: @Signature
+) -> bool8
+    reaches none
+{
+    transition context.length <= 255u64 {
+        false -> false,
+        true -> run_verify(pk, message, context, signature)
+    }
+
+    machine run_verify(
+        pk: @PublicKey,
+        message: @[u8],
+        context: @[u8],
+        signature: @Signature
+    ) -> bool8
+        requires context.length <= 255u64
+    {
+        mutable tr: [u8; 64];
+        |shake|::expand(|shake|::Variant::Shake256, @pk.bytes[..], @mutable tr[..]);
+        mutable mu: [u8; 64];
+        compute_pure_mu(@tr, message, context, @mutable mu);
+        verify_mu(pk, @mu, signature)
+    }
+}

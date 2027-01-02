@@ -170,7 +170,8 @@ machine shani_schedule(
     w2: @[u32; 4],
     w3: @[u32; 4]
 ) -> [u32; 4]
-    requires |x86|::cpu_supports(|x86|::Feature::ShaNi) && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Sha2))
+    requires |x86|::cpu_supports(|x86|::Feature::ShaNi)
+    requires !|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Sha2)
     reaches none
 {
     mutable cur: [u32; 4] = w0;
@@ -187,7 +188,8 @@ public machine compress_x86_hw(
     state: @mutable [u32; 8],
     block: @[u8]
 )
-    requires |x86|::cpu_supports(|x86|::Feature::ShaNi) && (!|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Sha2))
+    requires |x86|::cpu_supports(|x86|::Feature::ShaNi)
+    requires !|arm|::cpu_supports(|arm|::Feature::Neon) || |arm|::cpu_supports(|arm|::Feature::Sha2)
     requires block.length == 64u64
     reaches none
 {

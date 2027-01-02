@@ -14,8 +14,11 @@ public data Variant [copy] {
 }
 
 // State the variant-to-width mapping independently of the implementation.
-public let has_width(variant: Variant, length: u64): |proof|::Strict<0> = ((variant in Variant::Sha3_224) == (length == 28)) && ((variant in Variant::Sha3_256) == (length == 32))
-    && ((variant in Variant::Sha3_384) == (length == 48)) && ((variant in Variant::Sha3_512) == (length == 64));
+public machine has_width(
+    variant: Variant,
+    length: u64
+) -> |proof|::Strict<0> = ((variant in Variant::Sha3_224) == (length == 28)) && ((variant in Variant::Sha3_256) == (length == 32)) && ((variant in Variant::Sha3_384) == (length == 48))
+    && ((variant in Variant::Sha3_512) == (length == 64));
 
 public data Stream [linear]
     requires self.sponge in |domains|::Absorbing

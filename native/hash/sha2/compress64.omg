@@ -138,12 +138,28 @@ machine begin_rounds(
 
 // FIPS 180-4 section 5.2.2. The selected word is interpreted in
 // mathematical integers so the byte weights have no implicit wrap.
-let represents(schedule: @[u64; 80], block: @[u8], slot: u64): |proof|::Strict<0> = embed(schedule[slot]) == embed(block[slot * 8]) * 72057594037927936 + embed(block[slot * 8 + 1]) * 281474976710656 + embed(block[slot * 8 + 2]) * 1099511627776 + embed(block[slot * 8 + 3]) * 4294967296 + embed(block[slot * 8 + 4]) * 16777216 + embed(block[slot * 8 + 5]) * 65536 + embed(block[slot * 8 + 6]) * 256 + embed(block[slot * 8 + 7]);
+machine represents(
+    schedule: @[u64; 80],
+    block: @[u8],
+    slot: u64
+) -> |proof|::Strict<0> = embed(schedule[slot]) == embed(block[slot * 8]) * 72057594037927936 + embed(block[slot * 8 + 1]) * 281474976710656 + embed(block[slot * 8 + 2]) * 1099511627776 + embed(block[slot * 8 + 3]) * 4294967296 + embed(block[slot * 8 + 4]) * 16777216 + embed(block[slot * 8 + 5]) * 65536 + embed(block[slot * 8 + 6]) * 256 + embed(block[slot * 8 + 7]);
 
-let sources(target: u64, recent: u64, middle: u64, earlier: u64, distant: u64): |proof|::Strict<0> = recent == target -2 && middle == target -7
-    && earlier == target -15 && distant == target -16;
+machine sources(
+    target: u64,
+    recent: u64,
+    middle: u64,
+    earlier: u64,
+    distant: u64
+) -> |proof|::Strict<0> = recent == target -2 && middle == target -7 && earlier == target -15 && distant == target -16;
 
-let expanded(schedule: @[u64; 80], target: u64, recent: u64, middle: u64, earlier: u64, distant: u64): |proof|::Strict<0> = schedule[target] == small_one(schedule[recent]) +% schedule[middle] +% small_zero(schedule[earlier]) +% schedule[distant];
+machine expanded(
+    schedule: @[u64; 80],
+    target: u64,
+    recent: u64,
+    middle: u64,
+    earlier: u64,
+    distant: u64
+) -> |proof|::Strict<0> = schedule[target] == small_one(schedule[recent]) +% schedule[middle] +% small_zero(schedule[earlier]) +% schedule[distant];
 
 machine prepare_schedule(
     schedule: @mutable [u64; 80],
@@ -313,12 +329,33 @@ machine expand_word(
     schedule[position] = scheduled;
 }
 
-let small_zero(word: u64): u64 = ((word >> 1) | (word <<% 63)) ^ ((word >> 8) | (word <<% 56)) ^ (word >> 7);
-let small_one(word: u64): u64 = ((word >> 19) | (word <<% 45)) ^ ((word >> 61) | (word <<% 3)) ^ (word >> 6);
-let large_zero(word: u64): u64 = ((word >> 28) | (word <<% 36)) ^ ((word >> 34) | (word <<% 30)) ^ ((word >> 39) | (word <<% 25));
-let large_one(word: u64): u64 = ((word >> 14) | (word <<% 50)) ^ ((word >> 18) | (word <<% 46)) ^ ((word >> 41) | (word <<% 23));
-let selection(selector: u64, when_set: u64, when_clear: u64): u64 = (selector & when_set) ^ ((selector ^ 0xffffffffffffffffu64) & when_clear);
-let vote(first: u64, second: u64, third: u64): u64 = (first & second) ^ (first & third) ^ (second & third);
+machine small_zero(
+    word: u64
+) -> u64 = ((word >> 1) | (word <<% 63)) ^ ((word >> 8) | (word <<% 56)) ^ (word >> 7);
+
+machine small_one(
+    word: u64
+) -> u64 = ((word >> 19) | (word <<% 45)) ^ ((word >> 61) | (word <<% 3)) ^ (word >> 6);
+
+machine large_zero(
+    word: u64
+) -> u64 = ((word >> 28) | (word <<% 36)) ^ ((word >> 34) | (word <<% 30)) ^ ((word >> 39) | (word <<% 25));
+
+machine large_one(
+    word: u64
+) -> u64 = ((word >> 14) | (word <<% 50)) ^ ((word >> 18) | (word <<% 46)) ^ ((word >> 41) | (word <<% 23));
+
+machine selection(
+    selector: u64,
+    when_set: u64,
+    when_clear: u64
+) -> u64 = (selector & when_set) ^ ((selector ^ 0xffffffffffffffffu64) & when_clear);
+
+machine vote(
+    first: u64,
+    second: u64,
+    third: u64
+) -> u64 = (first & second) ^ (first & third) ^ (second & third);
 
 machine schedule_word(
     schedule: @[u64; 80],
@@ -358,12 +395,20 @@ machine majority(
 
 // FIPS 180-4 section 6.4.2, T1 and T2. Position selects both
 // the constant and the expanded message word.
-let choice_term(fifth: u64, sixth: u64, seventh: u64, eighth: u64, constant: u64, scheduled: u64): u64 = eighth +% large_one(fifth) +% selection(
-    fifth,
-    sixth,
-    seventh
-) +% constant +% scheduled;
-let majority_term(first: u64, second: u64, third: u64): u64 = large_zero(first) +% vote(first, second, third);
+machine choice_term(
+    fifth: u64,
+    sixth: u64,
+    seventh: u64,
+    eighth: u64,
+    constant: u64,
+    scheduled: u64
+) -> u64 = eighth +% large_one(fifth) +% selection(fifth, sixth, seventh) +% constant +% scheduled;
+
+machine majority_term(
+    first: u64,
+    second: u64,
+    third: u64
+) -> u64 = large_zero(first) +% vote(first, second, third);
 
 data WorkingWords [copy] {
     first: u64;

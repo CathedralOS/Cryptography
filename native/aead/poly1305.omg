@@ -42,24 +42,57 @@ data ClampedR [copy] {
     s4: u64;
 }
 
-let reduced_limbs(value: Limbs): |proof|::Strict<0> = value.l0 < 67108864 && value.l1 < 67109120 && value.l2 < 67108864 && value.l3 < 67108864
-    && value.l4 < 67108864;
+machine reduced_limbs(
+    value: Limbs
+) -> |proof|::Strict<0> = value.l0 < 67108864 && value.l1 < 67109120 && value.l2 < 67108864 && value.l3 < 67108864 && value.l4 < 67108864;
 
-let tight_limbs(value: Limbs): |proof|::Strict<0> = value.l0 < 67108864 && value.l1 < 67108864 && value.l2 < 67108864 && value.l3 < 67108864 && value.l4 < 67108864;
+machine tight_limbs(
+    value: Limbs
+) -> |proof|::Strict<0> = value.l0 < 67108864 && value.l1 < 67108864 && value.l2 < 67108864 && value.l3 < 67108864 && value.l4 < 67108864;
 
 // For 5 tight 26-bit limbs (each < 2^26), eval(v) < 2^130 - 5 holds iff the
 // limbs do not lie in the 5-element tail [2^130 - 5, 2^130).
-let canonical_mod_p(value: Limbs): |proof|::Strict<0> = tight_limbs(value) && (value.l4 < 67108863 || value.l3 < 67108863 || value.l2 < 67108863
-    || value.l1 < 67108863 || value.l0 < 67108859);
+machine canonical_mod_p(
+    value: Limbs
+) -> |proof|::Strict<0> = tight_limbs(value) && (value.l4 < 67108863 || value.l3 < 67108863 || value.l2 < 67108863 || value.l1 < 67108863 || value.l0 < 67108859);
 
-let clamped_bounds(key_r: ClampedR): |proof|::Strict<0> = key_r.r0 < 67108864 && key_r.r1 < 67108864 && key_r.r2 < 67108864 && key_r.r3 < 67108864
-    && key_r.r4 < 16777216 && key_r.s1 == key_r.r1 * 5 && key_r.s2 == key_r.r2 * 5 && key_r.s3 == key_r.r3 * 5 && key_r.s4 == key_r.r4 * 5;
+machine clamped_bounds(
+    key_r: ClampedR
+) -> |proof|::Strict<0> = key_r.r0 < 67108864 && key_r.r1 < 67108864 && key_r.r2 < 67108864 && key_r.r3 < 67108864 && key_r.r4 < 16777216 && key_r.s1 == key_r.r1 * 5
+    && key_r.s2 == key_r.r2 * 5 && key_r.s3 == key_r.r3 * 5 && key_r.s4 == key_r.r4 * 5;
 
-let limbs_eq_le4(l0: u64, l1: u64, l2: u64, l3: u64, l4: u64, w0: u64, w1: u64, w2: u64, w3: u64, hibit: u64): |proof|::Strict<0> = embed(l0) + embed(l1) * 67108864 + embed(l2) * 67108864 * 67108864 + embed(l3) * 67108864 * 67108864 * 67108864 + embed(l4) * 67108864 * 67108864 * 67108864 * 67108864 == embed(w0) + embed(w1) * 4294967296 + embed(w2) * 4294967296 * 4294967296 + embed(w3) * 4294967296 * 4294967296 * 4294967296 + embed(hibit) * 67108864 * 67108864 * 67108864 * 67108864;
+machine limbs_eq_le4(
+    l0: u64,
+    l1: u64,
+    l2: u64,
+    l3: u64,
+    l4: u64,
+    w0: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64,
+    hibit: u64
+) -> |proof|::Strict<0> = embed(l0) + embed(l1) * 67108864 + embed(l2) * 67108864 * 67108864 + embed(l3) * 67108864 * 67108864 * 67108864 + embed(l4) * 67108864 * 67108864 * 67108864 * 67108864 == embed(w0) + embed(w1) * 4294967296 + embed(w2) * 4294967296 * 4294967296 + embed(w3) * 4294967296 * 4294967296 * 4294967296 + embed(hibit) * 67108864 * 67108864 * 67108864 * 67108864;
 
-let mod_p_low(a0: u64, a1: u64, b0: u64, b1: u64, mid_carry: u64, folded_carry: u64): |proof|::Strict<0> = embed(a0) + embed(a1) * 67108864 + embed(folded_carry) * 5 == embed(b0) + embed(b1) * 67108864 + embed(mid_carry) * 67108864 * 67108864;
+machine mod_p_low(
+    a0: u64,
+    a1: u64,
+    b0: u64,
+    b1: u64,
+    mid_carry: u64,
+    folded_carry: u64
+) -> |proof|::Strict<0> = embed(a0) + embed(a1) * 67108864 + embed(folded_carry) * 5 == embed(b0) + embed(b1) * 67108864 + embed(mid_carry) * 67108864 * 67108864;
 
-let mod_p_high(a2: u64, a3: u64, a4: u64, b2: u64, b3: u64, b4: u64, mid_carry: u64, folded_carry: u64): |proof|::Strict<0> = embed(mid_carry) + embed(a2) + embed(a3) * 67108864 + embed(a4) * 67108864 * 67108864 == embed(b2) + embed(b3) * 67108864 + embed(b4) * 67108864 * 67108864 + embed(folded_carry) * 67108864 * 67108864 * 67108864;
+machine mod_p_high(
+    a2: u64,
+    a3: u64,
+    a4: u64,
+    b2: u64,
+    b3: u64,
+    b4: u64,
+    mid_carry: u64,
+    folded_carry: u64
+) -> |proof|::Strict<0> = embed(mid_carry) + embed(a2) + embed(a3) * 67108864 + embed(a4) * 67108864 * 67108864 == embed(b2) + embed(b3) * 67108864 + embed(b4) * 67108864 * 67108864 + embed(folded_carry) * 67108864 * 67108864 * 67108864;
 
 // Euclidean split helpers parameterized by a compile-time quotient bound so
 // every caller gets exact scalar range propagation alongside exact integer math.

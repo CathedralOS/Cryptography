@@ -1,21 +1,51 @@
 use {omega}/language/core/proof/foundation.omg as proof;
 
+// Recursive transparent byte-equality specification for fixed-width MAC tags.
+machine bytes_equal_from<const Size: u64>(
+    first: @[u8; Size],
+    second: @[u8; Size],
+    index: u64
+) -> |proof|::Strict<0>
+    requires index <= Size
+    terminates by Size - index
+    reaches none
+= match index == Size {
+    true -> true,
+    false -> first[index] == second[index] && bytes_equal_from::<Size>(first, second, index + 1u64)
+};
+
 // These predicates describe byte equality on the original arrays. Only
 // the machines below run. Their XOR and OR reductions have no early exit.
 
-let matches2 < const Size: u64 >(first: @[u8; Size], second: @[u8; Size], start: u64): |proof|::Strict<0> = first[start] == second[start] && first[start + 1] == second[start + 1];
+machine matches2<const Size: u64>(
+    first: @[u8; Size],
+    second: @[u8; Size],
+    start: u64
+) -> |proof|::Strict<0> = first[start] == second[start] && first[start + 1] == second[start + 1];
 
-let matches4 < const Size: u64 >(first: @[u8; Size], second: @[u8; Size], start: u64): |proof|::Strict<0> = matches2::<Size>(first, second, start)
-    && matches2::<Size>(first, second, start + 2);
+machine matches4<const Size: u64>(
+    first: @[u8; Size],
+    second: @[u8; Size],
+    start: u64
+) -> |proof|::Strict<0> = matches2::<Size>(first, second, start) && matches2::<Size>(first, second, start + 2);
 
-let matches8 < const Size: u64 >(first: @[u8; Size], second: @[u8; Size], start: u64): |proof|::Strict<0> = matches4::<Size>(first, second, start)
-    && matches4::<Size>(first, second, start + 4);
+machine matches8<const Size: u64>(
+    first: @[u8; Size],
+    second: @[u8; Size],
+    start: u64
+) -> |proof|::Strict<0> = matches4::<Size>(first, second, start) && matches4::<Size>(first, second, start + 4);
 
-let matches16 < const Size: u64 >(first: @[u8; Size], second: @[u8; Size], start: u64): |proof|::Strict<0> = matches8::<Size>(first, second, start)
-    && matches8::<Size>(first, second, start + 8);
+machine matches16<const Size: u64>(
+    first: @[u8; Size],
+    second: @[u8; Size],
+    start: u64
+) -> |proof|::Strict<0> = matches8::<Size>(first, second, start) && matches8::<Size>(first, second, start + 8);
 
-let matches32 < const Size: u64 >(first: @[u8; Size], second: @[u8; Size], start: u64): |proof|::Strict<0> = matches16::<Size>(first, second, start)
-    && matches16::<Size>(first, second, start + 16);
+machine matches32<const Size: u64>(
+    first: @[u8; Size],
+    second: @[u8; Size],
+    start: u64
+) -> |proof|::Strict<0> = matches16::<Size>(first, second, start) && matches16::<Size>(first, second, start + 16);
 
 machine byte_difference(
     left: u8,
@@ -111,7 +141,7 @@ machine equal32(
     first: @[u8; 32],
     second: @[u8; 32]
 ) -> bool8
-    ensures (result == true) == matches32::<32>(first, second, 0)
+    ensures (result == true) == bytes_equal_from::<32>(first, second, 0u64)
 {
     difference32::<32, 0>(first, second) == 0
 }
@@ -120,7 +150,7 @@ machine equal64(
     first: @[u8; 64],
     second: @[u8; 64]
 ) -> bool8
-    ensures (result == true) == (matches32::<64>(first, second, 0) && matches32::<64>(first, second, 32))
+    ensures (result == true) == bytes_equal_from::<64>(first, second, 0u64)
 {
     let low: u8 = difference32::<64, 0>(first, second);
     let high: u8 = difference32::<64, 32>(first, second);

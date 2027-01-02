@@ -22,13 +22,29 @@ public data Variant [copy] {
 }
 
 // State the variant-to-width mapping independently of the implementation.
-public let has_width(variant: Variant, length: u64): |proof|::Strict<0> = ((variant in Variant::Sha512_224) == (length == 28)) && ((variant in Variant::Sha512_256) == (length == 32))
-    && ((variant in Variant::Sha384) == (length == 48)) && ((variant in Variant::Sha512) == (length == 64));
+public machine has_width(
+    variant: Variant,
+    length: u64
+) -> |proof|::Strict<0> = ((variant in Variant::Sha512_224) == (length == 28)) && ((variant in Variant::Sha512_256) == (length == 32)) && ((variant in Variant::Sha384) == (length == 48))
+    && ((variant in Variant::Sha512) == (length == 64));
 
-public let can_append(prior_bytes: u64, additional_bytes: u64): |proof|::Strict<0> = additional_bytes <= 0xffffffffffffffffu64 - prior_bytes;
+public machine can_append(
+    prior_bytes: u64,
+    additional_bytes: u64
+) -> |proof|::Strict<0> = additional_bytes <= 0xffffffffffffffffu64 - prior_bytes;
 
-let same_chaining(words: @[u64; 8], word0: u64, word1: u64, word2: u64, word3: u64, word4: u64, word5: u64, word6: u64, word7: u64): |proof|::Strict<0> = words[0] == word0
-    && words[1] == word1 && words[2] == word2 && words[3] == word3 && words[4] == word4 && words[5] == word5 && words[6] == word6 && words[7] == word7;
+machine same_chaining(
+    words: @[u64; 8],
+    word0: u64,
+    word1: u64,
+    word2: u64,
+    word3: u64,
+    word4: u64,
+    word5: u64,
+    word6: u64,
+    word7: u64
+) -> |proof|::Strict<0> = words[0] == word0 && words[1] == word1 && words[2] == word2 && words[3] == word3 && words[4] == word4 && words[5] == word5
+    && words[6] == word6 && words[7] == word7;
 
 public data Stream [linear]
     access StreamAccess
@@ -435,10 +451,14 @@ public machine finish(
     Digest { bytes: |encoding|::encode(visible), length: length }
 }
 
-let length_at_end(last: @[u8; 128], high: u64, low: u64): |proof|::Strict<0> = last[112] == 0 && last[113] == 0 && last[114] == 0 && last[115] == 0
-    && last[116] == 0 && last[117] == 0 && last[118] == 0 && last[119] == (high as u8) && last[120] == (((low >> 56) & 255) as u8) && last[121] == (((low >> 48) & 255) as u8)
-    && last[122] == (((low >> 40) & 255) as u8) && last[123] == (((low >> 32) & 255) as u8) && last[124] == (((low >> 24) & 255) as u8) && last[125] == (((low >> 16) & 255) as u8)
-    && last[126] == (((low >> 8) & 255) as u8) && last[127] == ((low & 255) as u8);
+machine length_at_end(
+    last: @[u8; 128],
+    high: u64,
+    low: u64
+) -> |proof|::Strict<0> = last[112] == 0 && last[113] == 0 && last[114] == 0 && last[115] == 0 && last[116] == 0 && last[117] == 0 && last[118] == 0
+    && last[119] == (high as u8) && last[120] == (((low >> 56) & 255) as u8) && last[121] == (((low >> 48) & 255) as u8) && last[122] == (((low >> 40) & 255) as u8)
+    && last[123] == (((low >> 32) & 255) as u8) && last[124] == (((low >> 24) & 255) as u8) && last[125] == (((low >> 16) & 255) as u8) && last[126] == (((low >> 8) & 255) as u8)
+    && last[127] == ((low & 255) as u8);
 
 machine pad(
     chaining_words: @mutable [u64; 8],

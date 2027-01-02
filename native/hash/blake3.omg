@@ -13,7 +13,10 @@ public const MAX_BYTES: u64 = 0xffffffffu64 * 1024;
 
 public domain u64::InputLength requires self <= MAX_BYTES;
 
-public let can_append(prior: u64, additional: u64): |proof|::Strict<0> = embed(prior) + embed(additional) <= embed(MAX_BYTES);
+public machine can_append(
+    prior: u64,
+    additional: u64
+) -> |proof|::Strict<0> = embed(prior) + embed(additional) <= embed(MAX_BYTES);
 
 public data Digest [copy] {
     bytes: [u8; 32];

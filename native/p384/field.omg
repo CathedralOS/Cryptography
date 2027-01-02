@@ -26,35 +26,43 @@ const P9: u64 = 4294967295; // 0xffffffff
 const P10: u64 = 4294967295; // 0xffffffff
 const P11: u64 = 4294967295; // 0xffffffff
 
-public data FieldElement [copy] {
-    l0: u64;
-    l1: u64;
-    l2: u64;
-    l3: u64;
-    l4: u64;
-    l5: u64;
-    l6: u64;
-    l7: u64;
-    l8: u64;
-    l9: u64;
-    l10: u64;
-    l11: u64;
+public data FieldElementLimbs<const S: |secret|::Secrecy> [copy] {
+    l0: |secret|::Classified<u64, S>;
+    l1: |secret|::Classified<u64, S>;
+    l2: |secret|::Classified<u64, S>;
+    l3: |secret|::Classified<u64, S>;
+    l4: |secret|::Classified<u64, S>;
+    l5: |secret|::Classified<u64, S>;
+    l6: |secret|::Classified<u64, S>;
+    l7: |secret|::Classified<u64, S>;
+    l8: |secret|::Classified<u64, S>;
+    l9: |secret|::Classified<u64, S>;
+    l10: |secret|::Classified<u64, S>;
+    l11: |secret|::Classified<u64, S>;
 }
+
+public data FieldElement = FieldElementLimbs<|secret|::Secrecy::Public>;
+
+public data SecretFieldElement = FieldElementLimbs<|secret|::Secrecy::Secret>;
 
 public data DecodeResult [copy] {
     valid: bool8;
     element: FieldElement;
 }
 
-data Split32 [copy] {
-    lo: u64;
-    hi: u64;
+public data Split32Of<const S: |secret|::Secrecy> [copy] {
+    lo: |secret|::Classified<u64, S>;
+    hi: |secret|::Classified<u64, S>;
 }
 
-data SubStep [copy] {
-    lo: u64;
-    borrow: u64;
+data Split32 = Split32Of<|secret|::Secrecy::Public>;
+
+public data SubStepOf<const S: |secret|::Secrecy> [copy] {
+    lo: |secret|::Classified<u64, S>;
+    borrow: |secret|::Classified<u64, S>;
 }
+
+data SubStep = SubStepOf<|secret|::Secrecy::Public>;
 
 data SubLo6 [copy] {
     l0: u64;
@@ -66,38 +74,49 @@ data SubLo6 [copy] {
     borrow: u64;
 }
 
-data MontAcc [copy] {
-    l0: u64;
-    l1: u64;
-    l2: u64;
-    l3: u64;
-    l4: u64;
-    l5: u64;
-    l6: u64;
-    l7: u64;
-    l8: u64;
-    l9: u64;
-    l10: u64;
-    l11: u64;
-    t12: u64;
+public data MontAccOf<const S: |secret|::Secrecy> [copy] {
+    l0: |secret|::Classified<u64, S>;
+    l1: |secret|::Classified<u64, S>;
+    l2: |secret|::Classified<u64, S>;
+    l3: |secret|::Classified<u64, S>;
+    l4: |secret|::Classified<u64, S>;
+    l5: |secret|::Classified<u64, S>;
+    l6: |secret|::Classified<u64, S>;
+    l7: |secret|::Classified<u64, S>;
+    l8: |secret|::Classified<u64, S>;
+    l9: |secret|::Classified<u64, S>;
+    l10: |secret|::Classified<u64, S>;
+    l11: |secret|::Classified<u64, S>;
+    t12: |secret|::Classified<u64, S>;
 }
 
-// Strict 32-bit limb bounds: 0 <= eval(e) < 2^384.
-public let strict_fe(e: FieldElement): |proof|::Strict<0> = e.l0 < 4294967296 && e.l1 < 4294967296 && e.l2 < 4294967296 && e.l3 < 4294967296 && e.l4 < 4294967296
-    && e.l5 < 4294967296 && e.l6 < 4294967296 && e.l7 < 4294967296 && e.l8 < 4294967296 && e.l9 < 4294967296 && e.l10 < 4294967296 && e.l11 < 4294967296;
+data MontAcc = MontAccOf<|secret|::Secrecy::Public>;
 
-let ge_lo6_p(e: FieldElement): |proof|::Strict<0> = e.l5 == P5 && (e.l4 == 4294967295 || (e.l4 == P4 && e.l3 == P3 && (e.l2 > 0 || e.l1 > 0 || e.l0 == P0)));
+// Strict 32-bit limb bounds: 0 <= eval(e) < 2^384.
+public machine strict_fe(
+    e: FieldElement
+) -> |proof|::Strict<0> = e.l0 < 4294967296 && e.l1 < 4294967296 && e.l2 < 4294967296 && e.l3 < 4294967296 && e.l4 < 4294967296 && e.l5 < 4294967296
+    && e.l6 < 4294967296 && e.l7 < 4294967296 && e.l8 < 4294967296 && e.l9 < 4294967296 && e.l10 < 4294967296 && e.l11 < 4294967296;
+
+machine ge_lo6_p(
+    e: FieldElement
+) -> |proof|::Strict<0> = e.l5 == P5 && (e.l4 == 4294967295 || (e.l4 == P4 && e.l3 == P3 && (e.l2 > 0 || e.l1 > 0 || e.l0 == P0)));
 
 // Exact canonical representative strictly below p = 2^384 - 2^128 - 2^96 + 2^32 - 1.
-public let canonical_mod_p(e: FieldElement): |proof|::Strict<0> = strict_fe(e) && !(e.l11 == P11 && e.l10 == P10 && e.l9 == P9 && e.l8 == P8 && e.l7 == P7
-    && e.l6 == P6 && ge_lo6_p(e));
+public machine canonical_mod_p(
+    e: FieldElement
+) -> |proof|::Strict<0> = strict_fe(e) && !(e.l11 == P11 && e.l10 == P10 && e.l9 == P9 && e.l8 == P8 && e.l7 == P7 && e.l6 == P6 && ge_lo6_p(e));
 
-public let fe_eq(a: FieldElement, b: FieldElement): |proof|::Strict<0> = a.l0 == b.l0 && a.l1 == b.l1 && a.l2 == b.l2 && a.l3 == b.l3 && a.l4 == b.l4
-    && a.l5 == b.l5 && a.l6 == b.l6 && a.l7 == b.l7 && a.l8 == b.l8 && a.l9 == b.l9 && a.l10 == b.l10 && a.l11 == b.l11;
+public machine fe_eq(
+    a: FieldElement,
+    b: FieldElement
+) -> |proof|::Strict<0> = a.l0 == b.l0 && a.l1 == b.l1 && a.l2 == b.l2 && a.l3 == b.l3 && a.l4 == b.l4 && a.l5 == b.l5 && a.l6 == b.l6 && a.l7 == b.l7
+    && a.l8 == b.l8 && a.l9 == b.l9 && a.l10 == b.l10 && a.l11 == b.l11;
 
-let valid_acc(a: MontAcc): |proof|::Strict<0> = a.l0 < 4294967296 && a.l1 < 4294967296 && a.l2 < 4294967296 && a.l3 < 4294967296 && a.l4 < 4294967296
-    && a.l5 < 4294967296 && a.l6 < 4294967296 && a.l7 < 4294967296 && a.l8 < 4294967296 && a.l9 < 4294967296 && a.l10 < 4294967296 && a.l11 < 4294967296
-    && a.t12 <= 1;
+machine valid_acc(
+    a: MontAcc
+) -> |proof|::Strict<0> = a.l0 < 4294967296 && a.l1 < 4294967296 && a.l2 < 4294967296 && a.l3 < 4294967296 && a.l4 < 4294967296 && a.l5 < 4294967296
+    && a.l6 < 4294967296 && a.l7 < 4294967296 && a.l8 < 4294967296 && a.l9 < 4294967296 && a.l10 < 4294967296 && a.l11 < 4294967296 && a.t12 <= 1;
 
 machine split32(
     word: u64
@@ -296,7 +315,7 @@ public machine one(
 }
 
 // R^2 mod p for converting ordinary canonical elements into Montgomery domain.
-machine mont_r2(
+public machine mont_r2(
 ) -> FieldElement
     ensures canonical_mod_p(result)
     reaches none
@@ -1066,528 +1085,3 @@ public machine to_bytes_be(
 // ---------------------------------------------------------------------------
 // First-class Secret<u64> NIST P-384 prime field arithmetic (`reaches none`)
 // ---------------------------------------------------------------------------
-
-public data SecretFieldElement [copy] {
-    l0: |secret|::Secret<u64>;
-    l1: |secret|::Secret<u64>;
-    l2: |secret|::Secret<u64>;
-    l3: |secret|::Secret<u64>;
-    l4: |secret|::Secret<u64>;
-    l5: |secret|::Secret<u64>;
-    l6: |secret|::Secret<u64>;
-    l7: |secret|::Secret<u64>;
-    l8: |secret|::Secret<u64>;
-    l9: |secret|::Secret<u64>;
-    l10: |secret|::Secret<u64>;
-    l11: |secret|::Secret<u64>;
-}
-
-data SecretSplit32 [copy] {
-    lo: |secret|::Secret<u64>;
-    hi: |secret|::Secret<u64>;
-}
-
-data SecretSubStep [copy] {
-    lo: |secret|::Secret<u64>;
-    borrow: |secret|::Secret<u64>;
-}
-
-data SecretMontAcc [copy] {
-    l0: |secret|::Secret<u64>;
-    l1: |secret|::Secret<u64>;
-    l2: |secret|::Secret<u64>;
-    l3: |secret|::Secret<u64>;
-    l4: |secret|::Secret<u64>;
-    l5: |secret|::Secret<u64>;
-    l6: |secret|::Secret<u64>;
-    l7: |secret|::Secret<u64>;
-    l8: |secret|::Secret<u64>;
-    l9: |secret|::Secret<u64>;
-    l10: |secret|::Secret<u64>;
-    l11: |secret|::Secret<u64>;
-    t12: |secret|::Secret<u64>;
-}
-
-public machine classify_fe(
-    e: FieldElement
-) -> SecretFieldElement
-    reaches none
-{
-    SecretFieldElement {
-        l0: e.l0 as |secret|::Secret<u64>,
-        l1: e.l1 as |secret|::Secret<u64>,
-        l2: e.l2 as |secret|::Secret<u64>,
-        l3: e.l3 as |secret|::Secret<u64>,
-        l4: e.l4 as |secret|::Secret<u64>,
-        l5: e.l5 as |secret|::Secret<u64>,
-        l6: e.l6 as |secret|::Secret<u64>,
-        l7: e.l7 as |secret|::Secret<u64>,
-        l8: e.l8 as |secret|::Secret<u64>,
-        l9: e.l9 as |secret|::Secret<u64>,
-        l10: e.l10 as |secret|::Secret<u64>,
-        l11: e.l11 as |secret|::Secret<u64>
-    }
-}
-
-machine split32_secret(
-    word: |secret|::Secret<u64>
-) -> SecretSplit32
-    reaches none
-{
-    SecretSplit32 {
-        lo: word & (4294967295u64 as |secret|::Secret<u64>),
-        hi: word >> 32u64
-    }
-}
-
-machine sub32_borrow_secret(
-    a: |secret|::Secret<u64>,
-    b: |secret|::Secret<u64>,
-    borrow_in: |secret|::Secret<u64>
-) -> SecretSubStep
-    reaches none
-{
-    let diff: |secret|::Secret<u64> = ((BASE32 as |secret|::Secret<u64>) +% a) -% b -% borrow_in;
-    let sp: SecretSplit32 = split32_secret(diff);
-    SecretSubStep { lo: sp.lo, borrow: (1u64 as |secret|::Secret<u64>) -% sp.hi }
-}
-
-public machine ct_select_secret(
-    flag: |secret|::Secret<bool8>,
-    when_true: SecretFieldElement,
-    when_false: SecretFieldElement
-) -> SecretFieldElement
-    reaches none
-{
-    SecretFieldElement {
-        l0: |secret|::select(flag, when_true.l0, when_false.l0),
-        l1: |secret|::select(flag, when_true.l1, when_false.l1),
-        l2: |secret|::select(flag, when_true.l2, when_false.l2),
-        l3: |secret|::select(flag, when_true.l3, when_false.l3),
-        l4: |secret|::select(flag, when_true.l4, when_false.l4),
-        l5: |secret|::select(flag, when_true.l5, when_false.l5),
-        l6: |secret|::select(flag, when_true.l6, when_false.l6),
-        l7: |secret|::select(flag, when_true.l7, when_false.l7),
-        l8: |secret|::select(flag, when_true.l8, when_false.l8),
-        l9: |secret|::select(flag, when_true.l9, when_false.l9),
-        l10: |secret|::select(flag, when_true.l10, when_false.l10),
-        l11: |secret|::select(flag, when_true.l11, when_false.l11)
-    }
-}
-
-public machine ct_select_public_secret(
-    flag: |secret|::Secret<bool8>,
-    when_true: @FieldElement,
-    when_false: @SecretFieldElement
-) -> SecretFieldElement
-    reaches none
-{
-    SecretFieldElement {
-        l0: |secret|::select(flag, when_true.l0 as |secret|::Secret<u64>, when_false.l0),
-        l1: |secret|::select(flag, when_true.l1 as |secret|::Secret<u64>, when_false.l1),
-        l2: |secret|::select(flag, when_true.l2 as |secret|::Secret<u64>, when_false.l2),
-        l3: |secret|::select(flag, when_true.l3 as |secret|::Secret<u64>, when_false.l3),
-        l4: |secret|::select(flag, when_true.l4 as |secret|::Secret<u64>, when_false.l4),
-        l5: |secret|::select(flag, when_true.l5 as |secret|::Secret<u64>, when_false.l5),
-        l6: |secret|::select(flag, when_true.l6 as |secret|::Secret<u64>, when_false.l6),
-        l7: |secret|::select(flag, when_true.l7 as |secret|::Secret<u64>, when_false.l7),
-        l8: |secret|::select(flag, when_true.l8 as |secret|::Secret<u64>, when_false.l8),
-        l9: |secret|::select(flag, when_true.l9 as |secret|::Secret<u64>, when_false.l9),
-        l10: |secret|::select(flag, when_true.l10 as |secret|::Secret<u64>, when_false.l10),
-        l11: |secret|::select(flag, when_true.l11 as |secret|::Secret<u64>, when_false.l11)
-    }
-}
-
-public machine ct_is_zero_secret(
-    a: SecretFieldElement
-) -> |secret|::Secret<bool8>
-    reaches none
-{
-    let acc: |secret|::Secret<u64> = a.l0 | a.l1 | a.l2 | a.l3 | a.l4 | a.l5 | a.l6 | a.l7 | a.l8 | a.l9 | a.l10 | a.l11;
-    (acc == (0u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>
-}
-
-machine reduce_strict_mod_p_secret(
-    a: SecretFieldElement
-) -> SecretFieldElement
-    reaches none
-{
-    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
-    let s0: SecretSubStep = sub32_borrow_secret(a.l0, P0 as |secret|::Secret<u64>, zero_s);
-    let s1: SecretSubStep = sub32_borrow_secret(a.l1, P1 as |secret|::Secret<u64>, s0.borrow);
-    let s2: SecretSubStep = sub32_borrow_secret(a.l2, P2 as |secret|::Secret<u64>, s1.borrow);
-    let s3: SecretSubStep = sub32_borrow_secret(a.l3, P3 as |secret|::Secret<u64>, s2.borrow);
-    let s4: SecretSubStep = sub32_borrow_secret(a.l4, P4 as |secret|::Secret<u64>, s3.borrow);
-    let s5: SecretSubStep = sub32_borrow_secret(a.l5, P5 as |secret|::Secret<u64>, s4.borrow);
-    let s6: SecretSubStep = sub32_borrow_secret(a.l6, P6 as |secret|::Secret<u64>, s5.borrow);
-    let s7: SecretSubStep = sub32_borrow_secret(a.l7, P7 as |secret|::Secret<u64>, s6.borrow);
-    let s8: SecretSubStep = sub32_borrow_secret(a.l8, P8 as |secret|::Secret<u64>, s7.borrow);
-    let s9: SecretSubStep = sub32_borrow_secret(a.l9, P9 as |secret|::Secret<u64>, s8.borrow);
-    let s10: SecretSubStep = sub32_borrow_secret(a.l10, P10 as |secret|::Secret<u64>, s9.borrow);
-    let s11: SecretSubStep = sub32_borrow_secret(a.l11, P11 as |secret|::Secret<u64>, s10.borrow);
-    let diff: SecretFieldElement = SecretFieldElement {
-        l0: s0.lo,
-        l1: s1.lo,
-        l2: s2.lo,
-        l3: s3.lo,
-        l4: s4.lo,
-        l5: s5.lo,
-        l6: s6.lo,
-        l7: s7.lo,
-        l8: s8.lo,
-        l9: s9.lo,
-        l10: s10.lo,
-        l11: s11.lo
-    };
-    let keep_a: |secret|::Secret<bool8> = (s11.borrow == (1u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>;
-    ct_select_secret(keep_a, a, diff)
-}
-
-machine reduce_wide_mod_p_secret(
-    a: SecretFieldElement,
-    carry: |secret|::Secret<u64>
-) -> SecretFieldElement
-    reaches none
-{
-    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
-    let s0: SecretSubStep = sub32_borrow_secret(a.l0, P0 as |secret|::Secret<u64>, zero_s);
-    let s1: SecretSubStep = sub32_borrow_secret(a.l1, P1 as |secret|::Secret<u64>, s0.borrow);
-    let s2: SecretSubStep = sub32_borrow_secret(a.l2, P2 as |secret|::Secret<u64>, s1.borrow);
-    let s3: SecretSubStep = sub32_borrow_secret(a.l3, P3 as |secret|::Secret<u64>, s2.borrow);
-    let s4: SecretSubStep = sub32_borrow_secret(a.l4, P4 as |secret|::Secret<u64>, s3.borrow);
-    let s5: SecretSubStep = sub32_borrow_secret(a.l5, P5 as |secret|::Secret<u64>, s4.borrow);
-    let s6: SecretSubStep = sub32_borrow_secret(a.l6, P6 as |secret|::Secret<u64>, s5.borrow);
-    let s7: SecretSubStep = sub32_borrow_secret(a.l7, P7 as |secret|::Secret<u64>, s6.borrow);
-    let s8: SecretSubStep = sub32_borrow_secret(a.l8, P8 as |secret|::Secret<u64>, s7.borrow);
-    let s9: SecretSubStep = sub32_borrow_secret(a.l9, P9 as |secret|::Secret<u64>, s8.borrow);
-    let s10: SecretSubStep = sub32_borrow_secret(a.l10, P10 as |secret|::Secret<u64>, s9.borrow);
-    let s11: SecretSubStep = sub32_borrow_secret(a.l11, P11 as |secret|::Secret<u64>, s10.borrow);
-    let diff: SecretFieldElement = SecretFieldElement {
-        l0: s0.lo,
-        l1: s1.lo,
-        l2: s2.lo,
-        l3: s3.lo,
-        l4: s4.lo,
-        l5: s5.lo,
-        l6: s6.lo,
-        l7: s7.lo,
-        l8: s8.lo,
-        l9: s9.lo,
-        l10: s10.lo,
-        l11: s11.lo
-    };
-    let keep_orig: |secret|::Secret<bool8> = ((s11.borrow *% ((1u64 as |secret|::Secret<u64>) -% carry)) == (1u64 as |secret|::Secret<u64>)) as |secret|::Secret<bool8>;
-    let first: SecretFieldElement = ct_select_secret(keep_orig, a, diff);
-    reduce_strict_mod_p_secret(first)
-}
-
-public machine add_secret(
-    a: SecretFieldElement,
-    b: SecretFieldElement
-) -> SecretFieldElement
-    reaches none
-{
-    let c0: SecretSplit32 = split32_secret(a.l0 +% b.l0);
-    let c1: SecretSplit32 = split32_secret(a.l1 +% b.l1 +% c0.hi);
-    let c2: SecretSplit32 = split32_secret(a.l2 +% b.l2 +% c1.hi);
-    let c3: SecretSplit32 = split32_secret(a.l3 +% b.l3 +% c2.hi);
-    let c4: SecretSplit32 = split32_secret(a.l4 +% b.l4 +% c3.hi);
-    let c5: SecretSplit32 = split32_secret(a.l5 +% b.l5 +% c4.hi);
-    let c6: SecretSplit32 = split32_secret(a.l6 +% b.l6 +% c5.hi);
-    let c7: SecretSplit32 = split32_secret(a.l7 +% b.l7 +% c6.hi);
-    let c8: SecretSplit32 = split32_secret(a.l8 +% b.l8 +% c7.hi);
-    let c9: SecretSplit32 = split32_secret(a.l9 +% b.l9 +% c8.hi);
-    let c10: SecretSplit32 = split32_secret(a.l10 +% b.l10 +% c9.hi);
-    let c11: SecretSplit32 = split32_secret(a.l11 +% b.l11 +% c10.hi);
-    let sum: SecretFieldElement = SecretFieldElement {
-        l0: c0.lo,
-        l1: c1.lo,
-        l2: c2.lo,
-        l3: c3.lo,
-        l4: c4.lo,
-        l5: c5.lo,
-        l6: c6.lo,
-        l7: c7.lo,
-        l8: c8.lo,
-        l9: c9.lo,
-        l10: c10.lo,
-        l11: c11.lo
-    };
-    reduce_wide_mod_p_secret(sum, c11.hi)
-}
-
-public machine sub_secret(
-    a: SecretFieldElement,
-    b: SecretFieldElement
-) -> SecretFieldElement
-    reaches none
-{
-    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
-    let s0: SecretSubStep = sub32_borrow_secret(a.l0, b.l0, zero_s);
-    let s1: SecretSubStep = sub32_borrow_secret(a.l1, b.l1, s0.borrow);
-    let s2: SecretSubStep = sub32_borrow_secret(a.l2, b.l2, s1.borrow);
-    let s3: SecretSubStep = sub32_borrow_secret(a.l3, b.l3, s2.borrow);
-    let s4: SecretSubStep = sub32_borrow_secret(a.l4, b.l4, s3.borrow);
-    let s5: SecretSubStep = sub32_borrow_secret(a.l5, b.l5, s4.borrow);
-    let s6: SecretSubStep = sub32_borrow_secret(a.l6, b.l6, s5.borrow);
-    let s7: SecretSubStep = sub32_borrow_secret(a.l7, b.l7, s6.borrow);
-    let s8: SecretSubStep = sub32_borrow_secret(a.l8, b.l8, s7.borrow);
-    let s9: SecretSubStep = sub32_borrow_secret(a.l9, b.l9, s8.borrow);
-    let s10: SecretSubStep = sub32_borrow_secret(a.l10, b.l10, s9.borrow);
-    let s11: SecretSubStep = sub32_borrow_secret(a.l11, b.l11, s10.borrow);
-    let borrow: |secret|::Secret<u64> = s11.borrow;
-    let a0: SecretSplit32 = split32_secret(s0.lo +% ((P0 as |secret|::Secret<u64>) *% borrow));
-    let a1: SecretSplit32 = split32_secret(s1.lo +% a0.hi);
-    let a2: SecretSplit32 = split32_secret(s2.lo +% a1.hi);
-    let a3: SecretSplit32 = split32_secret(s3.lo +% ((P3 as |secret|::Secret<u64>) *% borrow) +% a2.hi);
-    let a4: SecretSplit32 = split32_secret(s4.lo +% ((P4 as |secret|::Secret<u64>) *% borrow) +% a3.hi);
-    let a5: SecretSplit32 = split32_secret(s5.lo +% ((P5 as |secret|::Secret<u64>) *% borrow) +% a4.hi);
-    let a6: SecretSplit32 = split32_secret(s6.lo +% ((P6 as |secret|::Secret<u64>) *% borrow) +% a5.hi);
-    let a7: SecretSplit32 = split32_secret(s7.lo +% ((P7 as |secret|::Secret<u64>) *% borrow) +% a6.hi);
-    let a8: SecretSplit32 = split32_secret(s8.lo +% ((P8 as |secret|::Secret<u64>) *% borrow) +% a7.hi);
-    let a9: SecretSplit32 = split32_secret(s9.lo +% ((P9 as |secret|::Secret<u64>) *% borrow) +% a8.hi);
-    let a10: SecretSplit32 = split32_secret(s10.lo +% ((P10 as |secret|::Secret<u64>) *% borrow) +% a9.hi);
-    let a11: SecretSplit32 = split32_secret(s11.lo +% ((P11 as |secret|::Secret<u64>) *% borrow) +% a10.hi);
-    reduce_strict_mod_p_secret(SecretFieldElement {
-        l0: a0.lo,
-        l1: a1.lo,
-        l2: a2.lo,
-        l3: a3.lo,
-        l4: a4.lo,
-        l5: a5.lo,
-        l6: a6.lo,
-        l7: a7.lo,
-        l8: a8.lo,
-        l9: a9.lo,
-        l10: a10.lo,
-        l11: a11.lo
-    })
-}
-
-public machine double_secret(
-    a: SecretFieldElement
-) -> SecretFieldElement
-    reaches none
-{
-    add_secret(a, a)
-}
-
-machine mont_step_secret(
-    acc: SecretMontAcc,
-    ai: |secret|::Secret<u64>,
-    b: SecretFieldElement
-) -> SecretMontAcc
-    reaches none
-{
-    let p0: SecretSplit32 = split32_secret(acc.l0 +% (ai *% b.l0));
-    let p1: SecretSplit32 = split32_secret(acc.l1 +% (ai *% b.l1) +% p0.hi);
-    let p2: SecretSplit32 = split32_secret(acc.l2 +% (ai *% b.l2) +% p1.hi);
-    let p3: SecretSplit32 = split32_secret(acc.l3 +% (ai *% b.l3) +% p2.hi);
-    let p4: SecretSplit32 = split32_secret(acc.l4 +% (ai *% b.l4) +% p3.hi);
-    let p5: SecretSplit32 = split32_secret(acc.l5 +% (ai *% b.l5) +% p4.hi);
-    let p6: SecretSplit32 = split32_secret(acc.l6 +% (ai *% b.l6) +% p5.hi);
-    let p7: SecretSplit32 = split32_secret(acc.l7 +% (ai *% b.l7) +% p6.hi);
-    let p8: SecretSplit32 = split32_secret(acc.l8 +% (ai *% b.l8) +% p7.hi);
-    let p9: SecretSplit32 = split32_secret(acc.l9 +% (ai *% b.l9) +% p8.hi);
-    let p10: SecretSplit32 = split32_secret(acc.l10 +% (ai *% b.l10) +% p9.hi);
-    let p11: SecretSplit32 = split32_secret(acc.l11 +% (ai *% b.l11) +% p10.hi);
-    let p12: SecretSplit32 = split32_secret(acc.t12 +% p11.hi);
-    let m: |secret|::Secret<u64> = p0.lo;
-    let r1: SecretSplit32 = split32_secret(p1.lo +% m);
-    let r2: SecretSplit32 = split32_secret(p2.lo +% r1.hi);
-    let r3: SecretSplit32 = split32_secret(p3.lo +% (m *% (P3 as |secret|::Secret<u64>)) +% r2.hi);
-    let r4: SecretSplit32 = split32_secret(p4.lo +% (m *% (P4 as |secret|::Secret<u64>)) +% r3.hi);
-    let r5: SecretSplit32 = split32_secret(p5.lo +% (m *% (P5 as |secret|::Secret<u64>)) +% r4.hi);
-    let r6: SecretSplit32 = split32_secret(p6.lo +% (m *% (P6 as |secret|::Secret<u64>)) +% r5.hi);
-    let r7: SecretSplit32 = split32_secret(p7.lo +% (m *% (P7 as |secret|::Secret<u64>)) +% r6.hi);
-    let r8: SecretSplit32 = split32_secret(p8.lo +% (m *% (P8 as |secret|::Secret<u64>)) +% r7.hi);
-    let r9: SecretSplit32 = split32_secret(p9.lo +% (m *% (P9 as |secret|::Secret<u64>)) +% r8.hi);
-    let r10: SecretSplit32 = split32_secret(p10.lo +% (m *% (P10 as |secret|::Secret<u64>)) +% r9.hi);
-    let r11: SecretSplit32 = split32_secret(p11.lo +% (m *% (P11 as |secret|::Secret<u64>)) +% r10.hi);
-    let r12: SecretSplit32 = split32_secret(p12.lo +% r11.hi);
-    SecretMontAcc {
-        l0: r1.lo,
-        l1: r2.lo,
-        l2: r3.lo,
-        l3: r4.lo,
-        l4: r5.lo,
-        l5: r6.lo,
-        l6: r7.lo,
-        l7: r8.lo,
-        l8: r9.lo,
-        l9: r10.lo,
-        l10: r11.lo,
-        l11: r12.lo,
-        t12: p12.hi +% r12.hi
-    }
-}
-
-public machine mul_secret(
-    a: SecretFieldElement,
-    b: SecretFieldElement
-) -> SecretFieldElement
-    reaches none
-{
-    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
-    let t0: SecretMontAcc = SecretMontAcc {
-        l0: zero_s,
-        l1: zero_s,
-        l2: zero_s,
-        l3: zero_s,
-        l4: zero_s,
-        l5: zero_s,
-        l6: zero_s,
-        l7: zero_s,
-        l8: zero_s,
-        l9: zero_s,
-        l10: zero_s,
-        l11: zero_s,
-        t12: zero_s
-    };
-    let t1: SecretMontAcc = mont_step_secret(t0, a.l0, b);
-    let t2: SecretMontAcc = mont_step_secret(t1, a.l1, b);
-    let t3: SecretMontAcc = mont_step_secret(t2, a.l2, b);
-    let t4: SecretMontAcc = mont_step_secret(t3, a.l3, b);
-    let t5: SecretMontAcc = mont_step_secret(t4, a.l4, b);
-    let t6: SecretMontAcc = mont_step_secret(t5, a.l5, b);
-    let t7: SecretMontAcc = mont_step_secret(t6, a.l6, b);
-    let t8: SecretMontAcc = mont_step_secret(t7, a.l7, b);
-    let t9: SecretMontAcc = mont_step_secret(t8, a.l8, b);
-    let t10: SecretMontAcc = mont_step_secret(t9, a.l9, b);
-    let t11: SecretMontAcc = mont_step_secret(t10, a.l10, b);
-    let t12: SecretMontAcc = mont_step_secret(t11, a.l11, b);
-    reduce_wide_mod_p_secret(
-        SecretFieldElement {
-            l0: t12.l0,
-            l1: t12.l1,
-            l2: t12.l2,
-            l3: t12.l3,
-            l4: t12.l4,
-            l5: t12.l5,
-            l6: t12.l6,
-            l7: t12.l7,
-            l8: t12.l8,
-            l9: t12.l9,
-            l10: t12.l10,
-            l11: t12.l11
-        },
-        t12.t12
-    )
-}
-
-public machine sq_secret(
-    a: SecretFieldElement
-) -> SecretFieldElement
-    reaches none
-{
-    mul_secret(a, a)
-}
-
-machine sq_n_secret(
-    a: SecretFieldElement,
-    count: u64
-) -> SecretFieldElement
-    requires count <= 128
-    terminates by count
-    reaches none
-{
-    transition count == 0 {
-        true -> a,
-        false -> sq_n_secret_step(a, count)
-    }
-
-    machine sq_n_secret_step(
-        a: SecretFieldElement,
-        count: u64
-    ) -> SecretFieldElement
-        requires count > 0 && count <= 128
-        terminates by count
-    {
-        sq_n_secret(sq_secret(a), count - 1)
-    }
-}
-
-public machine from_mont_secret(
-    a: SecretFieldElement
-) -> SecretFieldElement
-    reaches none
-{
-    let zero_s: |secret|::Secret<u64> = 0u64 as |secret|::Secret<u64>;
-    let raw_one: SecretFieldElement = SecretFieldElement {
-        l0: 1u64 as |secret|::Secret<u64>,
-        l1: zero_s,
-        l2: zero_s,
-        l3: zero_s,
-        l4: zero_s,
-        l5: zero_s,
-        l6: zero_s,
-        l7: zero_s,
-        l8: zero_s,
-        l9: zero_s,
-        l10: zero_s,
-        l11: zero_s
-    };
-    mul_secret(a, raw_one)
-}
-
-// Constant-time secret Fermat inversion mod p: a^(p - 2) mod p (`reaches none`).
-public machine inv_secret(
-    a: SecretFieldElement
-) -> SecretFieldElement
-    reaches none
-{
-    let x2: SecretFieldElement = mul_secret(sq_secret(a), a);
-    let x3: SecretFieldElement = mul_secret(sq_secret(x2), a);
-    let x6: SecretFieldElement = mul_secret(sq_n_secret(x3, 3), x3);
-    let x12: SecretFieldElement = mul_secret(sq_n_secret(x6, 6), x6);
-    let x15: SecretFieldElement = mul_secret(sq_n_secret(x12, 3), x3);
-    let x30: SecretFieldElement = mul_secret(sq_n_secret(x15, 15), x15);
-    let x31: SecretFieldElement = mul_secret(sq_secret(x30), a);
-    let x32: SecretFieldElement = mul_secret(sq_secret(x31), a);
-    let x64: SecretFieldElement = mul_secret(sq_n_secret(x32, 32), x32);
-    let x128: SecretFieldElement = mul_secret(sq_n_secret(x64, 64), x64);
-    let t0: SecretFieldElement = mul_secret(sq_n_secret(x128, 64), x64);
-    let t1: SecretFieldElement = mul_secret(sq_n_secret(t0, 32), x32);
-    let t2: SecretFieldElement = mul_secret(sq_n_secret(t1, 31), x31);
-    let t3: SecretFieldElement = sq_secret(t2);
-    let t4: SecretFieldElement = mul_secret(sq_n_secret(t3, 32), x32);
-    let t5: SecretFieldElement = mul_secret(sq_n_secret(t4, 94), x30);
-    mul_secret(sq_n_secret(t5, 2), a)
-}
-
-machine store_be32_secret(
-    dst: @mutable [|secret|::Secret<u8>; 48],
-    offset: u64,
-    word: |secret|::Secret<u64>
-)
-    requires offset <= 44
-    reaches none
-{
-    let mask: |secret|::Secret<u64> = 255u64 as |secret|::Secret<u64>;
-    dst[offset] = ((word >> 24u64) & mask) as |secret|::Secret<u8>;
-    dst[offset + 1] = ((word >> 16u64) & mask) as |secret|::Secret<u8>;
-    dst[offset + 2] = ((word >> 8u64) & mask) as |secret|::Secret<u8>;
-    dst[offset + 3] = (word & mask) as |secret|::Secret<u8>;
-}
-
-public machine to_bytes_be_secret(
-    a: SecretFieldElement
-) -> [|secret|::Secret<u8>; 48]
-    reaches none
-{
-    let raw: SecretFieldElement = from_mont_secret(a);
-    mutable out: [|secret|::Secret<u8>; 48];
-    store_be32_secret(@mutable out, 0, raw.l11);
-    store_be32_secret(@mutable out, 4, raw.l10);
-    store_be32_secret(@mutable out, 8, raw.l9);
-    store_be32_secret(@mutable out, 12, raw.l8);
-    store_be32_secret(@mutable out, 16, raw.l7);
-    store_be32_secret(@mutable out, 20, raw.l6);
-    store_be32_secret(@mutable out, 24, raw.l5);
-    store_be32_secret(@mutable out, 28, raw.l4);
-    store_be32_secret(@mutable out, 32, raw.l3);
-    store_be32_secret(@mutable out, 36, raw.l2);
-    store_be32_secret(@mutable out, 40, raw.l1);
-    store_be32_secret(@mutable out, 44, raw.l0);
-    out
-}
